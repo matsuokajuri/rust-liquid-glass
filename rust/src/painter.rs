@@ -194,8 +194,10 @@ struct Around {
     place: [f64; 2],
     seen: u64,
     lacks: bool,
-    /// How often the glass had been read again when it was asked for ([`crate::engine::View::read`]).
+    /// How often the glass had been read again when it was asked for ([`crate::engine::View::read`]), and the colour of
+    /// the page under it: all glass is read again when the theme changes.
     read: u32,
+    fill: crate::view::Rgb,
     looked: f64,
     due: bool,
     busy: bool,
@@ -488,11 +490,15 @@ impl Walk<'_> {
     }
 
     /// Where glass is painted: on whole px, counted in the box it is in.
-    fn glass_at(&self, m: &Lens) -> Rect {
+    fn glass_at(&self, id: Id, m: &Lens) -> Rect {
         let r = self.stands(m);
         if !self.page {
             return r;
         }
+        let r = beside(
+            &r,
+            self.f.engine.views.get(&id).map_or([0.0; 2], |v| v.slid),
+        );
         if m.scale == 1.0 && m.stretched == [1.0; 2] {
             let [x, y] = self.along;
             return beside(&snapped(&beside(&r, [-x, -y]), self.f.grid), self.along);
@@ -625,6 +631,7 @@ fn stands_alone(g: &Group, page: bool) -> bool {
     !g.mask.is_empty()
         || page
             && (g.alone
+                || g.backdrop.is_some()
                 || g.opacity < 1.0
                 || g.blur > 0.0
                 || g.brightness != 1.0
@@ -979,8 +986,12 @@ impl Painter {
             } else {
                 PAGE_EVERY
             };
-            let moved = sized || key != c.key || near != c.near || c.lacks;
-            if moved || own.is_some() || f.now - c.at >= every - 1e-9 {
+            // (While only its light moves, the original has its page painted every so often.)
+            let told =
+                !v.untold || v.moves || (drawn || v.stirs) && f.now - c.at >= PAGE_EVERY - 1e-9;
+            let moved = sized || key != c.key && told || near != c.near || c.lacks;
+            let aged = f.now - c.at >= every - 1e-9 && told;
+            if moved || own.is_some() || aged {
                 let skip: Vec<Id> = self
                     .left_out(f, id)
                     .into_iter()
@@ -1203,6 +1214,7 @@ impl Painter {
             seen: 0,
             lacks: false,
             read: 0,
+            fill: m.surface,
             looked: f64::NEG_INFINITY,
             due: true,
             busy: false,
@@ -1213,6 +1225,9 @@ impl Painter {
         }
         if let Some(v) = f.engine.views.get(&id).filter(|v| v.read != a.read) {
             (a.read, a.due) = (v.read, true);
+        }
+        if std::mem::replace(&mut a.fill, m.surface) != m.surface {
+            a.due = true;
         }
         let origin = [m.screen[0] - m.cx, m.screen[1] - m.cy];
         let k = AROUND_SCALE;
@@ -1237,7 +1252,7 @@ impl Painter {
             svg: false,
         };
         // Something of the page has changed around it: on the original, its observers say so.
-        let blind = f.engine.views.get(&id).is_some_and(|v| v.blind);
+        let blind = !live && f.engine.views.get(&id).is_some_and(|v| v.blind);
         let look = !a.due && !blind && f.now - a.looked >= PAGE_EVERY - 1e-9;
         if look {
             a.looked = f.now;
@@ -1573,7 +1588,7 @@ impl Painter {
                         self.lacks |= !empty(meet(around(&w.glass_to, &w.stands(m)), place.room));
                         continue;
                     };
-                    let r = w.glass_at(m);
+                    let r = w.glass_at(*id, m);
                     let at = Place {
                         matrix: w.glass_to,
                         ..place
@@ -1800,6 +1815,9 @@ impl Painter {
         };
         if !stands_alone(g, w.page) && beside == [0.0; 2] {
             clipped.opacity *= g.opacity;
+            if let Some((r, corners, blur)) = &g.backdrop {
+                self.backdrop(r, *corners, *blur, 1.0, &[], w, &clipped, layer);
+            }
             return self.walk(inside, w, clipped, layer);
         }
         // A layer that turns was painted upright, once.
@@ -1874,6 +1892,39 @@ impl Painter {
                 (room[1] + room[3]) / 2.0 - origin[1],
             ];
             (tex, covers) = self.soften(tex, origin, middle, sigma, false);
+        }
+        // What lies behind its box is blurred on its own, and the group put over that: both then go on the page as one.
+        if let Some((r, corners, blur)) = g.backdrop.as_ref().filter(|_| w.page) {
+            let r = w.snap(r);
+            // (Chrome begins that on a whole device px, wherever its box does.)
+            let all = around(&matrix, &r);
+            let [x, y] = [all[0], all[1]].map(|v| (v + 1e-3).floor() - v);
+            let matrix = Matrix::shift(x, y).then(&matrix);
+            let under = Place {
+                matrix,
+                clip: 0.0,
+                opacity: 1.0,
+                room: layer.room(),
+                smooth: false,
+            };
+            // (Chrome blurs that by the group's own filter as well, and cuts it out by the box afterwards.)
+            let blur = blur.hypot(g.blur);
+            if let Some((soft, of)) = self.blurred(&r, [blur, 1.0], w, &under, layer) {
+                let all = meet(join(covers, around(&matrix, &r)), wide);
+                let from = [all[0].floor(), all[1].floor()];
+                let size = [all[2].ceil() - from[0], all[3].ceil() - from[1]];
+                let both = self.lend(size.map(|v| v.max(1.0) as u32), 1);
+                let mut whole = Layer::new(both.clone(), from);
+                let at = Place {
+                    room: whole.room(),
+                    ..under
+                };
+                let how = Group::default();
+                self.lay_behind((&soft, of), (&r, *corners), &[], &how, &at, &mut whole);
+                self.laid(&tex, covers, None, &how, &at, &mut whole);
+                self.flush(&mut whole, true);
+                (tex, covers) = (both, whole.room());
+            }
         }
         if let Some(back) = upright.and_then(|m| undone(&m)) {
             let r = Rect::new(
@@ -2038,11 +2089,29 @@ impl Painter {
         place: &Place,
         layer: &mut Layer,
     ) {
+        if let Some((soft, covers)) = self.blurred(r, [blur, saturate], w, place, layer) {
+            let how = Group {
+                saturate,
+                ..Group::default()
+            };
+            self.lay_behind((&soft, covers), (r, corners), mask, &how, place, layer);
+        }
+    }
+
+    /// What has been painted under a box, blurred (and the px it covers); `None` if there is nothing to see of it.
+    fn blurred(
+        &mut self,
+        r: &Rect,
+        [blur, saturate]: [f64; 2],
+        w: &Walk<'_>,
+        place: &Place,
+        layer: &mut Layer,
+    ) -> Option<(Tex, Room)> {
         let sigma = blur * grown(&place.matrix);
         let all = around(&place.matrix, r);
         let room = meet(all, layer.room());
         if empty(meet(room, place.room)) || sigma <= 0.0 && saturate == 1.0 {
-            return;
+            return None;
         }
         // The part of what has been painted that lies under it, with room around it: the edge mirrored, as Chrome does (repeated in a picture of the page).
         self.flush(layer, false);
@@ -2063,17 +2132,26 @@ impl Painter {
         self.step(Tool::Padded, FORMAT, to.view.clone(), [&read, &none], told);
         let origin = [from[0] - pad, from[1] - pad];
         let middle = [pad + size[0] / 2.0, pad + size[1] / 2.0];
-        let (soft, covers) = self.soften(to, origin, middle, sigma, true);
+        Some(self.soften(to, origin, middle, sigma, true))
+    }
+
+    /// Puts that down within the box.
+    fn lay_behind(
+        &mut self,
+        (soft, covers): (&Tex, Room),
+        (r, corners): (&Rect, [f64; 4]),
+        mask: &[Paint],
+        how: &Group,
+        place: &Place,
+        layer: &mut Layer,
+    ) {
         let mut at = *place;
         self.clip(r, corners, &mut at);
         for paint in mask {
             self.mask(r, paint, &mut at);
         }
-        let how = Group {
-            saturate,
-            ..Group::default()
-        };
-        self.laid(&soft, covers, Some(all), &how, &at, layer);
+        let all = around(&place.matrix, r);
+        self.laid(soft, covers, Some(all), how, &at, layer);
     }
 
     fn own(&mut self, own: &Rc<dyn Own>, w: &Walk<'_>, place: &Place, layer: &mut Layer) {

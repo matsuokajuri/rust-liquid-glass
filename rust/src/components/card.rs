@@ -188,6 +188,7 @@ impl Component for GlassCard {
             .entry(self.id)
             .or_insert_with(|| View::new(make.clone()));
         (view.make, view.visible, view.pull) = (make, self.visible, false);
+        view.blind = true;
         view.host = Some(Host::of(self.at, self.corners, self.page));
         (view.wide, view.tall) = (Some(self.at.w), Some(self.at.h));
         // (It draws for as long as it is on the screen.)

@@ -37,6 +37,8 @@ pub struct View {
     pub near_of: Vec<Id>,
     /// It moved or its light changed on this frame by itself, and not because of its neighbours or the pointer.
     pub stirs: bool,
+    /// Whether that is more than its light.
+    pub moves: bool,
     /// How often its sizes and colours have been read again (`dirty` of the original): the pointer came or went, or its
     /// host became another one. What its rim mirrors is then pictured again.
     pub read: u32,
@@ -75,6 +77,12 @@ pub struct View {
     /// What CSS scales the host by, about its middle, besides what the glass makes of it (a toast down the pile, a
     /// dialog on its way in).
     pub size: f64,
+    /// Its host is being moved by CSS, and nothing tells the glass so (a field that shakes): while this is set, its
+    /// picture of the page is taken again only when the glass is drawn for another reason.
+    pub untold: bool,
+    /// How far its host has moved since the engine measured it on this frame: the original moves a toast under the
+    /// pointer after the glass has been drawn, so that its canvas is carried along with the picture of the frame before.
+    pub slid: [f64; 2],
 }
 
 /// How to light a glass by itself: see [`Engine::light`].
@@ -105,6 +113,7 @@ impl View {
             near: Vec::new(),
             near_of: Vec::new(),
             stirs: false,
+            moves: false,
             read: 0,
             blind: false,
             cut: None,
@@ -120,6 +129,8 @@ impl View {
             wide: None,
             tall: None,
             size: 1.0,
+            untold: false,
+            slid: [0.0; 2],
         }
     }
 
@@ -541,6 +552,7 @@ impl Engine {
             }
             let (stretch, moving) = v.pulled.step(dt, still, v.home(&host), [host.w, host.h]);
             v.stretch = v.stretched.unwrap_or(stretch);
+            v.moves = v.stirs | moving;
             v.stirs |= moving | v.light.step(dt, still) | v.flash.step(dt, still);
             running |= v.stirs;
         }

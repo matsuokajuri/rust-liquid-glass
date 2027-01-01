@@ -68,7 +68,7 @@ pub(crate) fn scaled(v: &mut View, r: Rect, middle: [f64; 2], size: f64, corners
         v.read = v.read.wrapping_add(1);
     }
     (v.wide, v.tall, v.size) = (Some(r.w), Some(r.h), size);
-    v.visible = true;
+    (v.visible, v.blind) = (true, true);
 }
 
 /// A circle, or a part of one, as a line: about `c`, from angle `a` to `b` (radians, clockwise from the right).

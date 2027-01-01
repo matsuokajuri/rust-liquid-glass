@@ -196,6 +196,11 @@ pub struct Group {
     /// picture is laid where the matrix has it, smoothed. This is the layer's top left in the group's own px: where
     /// the group is scaled, whole px are counted from there.
     pub layer: Option<[f64; 2]>,
+    /// The box's own `backdrop-filter: blur()` where it has an opacity or a filter too: its rect, its corners and the
+    /// blur (px). What lies behind is blurred within it, what is in the group is put over that, and both are laid on the
+    /// page as one. The group's own `blur` softens both, but spreads only what is in it past the box, as in Chrome.
+    /// ([`Item::Backdrop`] in such a group would only see what is in the group.)
+    pub backdrop: Option<(Rect, Corners, f64)>,
     /// It is a picture of its own, laid on the page as a whole, as the browser does with what stands before a canvas:
     /// where several things in it are see-through, the page is mixed with them (and rounded) once.
     pub alone: bool,
@@ -218,6 +223,7 @@ impl Default for Group {
             mask: Vec::new(),
             svg: None,
             stands: None,
+            backdrop: None,
             layer: None,
             alone: false,
             loose: false,
