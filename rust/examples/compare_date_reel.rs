@@ -244,7 +244,8 @@ fn replay(trace: &Trace, path: &str, show: bool) {
         .copied()
         .zip(cols.iter().map(|c| n(&c["at"][2]) - 16.0))
         .collect();
-    let mut shots = Shots::beside(path, 1.5);
+    let dpr = extra["dpr"].as_f64().unwrap_or(1.5);
+    let mut shots = Shots::beside(path, dpr);
     // (On the pictures each entry is a block in its colour, as large as its line.)
     let block = shots.as_mut().map_or(0, |s| {
         s.bare = false;
@@ -262,7 +263,7 @@ fn replay(trace: &Trace, path: &str, show: bool) {
         Value::Null => [1440.0, 900.0],
         v => [n(&v[0]), n(&v[1])],
     };
-    engine.dpr = 1.5;
+    engine.dpr = dpr;
     engine.clock = start / 1000.0;
     let mut it = DateReel::new(setup, away, Rc::new(say))
         .with_value(value(&first, &fields, mode).as_deref());

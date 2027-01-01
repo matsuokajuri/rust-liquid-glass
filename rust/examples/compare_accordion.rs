@@ -132,7 +132,8 @@ fn replay(trace: &Trace, path: &str, show: bool) {
     // (What the page was given besides its defaults.)
     let opts = &trace.told["extra"];
     let quick = path.contains("quick");
-    let mut shots = Shots::beside(path, 1.5);
+    let dpr = opts["dpr"].as_f64().unwrap_or(1.5);
+    let mut shots = Shots::beside(path, dpr);
     let start = n(&log[0][0]);
     let first: Said = log
         .iter()
@@ -230,7 +231,7 @@ fn replay(trace: &Trace, path: &str, show: bool) {
         Value::Null => [1440.0, 900.0],
         v => [n(&v[0]), n(&v[1])],
     };
-    (engine.dpr, engine.window) = (1.5, window);
+    (engine.dpr, engine.window) = (dpr, window);
     let setup = Setup {
         variant: if tiles {
             Variant::Tiles
@@ -309,6 +310,8 @@ fn replay(trace: &Trace, path: &str, show: bool) {
             if let Some(shots) = &mut shots {
                 let here = log[at..].iter().take_while(|l| n(&l[0]) == ms);
                 let shot = here.filter(|l| l[1] == "shot").find_map(|l| l[2].as_str());
+                // (With the shadow round an item.)
+                shots.around = it.looks().iter().map(|l| l.at.grown(10.0)).collect();
                 shots.frame(painted(&it, &engine), &engine, ms / 1000.0, moving, shot);
             }
         }

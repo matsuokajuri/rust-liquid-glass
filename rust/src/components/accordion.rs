@@ -576,6 +576,10 @@ impl Accordion {
     pub fn opened(mut self, ids: &[Id], engine: &mut Engine) -> Self {
         self.open = self.allowed(ids);
         self.states.clear();
+        let on = f64::from(u8::from(!self.open.is_empty()));
+        for k in &mut self.knobs {
+            k.shown = [Transition::at(on); 2];
+        }
         self.settle(engine);
         self
     }
@@ -1014,8 +1018,11 @@ impl Accordion {
             }
         }
         for k in &self.knobs {
+            let scale = self.control_look(k.what).map_or(1.0, |look| look[1]);
             if let Some(v) = engine.views.get_mut(&k.id) {
                 v.host = Some(Host::of(k.place(), [DISC; 4], surface));
+                // (The span around it grows: see CONTROL.)
+                v.size = scale;
                 let off = !self.usable(k.what);
                 v.read = v.read.wrapping_add(u32::from(v.disabled != off));
                 v.disabled = off;

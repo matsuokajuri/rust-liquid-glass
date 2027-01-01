@@ -158,7 +158,9 @@ pub fn new(mut kit: Kit<'_>) -> Box<dyn Sheet> {
         Accordion::new(setup, entries, room, Align::Start, kit.engine).opened(&[first], kit.engine);
 
     // Every entry of the reels is drawn beforehand: faint on the drum, and heavier in the band.
-    let locale = Locale::of("en-GB");
+    let mut locale = Locale::of("en-GB");
+    let months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec";
+    locale.months = months.split(' ').map(Into::into).collect();
     let mut names = HashMap::new();
     for (field, from, to) in [
         (Field::Day, 1, 31),
