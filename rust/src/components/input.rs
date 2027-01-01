@@ -252,7 +252,7 @@ impl Message {
         let at = |p: &Pill| {
             let [clear, y, size, blur] = p.now(now);
             (
-                Rect::new(self.at[0] - w / 2.0, self.at[1], w, h),
+                Rect::new(laid(self.at[0] - w / 2.0), self.at[1], w, h),
                 [clear.clamp(0.0, 1.0), y, size, blur.max(0.0)],
             )
         };

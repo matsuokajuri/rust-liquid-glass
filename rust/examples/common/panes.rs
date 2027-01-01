@@ -287,11 +287,15 @@ pub fn play(path: &str, trace: &Trace, show: bool, it: &mut dyn Part) {
     // (The pointer comes onto the page as long before the recording as the first draws are still on their way to its
     // light: a light that goes over by 6 of what is left every second.)
     let firsts = log.iter().filter(|l| l[1] == "draw").take(20);
-    let came = firsts
+    let (came, more) = firsts
         .flat_map(|l| [n(&l[5]["uLightMix"][0]), n(&l[5]["uFaceAim"][0])])
         .find(|v| (0.5..1.0).contains(v))
-        .map_or(499.0, |v| {
-            ((1.0 - v).ln() / (1.0 - 6.0 * 0.011f64).ln()).round() - 1.0
+        .map_or((499.0, 0.0), |v| {
+            let left = 1.0 - 6.0 * 0.011f64;
+            let frames = (1.0 - v).ln() / left.ln();
+            // (What is over whole frames of 11 ms is the first one's.)
+            let over = (1.0 - left.powf(1.0 + frames.fract())) / 6.0 - 0.011;
+            (frames.floor() - 1.0, over * 1000.0)
         });
     let pixels = std::env::var("PIXELS").map_or(true, |v| v != "0");
     let mut shots = pixels.then(|| Shots::beside(path, engine.dpr)).flatten();
@@ -309,7 +313,8 @@ pub fn play(path: &str, trace: &Trace, show: bool, it: &mut dyn Part) {
     read.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut read = read.into_iter().peekable();
     for i in (1..500).rev() {
-        let ms = start - f64::from(i) * 11.0;
+        let early = if f64::from(i) > came { more } else { 0.0 };
+        let ms = start - f64::from(i) * 11.0 - early;
         if i == 164 {
             for v in engine.views.values_mut() {
                 v.read = v.read.wrapping_add(1);
