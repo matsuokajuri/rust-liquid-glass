@@ -5,18 +5,36 @@
 //! [`Component::shape`] (the glass of this frame is set), then the light and the melting of
 //! neighbours are worked out over all glass, and the caller asks for [`Component::paint`].
 
+pub mod accordion;
 pub mod action_button;
+pub mod badge;
 pub mod button;
 pub mod button_group;
+pub mod card;
+pub mod carousel;
+pub mod checkbox;
 pub mod counter;
+pub mod date_reel;
+pub mod dialog;
 pub mod dropdown_menu;
 pub mod field;
+pub mod gather;
+pub mod input;
 pub mod menu;
 pub mod opener;
+pub mod parts;
 pub mod popover;
+pub mod range_slider;
 pub mod rows;
 pub mod search;
 pub mod select;
+pub mod slide_to_confirm;
+pub mod sweep;
+pub mod switch;
+pub mod tab_bar;
+pub mod tab_bar_motion;
+pub mod tabs;
+pub mod toast;
 
 use crate::engine::Engine;
 use crate::scene::Scene;
@@ -74,6 +92,11 @@ pub trait Component {
     fn event(&mut self, event: &Event, engine: &mut Engine) -> bool;
     /// Moves on by one frame; true while anything still moves.
     fn step(&mut self, tick: Tick, engine: &mut Engine) -> bool;
+    /// Something of it still moves that is no business of the engine: what the original leaves to CSS runs while the
+    /// engine sleeps, and a frame is wanted all the same.
+    fn waits(&self) -> bool {
+        false
+    }
     /// Sets the glass it draws itself (`View::own` is false) for this frame.
     fn shape(&mut self, _engine: &mut Engine) {}
     /// What it paints, from back to front.

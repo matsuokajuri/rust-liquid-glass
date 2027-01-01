@@ -318,7 +318,7 @@ impl Parts {
                 format!("{ms:.0} ms: theirs {theirs:.4}, ours {ours:.4}"),
             );
         }
-        if !(off <= most) {
+        if off > most || off.is_nan() {
             w.bad += 1;
             if self.show && ms >= self.from && self.shown < 60 {
                 self.shown += 1;
@@ -411,7 +411,9 @@ pub fn run(
     let extra = &trace.told["extra"];
     let dark = trace.dark();
     let mut engine = Engine::default();
-    (engine.dpr, engine.window) = (1.5, [1440.0, 900.0]);
+    let of = |v: &Value, none: f64| v.as_f64().unwrap_or(none);
+    engine.dpr = of(&extra["dpr"], 1.5);
+    engine.window = [of(&extra["view"][0], 1440.0), of(&extra["view"][1], 900.0)];
     engine.still = extra["still"] == true;
     let mut pictures = Pictures::default();
     let given = Given {

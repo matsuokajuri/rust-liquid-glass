@@ -57,6 +57,8 @@ pub struct Transition {
     since: f64,
     time: f64,
     ease: Ease,
+    /// When it was told to go: `since` less the delay.
+    told: f64,
     /// What turning back would return to, and how much of the full time this run had.
     back: f64,
     share: f64,
@@ -71,6 +73,7 @@ impl Transition {
             since: 0.0,
             time: 0.0,
             ease: LINEAR,
+            told: f64::NEG_INFINITY,
             back: value,
             share: 1.0,
         }
@@ -81,7 +84,8 @@ impl Transition {
     }
 
     pub fn moving(&self, now: f64) -> bool {
-        self.from != self.to && now < self.since + self.time
+        // (Less a hair: a sum of times in seconds carries noise that the browser's ms do not.)
+        self.from != self.to && now < self.since + self.time - 1e-7
     }
 
     pub fn value(&self, now: f64) -> f64 {
@@ -93,11 +97,16 @@ impl Transition {
 
     /// The style says `to` from this frame on.
     pub fn go(&mut self, to: f64, now: f64, time: f64, ease: Ease) {
+        self.go_after(to, now, 0.0, time, ease);
+    }
+
+    /// The same with a `transition-delay`.
+    pub fn go_after(&mut self, to: f64, now: f64, delay: f64, time: f64, ease: Ease) {
         if to == self.to {
             return;
         }
         let here = self.value(now);
-        if time <= 0.0 || here == to {
+        if time + delay <= 0.0 || here == to {
             *self = Self::at(to);
             return;
         }
@@ -110,12 +119,22 @@ impl Transition {
         *self = Self {
             from: here,
             to,
-            since: now,
+            since: now + delay,
             time: time * share,
             ease,
+            told: now,
             back,
             share,
         };
+    }
+
+    /// Told to go at `last` or after it, it sets out `by` later: a change made while nothing was drawn is
+    /// first seen on the next frame.
+    pub fn hold_back(&mut self, last: f64, by: f64) {
+        if self.told >= last {
+            self.since += by;
+            self.told += by;
+        }
     }
 
     /// At once, with no transition.
@@ -145,5 +164,20 @@ mod tests {
         t.go(0.0, 0.1, 1.0, LINEAR);
         assert!((t.value(0.15) - 0.05).abs() < 1e-9);
         assert!(!t.moving(0.201) && t.value(0.201) == 0.0);
+    }
+
+    #[test]
+    fn nothing_moves_before_its_delay_is_over() {
+        let mut t = Transition::at(1.0);
+        t.go_after(0.0, 0.0, 0.2, 0.3, LINEAR);
+        assert!(t.moving(0.1) && t.value(0.2) == 1.0);
+        assert!((t.value(0.35) - 0.5).abs() < 1e-9);
+        // Called back before it has set out: nothing to do.
+        let mut back = t;
+        back.go_after(1.0, 0.1, 0.2, 0.3, LINEAR);
+        assert!(!back.moving(0.1) && back.value(0.3) == 1.0);
+        // First seen a second later.
+        t.hold_back(0.0, 1.0);
+        assert!((t.value(1.35) - 0.5).abs() < 1e-9);
     }
 }

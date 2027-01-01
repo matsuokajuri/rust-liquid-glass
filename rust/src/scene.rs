@@ -55,6 +55,33 @@ impl Rect {
     pub fn met(&self, [x, y]: [f64; 2]) -> bool {
         x + 1.0 > self.x && y + 1.0 > self.y && x < self.right() && y < self.bottom()
     }
+    /// Whether the pointer at `at` is on this box, its corners cut, under `matrix` (which may move and scale it).
+    /// As in Chrome, the pointer is the whole CSS px it is in, and it is enough that the two touch.
+    pub fn hit(&self, corners: &Corners, matrix: &Matrix, at: [f64; 2]) -> bool {
+        let Matrix([sx, _, _, sy, x, y]) = *matrix;
+        let (middle, half) = (self.middle(), [self.w / 2.0, self.h / 2.0]);
+        let back = |v: f64, i: usize| (v - [x, y][i]) / [sx, sy][i].max(1e-6) - middle[i];
+        let ends = [0, 1].map(|i| [back(at[i].floor(), i), back(at[i].floor() + 1.0, i)]);
+        let near = ends.map(|[a, b]| {
+            if a <= 0.0 && b >= 0.0 {
+                0.0
+            } else {
+                a.abs().min(b.abs())
+            }
+        });
+        if near[0] >= half[0] || near[1] >= half[1] {
+            return false;
+        }
+        let corner = match (ends[0][0] > 0.0, ends[1][0] > 0.0) {
+            (false, false) => 0,
+            (true, false) => 1,
+            (true, true) => 2,
+            (false, true) => 3,
+        };
+        let r = corners[corner].min(half[0]).min(half[1]);
+        let into = [0, 1].map(|i| (near[i] - half[i] + r).max(0.0));
+        into[0].hypot(into[1]) <= r
+    }
     /// Larger by this much on every side.
     pub fn grown(&self, by: f64) -> Self {
         Self::new(
@@ -215,6 +242,8 @@ pub enum Item {
     /// left out), over the whole canvas. Taken this many times smaller, and enlarged again smoothly.
     /// In a [`Sheet`]: the page so pictured, its CSS px being the list's own here.
     Page(f64),
+    /// The same, of one element alone: only what is inside [`Owner::Part`] with this number is in the picture.
+    Part(Id, f64),
     /// A component that has shaders of its own draws by itself.
     Own(Rc<dyn Own>),
     /// Small glass with a renderer of its own (the thumb of a slider, a switch, a checkbox).
@@ -235,6 +264,8 @@ pub enum Owner {
     Host(Id),
     /// `data-glass-skip`: in no glass's picture of the page.
     Skip,
+    /// An element that some glass pictures by itself ([`Item::Part`]): the card a badge hangs on, badge and all.
+    Part(Id),
 }
 
 /// See [`Item::Small`]: a canvas drawn by `knob.wgsl`.
@@ -295,6 +326,9 @@ pub struct Scene {
     pub backs: std::collections::BTreeMap<Id, Vec<Item>>,
     /// `live`: glass over something that moves by itself reads the page behind it on every frame.
     pub live: std::collections::BTreeSet<Id>,
+    /// `except`: the hosts that a glass leaves out of its pictures of the page beside its own, as they lie next to it
+    /// and not behind it (the tiles of an Accordion).
+    pub excepts: std::collections::BTreeMap<Id, Vec<Id>>,
 }
 
 impl Scene {

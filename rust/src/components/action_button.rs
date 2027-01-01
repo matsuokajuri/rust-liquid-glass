@@ -114,6 +114,9 @@ pub struct GlassActionButton {
     started: bool,
     /// When this state's label and icon began to come in (`None`: on the next frame), and now.
     since: Option<f64>,
+    /// When each letter of the label came. (A label that changes while the state stays keeps the letters it has:
+    /// only those it has more of come in.)
+    born: Vec<f64>,
     now: f64,
     still: bool,
     /// When the success landed, for the reset.
@@ -149,6 +152,7 @@ impl GlassActionButton {
             pressing: Pressing::default(),
             started: false,
             since: None,
+            born: Vec::new(),
             now: 0.0,
             still: false,
             landed: None,
@@ -202,6 +206,14 @@ impl GlassActionButton {
     fn turn(&mut self, state: ActionState) {
         if self.state != state {
             (self.state, self.since, self.landed) = (state, None, None);
+            self.born.clear();
+        }
+    }
+
+    /// It takes no presses while it is not idle, from the moment it is not: no frame has to show it first.
+    fn refuse(&self, engine: &mut Engine) {
+        if let Some(view) = engine.views.get_mut(&self.id) {
+            view.disabled = self.disabled || self.state != ActionState::Idle;
         }
     }
 
@@ -248,6 +260,7 @@ impl GlassActionButton {
             Shown::Text(w) => {
                 for (i, one) in w.letters.iter().enumerate() {
                     let how = if self.touched {
+                        let for_ = self.now - self.born.get(i).copied().unwrap_or(self.now);
                         letter(i, for_, Tempo::Quick, self.still).group()
                     } else {
                         Group::default()
@@ -296,14 +309,12 @@ impl GlassActionButton {
 
 impl Component for GlassActionButton {
     fn event(&mut self, event: &Event, engine: &mut Engine) -> bool {
+        self.refuse(engine);
         let [wanted, click] = self.pressing.event(event, engine, self.id, false);
         if click && self.state == ActionState::Idle {
             (self.touched, self.failed, self.started) = (true, false, true);
             self.turn(ActionState::Pending);
-            // It takes no presses from now on, before any frame has shown it.
-            if let Some(view) = engine.views.get_mut(&self.id) {
-                view.disabled = true;
-            }
+            self.refuse(engine);
         }
         wanted
     }
@@ -318,6 +329,8 @@ impl Component for GlassActionButton {
             self.turn(ActionState::Idle);
         }
         let since = *self.since.get_or_insert(tick.now);
+        let letters = self.shown().words().map_or(0, |w| w.letters.len());
+        self.born.resize(letters, tick.now);
         if self.state == ActionState::Success {
             self.landed.get_or_insert(since);
         }
@@ -357,12 +370,13 @@ impl Component for GlassActionButton {
             page: self.page,
             pull: true,
             disabled: refuses,
+            over_text: self.glass.over_text,
         }
         .put(self.id, engine);
         if let Some(view) = engine.views.get_mut(&self.id) {
             view.layer.drops = if idle { Drops::Apart } else { Drops::Merged };
         }
-        let for_ = tick.now - since;
+        let for_ = tick.now - self.born.last().copied().unwrap_or(since);
         let coming = self.touched && for_ < self.swollen() - SUCCESS_WAIT;
         let counting = self.landed.is_some() && self.reset_after > 0.0;
         waiting
@@ -407,20 +421,13 @@ impl Component for GlassActionButton {
                         wide + 2.0 * ROOM,
                         text[1] + 2.0 * ROOM,
                     );
-                    let edge = |angle: f64, long: f64| Group {
-                        mask: vec![(label, fade(angle, long))],
-                        ..Group::default()
-                    };
-                    let across = Group {
+                    let faded = Group {
                         matrix: Matrix::about(label.middle(), bend, [0.0; 2]),
                         clip: Some((label, [0.0; 4])),
-                        ..edge(90.0, label.w)
+                        mask: vec![(label, fade(90.0, label.w)), (label, fade(180.0, label.h))],
+                        ..Group::default()
                     };
-                    s.group(across, |s| {
-                        s.group(edge(180.0, label.h), |s| {
-                            self.paint_label([left, label.y + ROOM], ink, s);
-                        });
-                    });
+                    s.group(faded, |s| self.paint_label([left, label.y + ROOM], ink, s));
                     // (The drop's box hangs on the host's padding box: a border moves it in.)
                     let middle = [
                         at.x + at.w - border - m.tall / 2.0,
@@ -533,4 +540,90 @@ fn check(middle: [f64; 2], size: f64, drawn: f64, color: Rgba, scene: &mut Scene
         }
     }
     stroke(points, 2.5, middle, size, color, scene);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::PictureId;
+
+    fn text(says: &str) -> Shown {
+        let letters = says.chars().enumerate();
+        Shown::Text(Words {
+            size: [says.len() as f64 * 8.0, 20.0],
+            letters: letters
+                .map(|(i, _)| (i as PictureId, Rect::new(i as f64 * 8.0, 0.0, 8.0, 20.0)))
+                .collect(),
+            says: says.to_owned(),
+        })
+    }
+
+    struct Stage {
+        engine: Engine,
+        button: GlassActionButton,
+        now: f64,
+    }
+
+    impl Stage {
+        fn new() -> Self {
+            let mut button = GlassActionButton::new(1, ActionSize::Medium, text("Save"));
+            button.success_label = Some(text("Saved"));
+            button.error_label = Some(text("Retry"));
+            let mut s = Self {
+                engine: Engine::default(),
+                button,
+                now: 0.0,
+            };
+            s.run(0.05);
+            s
+        }
+        fn run(&mut self, time: f64) {
+            let end = self.now + time;
+            while self.now < end {
+                self.now += 0.01;
+                self.engine.frame_with(self.now, &mut [&mut self.button]);
+            }
+        }
+        fn press(&mut self) -> bool {
+            for e in [Event::Down([40.0, 20.0]), Event::Up([40.0, 20.0])] {
+                self.button.event(&e, &mut self.engine);
+            }
+            self.button.started()
+        }
+    }
+
+    #[test]
+    fn the_drop_goes_in_and_comes_out_again() {
+        let mut s = Stage::new();
+        // Label, both ends, the droplet's own room and the border.
+        assert_eq!(s.button.rect().w, 2.0 + 20.0 + 32.0 + 65.0);
+        assert!(
+            s.press() && !s.press(),
+            "one press starts it, and no other while it runs"
+        );
+        s.run(0.5);
+        assert_eq!(s.button.rect().w, 2.0 + 20.0 + 32.0 + 36.0);
+        s.button.reset_after = 1.0;
+        s.button.finish(true, &mut s.engine);
+        s.run(0.5);
+        assert_eq!(
+            (s.button.state(), s.button.rect().w),
+            (ActionState::Success, 2.0 + 20.0 + 40.0 + 36.0)
+        );
+        s.run(0.6);
+        assert_eq!(s.button.state(), ActionState::Idle);
+    }
+
+    #[test]
+    fn a_failure_is_said_until_the_next_press() {
+        let mut s = Stage::new();
+        s.press();
+        s.button.finish(false, &mut s.engine);
+        assert!(s.button.failed() && s.button.shown() == &text("Retry"));
+        assert!(s.press() && !s.button.failed());
+        // What was running when it was reset says nothing any more.
+        s.button.reset();
+        s.button.finish(true, &mut s.engine);
+        assert_eq!(s.button.state(), ActionState::Idle);
+    }
 }

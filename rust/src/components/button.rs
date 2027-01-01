@@ -61,6 +61,9 @@ pub struct Glass {
     pub tint_color: Option<Rgb>,
     /// Tinted glass, in these colours.
     pub colors: Option<Colors>,
+    /// The page has text right behind the glass: clear glass covers it more, so that its own label can be read.
+    /// (The original finds that out by itself as it takes its picture of the page, `found.text` of `drawDom`.)
+    pub over_text: bool,
 }
 
 impl Glass {
@@ -197,6 +200,7 @@ pub(crate) struct Placed {
     pub page: Rgb,
     pub pull: bool,
     pub disabled: bool,
+    pub over_text: bool,
 }
 
 impl Placed {
@@ -208,8 +212,9 @@ impl Placed {
             .or_insert_with(|| View::new(Make::default()));
         view.pull = self.pull && self.make.swell;
         (view.make, view.disabled, view.visible) = (self.make, self.disabled, true);
+        view.layer.over_text = Some(self.over_text);
         view.host = Some(Host::of(self.at, [self.corners; 4], self.page));
-        view.wide = Some(self.at.w);
+        (view.wide, view.tall) = (Some(self.at.w), Some(self.at.h));
     }
 }
 
@@ -298,7 +303,7 @@ impl GlassButton {
         }
     }
 
-    /// With an icon from the start (one set later comes in out of a blur).
+    /// With an icon, before its label or after it.
     pub fn with_icon(mut self, icon: Shown, first: bool) -> Self {
         self.icon = Swap::new(icon);
         self.icon_first = first;
@@ -309,8 +314,13 @@ impl GlassButton {
         self.label.set(label);
     }
 
+    /// An icon that becomes another comes in out of a blur; one where there was none is there at once.
     pub fn set_icon(&mut self, icon: Shown) {
-        self.icon.set(icon);
+        if *self.icon.shown() == Shown::Nothing || icon == Shown::Nothing {
+            self.icon = Swap::new(icon);
+        } else {
+            self.icon.set(icon);
+        }
     }
 
     pub fn focus(&mut self, on: bool, ring: bool, engine: &mut Engine) {
@@ -366,6 +376,7 @@ impl Component for GlassButton {
             page: self.page,
             pull: self.pull,
             disabled: self.disabled,
+            over_text: self.glass.over_text,
         }
         .put(self.id, engine);
         self.label.step(tick, tempo) | self.icon.step(tick, tempo)
@@ -400,5 +411,80 @@ impl Component for GlassButton {
                 });
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::Words;
+
+    fn button(engine: &mut Engine) -> GlassButton {
+        let label = Shown::Text(Words::whole(1, [60.0, 22.5], "Save"));
+        let icon = Shown::Piece(Words::whole(2, [18.0; 2], "disk"));
+        let mut b = GlassButton::new(1, ButtonSize::Large, label).with_icon(icon, false);
+        engine.frame_with(0.0, &mut [&mut b]);
+        b
+    }
+
+    #[test]
+    fn a_button_is_as_wide_as_what_it_shows() {
+        let mut b = button(&mut Engine::default());
+        // Label, gap, icon, both ends, and the border that clear glass has in CSS.
+        assert_eq!(
+            b.rect(),
+            Rect::new(0.0, 0.0, 60.0 + 8.0 + 18.0 + 48.0 + 2.0, 48.0)
+        );
+        b.set_icon(Shown::Nothing);
+        b.glass = Glass::tinted(Colors::new([1.0; 4], [0.0; 4]));
+        assert_eq!(b.rect().w, 60.0 + 48.0);
+    }
+
+    #[test]
+    fn a_press_counts_where_it_ends_on_the_button() {
+        let mut engine = Engine::default();
+        let mut b = button(&mut engine);
+        let mut go = |b: &mut GlassButton, all: &[Event]| {
+            for e in all {
+                b.event(e, &mut engine);
+            }
+            b.presses()
+        };
+        let (on, off) = ([60.0, 20.0], [300.0, 20.0]);
+        assert_eq!(
+            go(&mut b, &[Event::Move(on), Event::Down(on), Event::Up(on)]),
+            1
+        );
+        assert_eq!(
+            go(&mut b, &[Event::Down(on), Event::Move(off), Event::Up(off)]),
+            0
+        );
+        // The corner of its box is not on a pill.
+        assert_eq!(go(&mut b, &[Event::Down([1.0; 2]), Event::Up([1.0; 2])]), 0);
+    }
+
+    #[test]
+    fn enter_presses_as_it_goes_down_and_space_as_it_comes_up() {
+        let mut engine = Engine::default();
+        let mut b = button(&mut engine);
+        let key = |key, down| Event::Key {
+            key,
+            down,
+            shift: false,
+        };
+        b.event(&key(Key::Enter, true), &mut engine);
+        assert_eq!(b.presses(), 0, "it has no focus");
+        b.focus(true, true, &mut engine);
+        b.event(&key(Key::Enter, true), &mut engine);
+        assert_eq!(b.presses(), 1);
+        b.event(&key(Key::Enter, false), &mut engine);
+        b.event(&key(Key::Space, true), &mut engine);
+        assert_eq!(b.presses(), 0);
+        b.event(&key(Key::Space, false), &mut engine);
+        assert_eq!(b.presses(), 1);
+        b.link = true;
+        b.event(&key(Key::Space, true), &mut engine);
+        b.event(&key(Key::Space, false), &mut engine);
+        assert_eq!(b.presses(), 0);
     }
 }

@@ -96,24 +96,34 @@ impl Check {
         self.draws += 1;
         let ours = named(ours);
         let count = n(&theirs["uNearCount"][0]) as usize;
+        let drops = theirs.get("uDropCount").map_or(4.0, |d| n(&d[0])) as usize;
         let mut off = String::new();
         for (k, v) in theirs.as_object().into_iter().flatten() {
             let base = k.split('[').next().unwrap_or(k);
             if PLACED.contains(&base) {
                 continue;
             }
-            if base.starts_with("uNear")
-                && let Some(slot) = k[base.len()..]
-                    .trim_matches(['[', ']'])
-                    .parse::<usize>()
-                    .ok()
-                && slot >= count
+            // (What is left in a slot that nothing stands in is not read.)
+            let held = match base {
+                "uDrops" => drops,
+                _ if base.starts_with("uNear") => count,
+                _ => usize::MAX,
+            };
+            if let Some(slot) = k[base.len()..]
+                .trim_matches(['[', ']'])
+                .parse::<usize>()
+                .ok()
+                && slot >= held
             {
                 continue;
             }
             let Some(m) = ours.get(k) else { continue };
             for (j, x) in v.as_array().into_iter().flatten().enumerate() {
-                let (x, y) = (n(x), f64::from(m[j]));
+                let (mut x, y) = (n(x), f64::from(m[j]));
+                // (A direction: half a turn one way is half a turn the other.)
+                if base == "uNearLook" && j == 3 && (x - y).abs() > 6.0 {
+                    x += if x < y { 1.0 } else { -1.0 } * std::f64::consts::TAU;
+                }
                 let d = (x - y).abs() / x.abs().max(y.abs()).max(1.0);
                 let w = self.worst.entry(format!("{k}.{j}")).or_default();
                 if d > w.0 {
