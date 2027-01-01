@@ -202,7 +202,7 @@ pub enum Mode {
 }
 
 /// What a reel turns (a segment of the input).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Field {
     Year,
     Month,
@@ -744,6 +744,12 @@ impl DateReel {
 
     pub fn place(&mut self, at: [f64; 2]) {
         self.at = at;
+    }
+
+    /// Where it stands.
+    pub fn rect(&self) -> Rect {
+        let [w, h] = self.size();
+        Rect::new(self.at[0], self.at[1], w, h)
     }
 
     /// As wide as its reels.
