@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use liquid_glass::adapt::Levels;
 use liquid_glass::components::{Component, Event, Key};
 use liquid_glass::engine::{Engine, Id};
 use liquid_glass::scene::{Item, Matrix, Owner, PictureId, Rect, Scene, Words};
@@ -91,6 +92,8 @@ pub struct Flat {
     pub opacity: f64,
     /// Of the nearest group that has one.
     pub blur: f64,
+    /// Of all of them.
+    pub bright: f64,
 }
 
 impl Flat {
@@ -104,14 +107,15 @@ impl Flat {
 /// A scene without its groups.
 pub fn flat(scene: &Scene) -> Vec<Flat> {
     let mut all = Vec::new();
-    let mut stack = vec![(Matrix::ONE, 1.0, 0.0)];
+    let mut stack = vec![(Matrix::ONE, 1.0, 0.0, 1.0)];
     for item in &scene.items {
-        let (matrix, opacity, blur) = *stack.last().expect("a group is open");
+        let (matrix, opacity, blur, bright) = *stack.last().expect("a group is open");
         match item {
             Item::Open(g) => stack.push((
                 matrix.then(&g.matrix),
                 opacity * g.opacity,
                 if g.blur > 0.0 { g.blur } else { blur },
+                bright * g.brightness,
             )),
             Item::Close => {
                 stack.pop();
@@ -121,6 +125,7 @@ pub fn flat(scene: &Scene) -> Vec<Flat> {
                 matrix,
                 opacity,
                 blur,
+                bright,
             }),
         }
     }
@@ -184,6 +189,14 @@ pub trait Part {
     fn on(&mut self) -> &mut dyn Component;
     /// What the page did: a `told` entry, and the log from there on.
     fn told(&mut self, entry: &[Value], rest: &[Value], engine: &mut Engine);
+    /// The glass is there: what the recording knows from before it began can be told.
+    fn ready(&mut self, _engine: &mut Engine) {}
+    /// Glass that answers its page has read it: where (px of a picture of the page), and what it found there.
+    fn read(&mut self, _at: Rect, _levels: Levels, _engine: &mut Engine) {}
+    /// What moves on the page under the glass on this frame, from the log from there on.
+    fn under(&self, _rest: &[Value]) -> Vec<Item> {
+        Vec::new()
+    }
     /// Whose canvas this is: the element it lies in, by its name in the recording.
     fn view(&self, name: &str) -> Option<Id>;
     /// An element has gone.
@@ -227,6 +240,13 @@ pub fn play(path: &str, trace: &Trace, show: bool, it: &mut dyn Part) {
     for i in (1..500).rev() {
         let now = (start - f64::from(i) * 11.0) / 1000.0;
         let moving = engine.frame_with(now, &mut [it.on()]);
+        if i == 499 {
+            it.ready(&mut engine);
+            for entry in extra["reads"].as_array().into_iter().flatten() {
+                let (at, levels) = reading(entry);
+                it.read(at, levels, &mut engine);
+            }
+        }
         if let Some(shots) = shots.as_mut().filter(|_| i < 120) {
             let mut scene = Scene::default();
             it.on().paint(&engine, &mut scene);
@@ -279,10 +299,17 @@ pub fn play(path: &str, trace: &Trace, show: bool, it: &mut dyn Part) {
                 if let Some(shots) = &mut shots {
                     let rest = log[i + 1..].iter().take_while(|l| l[1] != "tick");
                     let shot = rest.filter(|l| l[1] == "shot").find_map(|l| l[2].as_str());
-                    let mut scene = Scene::default();
+                    let mut scene = Scene {
+                        items: it.under(&log[i..]),
+                        ..Scene::default()
+                    };
                     it.on().paint(&engine, &mut scene);
                     shots.frame(scene, &engine, now, moving, shot);
                 }
+            }
+            "read" => {
+                let (at, levels) = reading(l);
+                it.read(at, levels, &mut engine);
             }
             "draw" => match trace.owner[i].map(|c| canvases.get(&c)) {
                 None => {
@@ -323,6 +350,35 @@ pub fn play(path: &str, trace: &Trace, show: bool, it: &mut dyn Part) {
     if let Some(shots) = &shots {
         shots.report();
     }
+}
+
+/// A `read` entry: the box that was read, in px of the picture of the page, and what there is in it. The pixels are as
+/// the page read them back, so it is this crate that makes levels of them.
+fn reading(entry: &Value) -> (Rect, Levels) {
+    let (at, size) = (&entry[2], [3, 4].map(|i| n(&entry[i]) as u32));
+    let at = Rect::new(n(&at[0]), n(&at[1]), n(&at[2]), n(&at[3]));
+    let value = |c: u8| match c {
+        b'A'..=b'Z' => c - b'A',
+        b'a'..=b'z' => c - b'a' + 26,
+        b'0'..=b'9' => c - b'0' + 52,
+        b'+' => 62,
+        _ => 63,
+    };
+    let text = entry[5].as_str().unwrap_or("").trim_end_matches('=');
+    let mut data = Vec::with_capacity(text.len() * 3 / 4);
+    for four in text.as_bytes().chunks(4) {
+        let bits = four.iter().enumerate().fold(0u32, |all, (i, c)| {
+            all | u32::from(value(*c)) << (18 - 6 * i)
+        });
+        data.extend(&bits.to_be_bytes()[1..four.len()]);
+    }
+    let of = |x: u32, y: u32| {
+        let i = ((y * size[0] + x) * 4) as usize;
+        [0, 1, 2].map(|c| f64::from(data.get(i + c).copied().unwrap_or(0)) / 255.0)
+    };
+    // (A box a CSS px is this many px of: it is read at 1 px of its own for each, unless it is huge.)
+    let scale = at.w / f64::from(size[0].max(1));
+    (at, Levels::read(size, scale, of))
 }
 
 /// Everything of this frame on: the elements that are new in it, in the order the page has them.

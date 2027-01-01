@@ -173,6 +173,8 @@ pub struct GlassDialog {
     pub alert: bool,
     /// Beside the page (`modal={false}`) nothing is dimmed, and the page goes on.
     pub modal: bool,
+    /// Another dialog is open over it: it takes neither the pointer nor the keys.
+    pub inert: bool,
     /// A press outside closes it (never an alert).
     pub dismissible: bool,
     pub icon: Option<Words>,
@@ -211,6 +213,8 @@ pub struct GlassDialog {
     still: bool,
     /// It was told something since the last frame: its styles were worked out before this one.
     told: bool,
+    /// What the pointer is on is looked up again: it has come, or is no longer `inert`.
+    laid: bool,
 }
 
 /// Where its parts are, as they are laid out (before it is scaled).
@@ -239,6 +243,7 @@ impl GlassDialog {
             window: Rect::new(0.0, 0.0, window[0], window[1]),
             alert: false,
             modal: true,
+            inert: false,
             dismissible: true,
             icon: None,
             title: None,
@@ -265,6 +270,7 @@ impl GlassDialog {
             now: 0.0,
             still: false,
             told: false,
+            laid: false,
         }
     }
 
@@ -280,7 +286,7 @@ impl GlassDialog {
 
     /// Opens it. `by_key`: what it was opened with was the keyboard, and the focus shows.
     pub fn open(&mut self, by_key: bool) {
-        self.told = true;
+        (self.told, self.laid) = (true, true);
         // (An alert starts on the answer that loses nothing.)
         let fields = if self.alert { 0 } else { self.fields };
         let first = (0..fields)
@@ -510,7 +516,8 @@ impl GlassDialog {
     // ---- what the user does ----------------------------------------------------------------
 
     fn hover(&mut self) {
-        let on = self.pointer.and_then(|at| self.hit(at)).flatten();
+        let at = self.pointer.filter(|_| !self.inert);
+        let on = at.and_then(|at| self.hit(at)).flatten();
         let answers = &self.answers;
         if let Some(s) = self.shown.as_mut().filter(|s| !s.closing) {
             for (i, b) in s.buttons.iter_mut().enumerate() {
@@ -806,7 +813,7 @@ impl Component for GlassDialog {
         if let Event::Move(at) | Event::Down(at) | Event::Up(at) = event {
             self.pointer = Some(*at);
         }
-        let open = self.is_open();
+        let open = self.is_open() && !self.inert;
         match *event {
             Event::Move(at) => engine.pointer(at),
             Event::Gone => {
@@ -870,6 +877,9 @@ impl Component for GlassDialog {
             _ => Start::Done,
         };
         let moving = self.styles(if told { last } else { self.now });
+        if std::mem::replace(&mut self.laid, self.inert) && !self.inert {
+            self.hover();
+        }
         let (make, places, size) = (self.make(), self.places(), self.now()[1]);
         let v = engine
             .views
