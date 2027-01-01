@@ -11,7 +11,7 @@ use crate::adapt::Levels;
 use crate::engine::{Engine, Id, View};
 use crate::layer::{Host, Optics, Painted};
 use crate::makes::CardLook;
-use crate::scene::{Item, Owner, Rect, Rgba, Scene};
+use crate::scene::{Group, Item, Owner, Rect, Rgba, Scene};
 use crate::view::Rgb;
 
 /// `rounded-[28px]`, unless you bring your own.
@@ -21,9 +21,13 @@ pub const CORNERS: f64 = 28.0;
 /// how soft, and how dark.
 const SHADOW: [[f64; 3]; 2] = [[16.5, 36.0, 0.08], [26.4, 55.9, 0.08]];
 
-/// Lays the card's shadow under a box.
-pub(crate) fn shadow(of: Rect, corners: f64, scene: &mut Scene) {
-    for [down, blur, clear] in SHADOW.into_iter().rev() {
+/// Lays the card's shadow under a box, and `deeper` ones under that.
+pub(crate) fn shadow(of: Rect, corners: f64, deeper: &[[f64; 3]], scene: &mut Scene) {
+    scene.items.push(Item::Open(Box::new(Group {
+        alone: true,
+        ..Group::default()
+    })));
+    for [down, blur, clear] in deeper.iter().chain(SHADOW.iter().rev()).copied() {
         scene.items.push(Item::Shadow {
             of,
             corners: [corners; 4],
@@ -34,6 +38,7 @@ pub(crate) fn shadow(of: Rect, corners: f64, scene: &mut Scene) {
             inset: false,
         });
     }
+    scene.items.push(Item::Close);
 }
 
 pub struct GlassCard {
@@ -132,7 +137,7 @@ impl GlassCard {
         }
         scene.within(Owner::Host(self.id), |s| {
             if self.look.casts(self.dark(engine)) {
-                shadow(self.inside(0.0), self.corners[0], s);
+                shadow(self.inside(0.0), self.corners[0], &[], s);
             }
             s.glass(self.id);
             content(s, self.color(engine));

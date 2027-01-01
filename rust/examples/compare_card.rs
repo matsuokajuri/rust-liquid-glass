@@ -18,7 +18,7 @@ use liquid_glass::components::card::GlassCard;
 use liquid_glass::components::{Component, Event, Tick};
 use liquid_glass::engine::{Engine, Id};
 use liquid_glass::layer::{Optics, Painted};
-use liquid_glass::scene::{Group, Item, Paint, Rect, Scene, hex};
+use liquid_glass::scene::{Group, Item, Matrix, Paint, Rect, Scene, hex};
 use liquid_glass::surface::Surface;
 use liquid_glass::view::Rgb;
 use panes::{Flat, Part, Reading, Said, Styles, page, rect};
@@ -32,6 +32,8 @@ struct Stage {
     /// The page without its cards, and how many px of that make one CSS px.
     behind: ([u32; 2], Vec<u8>),
     dpr: f64,
+    /// The time, in ms.
+    now: f64,
 }
 
 impl Component for Stage {
@@ -44,6 +46,7 @@ impl Component for Stage {
     }
     fn step(&mut self, tick: Tick, engine: &mut Engine) -> bool {
         let mut any = false;
+        self.now = tick.now * 1000.0;
         for card in &mut self.cards {
             any |= card.step(tick, engine);
         }
@@ -131,6 +134,7 @@ fn stage(trace: &Trace, path: &str) -> Stage {
     };
     Stage {
         cards: parts.into_iter().flatten().enumerate().map(card).collect(),
+        now: 0.0,
         wall: path.contains("wall"),
         behind: gpu::load(&path.replace(".json", "/behind.png")),
         dpr: n(&trace.told["extra"]["dpr"]),
@@ -238,7 +242,16 @@ impl Part for Stage {
         let frame = rest.iter().take_while(|l| l[1] != "end");
         let rows: Vec<Rect> = frame
             .filter(|l| l[1] == "css" && l[2].as_str().is_some_and(|k| k.starts_with("row#")))
-            .map(|l| rect(&l[3]))
+            .map(|l| {
+                // (It moved as evenly before the recording.)
+                let same = |x: &&Value| x[1] == "css" && x[2] == l[2] && n(&x[0]) > n(&l[0]);
+                let (here, time) = (rect(&l[3]), n(&l[0]));
+                let pace = rest
+                    .iter()
+                    .find(same)
+                    .map_or(0.0, |x| (rect(&x[3]).x - here.x) / (n(&x[0]) - time));
+                Rect::new(here.x + (self.now - time) * pace, here.y, here.w, here.h)
+            })
             .collect();
         let mut all = panes::backdrop(page);
         if !self.cards.iter().any(|c| c.live) {
@@ -249,11 +262,19 @@ impl Part for Stage {
             0x0a_84ff, 0xff_6b3d, 0x30_d158, 0xff_375f, 0xff_d60a, 0xbf_5af2,
         ];
         for row in rows {
+            // (A `translate` that the browser animates: the row is a layer of its own, and lies between the px.)
+            all.push(Item::Open(Box::new(Group {
+                matrix: Matrix::shift(row.x, 0.0),
+                stands: Some([0.0, row.y]),
+                layer: Some([0.0, row.y]),
+                ..Group::default()
+            })));
             for i in 0..24 {
-                let at = Rect::new(row.x + 108.0 * f64::from(i), row.y, 96.0, 48.0);
+                let at = Rect::new(108.0 * f64::from(i), row.y, 96.0, 48.0);
                 let paint = Paint::Flat(hex(CHIPS[i as usize % 6], 1.0));
                 all.push(Item::Fill(at, [24.0; 4], paint));
             }
+            all.push(Item::Close);
         }
         all
     }

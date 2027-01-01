@@ -173,7 +173,11 @@ fn stage(trace: &Trace) -> Stage {
         () => Align::End,
     };
     it.expanded = has("expanded:true");
-    it.gather = !has("gather:false");
+    // (Without WebGL2 for it the page does not lean, and toasts come the other way: a browser short of memory does that.)
+    let leans = log
+        .iter()
+        .any(|l| l[1] == "draw" && !l[5]["uGather"].is_null());
+    it.gather = !has("gather:false") && leans;
     if let Some((_, ms)) = props.split_once("duration:") {
         let ms: String = ms.chars().take_while(char::is_ascii_digit).collect();
         it.time = ms.parse().unwrap_or(5000.0) / 1000.0;

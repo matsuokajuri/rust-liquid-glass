@@ -206,8 +206,8 @@ impl Pill {
         }
     }
 
-    /// Goes on to this frame; the seconds until it is at rest.
-    pub fn step(&mut self, now: f64, still: bool) -> f64 {
+    /// Goes on to this frame, from what the one before (`seen`) showed; the seconds until it is at rest.
+    pub fn step(&mut self, seen: f64, now: f64, still: bool) -> f64 {
         let over = usize::from(self.hovered);
         let clear = if self.pending {
             0.6
@@ -215,9 +215,10 @@ impl Pill {
             self.look.clear[over]
         };
         let size = if self.active && !still { 0.97 } else { 1.0 };
-        self.ground.go([self.look.ground[over]], now, Some(&PILL));
-        self.clear.go([clear], now, Some(&PILL));
-        self.size.go([size], now, Some(&PILL));
+        self.ground
+            .go_seen([self.look.ground[over]], seen, now, Some(&PILL));
+        self.clear.go_seen([clear], seen, now, Some(&PILL));
+        self.size.go_seen([size], seen, now, Some(&PILL));
         self.ground
             .left(now)
             .max(self.clear.left(now))

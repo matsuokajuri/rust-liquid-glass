@@ -18,7 +18,7 @@ use crate::engine::{Engine, Id, View};
 use crate::layer::{Layer, Make, Optics};
 use crate::makes;
 use crate::moves::{Moves, TAILWIND, Timing, Way};
-use crate::scene::{Group, Item, Matrix, Owner, Rect, Rgba, Scene, Words, hex, with_alpha};
+use crate::scene::{Group, Matrix, Owner, Rect, Rgba, Scene, Words, hex, with_alpha};
 use crate::surface::Surface;
 use crate::view::Rgb;
 
@@ -296,6 +296,13 @@ impl GlassDialog {
         if let Some(s) = self.shown.as_mut().filter(|s| s.closing) {
             // On its way out it is made anew: it heads for where it begins until the next frame but one.
             (s.closing, s.gone, s.starting) = (false, None, true);
+            // (What fades turns to come and at once to go again. That is the way back to where it began, and takes only
+            // as long as the part of the way it had come since.)
+            for (m, ease) in [(&mut s.clear, CSS_OUT), (&mut s.dim, OUT_EASE)] {
+                let way = Way::new(0.2, ease);
+                m.go([1.0], self.now, Some(&way));
+                m.go([0.0], self.now, Some(&way));
+            }
         }
         if self.shown.is_none() {
             let soft = |a: &Answer| Button {
@@ -714,16 +721,7 @@ impl GlassDialog {
         let color = ink(dark);
         let under = places.pane.grown(-BORDER);
         // A deeper shadow than a card's, under it: the pane stands off the page.
-        scene.items.push(Item::Shadow {
-            of: under,
-            corners: [CORNERS; 4],
-            by: [0.0, 28.0],
-            blur: 70.0,
-            spread: 0.0,
-            color: [0.0, 0.0, 0.0, 0.16],
-            inset: false,
-        });
-        shadow(under, CORNERS, scene);
+        shadow(under, CORNERS, &[[28.0, 70.0, 0.16]], scene);
         scene.glass(self.id);
         if let (Some(at), Some(w)) = (places.icon, &self.icon) {
             scene.fill(at, at.h / 2.0, with_alpha(color, 0.08));
@@ -883,18 +881,19 @@ impl Component for GlassDialog {
         let Some(s) = &mut self.shown else {
             return false;
         };
-        if s.gone.is_some_and(|t| t <= self.now) {
+        // (It is still there on the frame that shows the end.)
+        if s.gone.is_some_and(|t| t <= last) {
             self.shown = None;
             engine.views.remove(&self.id);
             self.said.push(Said::Gone);
             return false;
         }
         s.starting &= told;
-        if s.closing && !told {
-            // (The focus goes back to the page once the first frame of the closing was there.)
+        if s.closing && (!told || self.alert) {
+            // (The focus goes back to the page once the first frame of the closing was there; from an alert, at once.)
             self.focus = None;
         }
-        let moving = self.styles(if told { last } else { self.now });
+        let moving = self.styles(last);
         if std::mem::replace(&mut self.laid, self.inert) && !self.inert {
             self.hover(engine);
         }

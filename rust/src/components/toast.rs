@@ -464,7 +464,9 @@ pub struct Toaster {
     laid: bool,
     /// What moves changes its size too, so the page is laid out on every frame.
     sizing: bool,
-    /// The frame whose page was there as this one's styles were worked out.
+    /// The last frame did so.
+    look: bool,
+    /// The last frame: a browser works out what has changed since with its clock still there, and transitions set out from that.
     was: f64,
     seen: Option<News>,
     listed: bool,
@@ -477,6 +479,9 @@ pub struct Toaster {
     /// What the stack measured while it had a header to show (its height and its count): the header of a list at the bottom stays up
     /// there while the list goes.
     held: (f64, f64),
+    /// ... as its header knew it when it was last drawn, for these toasts, those of them that stay, and whether it was open.
+    stands: (f64, f64),
+    drawn: Option<(usize, usize, bool)>,
     pointer: Option<[f64; 2]>,
     over: Option<Spot>,
     hovered: bool,
@@ -558,6 +563,7 @@ impl Toaster {
             arrived: false,
             laid: false,
             sizing: false,
+            look: false,
             was: 0.0,
             seen: None,
             listed: false,
@@ -567,6 +573,8 @@ impl Toaster {
             header: None,
             header_goes: None,
             held: (0.0, 1.0),
+            stands: (0.0, 1.0),
+            drawn: None,
             pointer: None,
             over: None,
             hovered: false,
@@ -930,7 +938,7 @@ impl Toaster {
     fn box_of(&self, p: &Pane) -> (Rect, f64) {
         let (now, r) = (self.now, self.region());
         let [x, y] = p.at.value(now);
-        let h = p.height.value(now)[0];
+        let h = laid(p.height.value(now)[0]);
         let top = match self.side {
             Side::Top => r.y,
             Side::Bottom => r.y + r.h - h,
@@ -972,9 +980,14 @@ impl Toaster {
     /// What is in a toast: its mark, its text, its cancel and its action, in the toast's own place.
     fn parts(&self, p: &Pane, at: Rect) -> Parts {
         let inner = at.grown(-EDGE);
-        let middle = inner.y + inner.h / 2.0;
+        // (`items-center` inside `py-3`, and the text with `py-0.5`. Half the room is cut to the browser's 1/64 px towards
+        // zero, above as below it: a toast that is still growing has less than none.)
+        let centred = |h: f64, over: f64| {
+            let room = (inner.h - 24.0 - h - 2.0 * over) / 2.0;
+            inner.y + 12.0 + over + (room * 64.0 + room.signum() * 1e-6).trunc() / 64.0
+        };
         let (mut left, mut right) = (inner.x + PAD[0], inner.x + inner.w - PAD[1]);
-        let across = |x: f64, [w, h]: [f64; 2]| Rect::new(x, middle - h / 2.0, w, h);
+        let across = |x: f64, [w, h]: [f64; 2]| Rect::new(x, centred(h, 0.0), w, h);
         let mark = p.toast.mark_size().map(|size| {
             let r = across(left, size);
             left += size[0] + BETWEEN;
@@ -992,7 +1005,7 @@ impl Toaster {
             across(right + 6.0 - wide, [wide, 32.0])
         });
         let [a, gap, b] = p.toast.lines();
-        let top = middle - (a + gap + b) / 2.0;
+        let top = centred(a + gap + b, 2.0);
         Parts {
             inner,
             mark,
@@ -1464,7 +1477,8 @@ impl Toaster {
             self.run = engine.gather.gather_page(page, at, options).or(self.run);
         }
         self.panes.retain(|p| {
-            let gone = matches!(p.ending, Some(Some(t)) if t <= now);
+            // (It is still there on the frame that shows the end.)
+            let gone = matches!(p.ending, Some(Some(t)) if t <= self.was);
             if gone {
                 engine.views.remove(&p.view);
                 self.laid = true;
@@ -1498,11 +1512,17 @@ impl Toaster {
             self.header_goes = Some(now + KEPT);
         }
         let headed = self.headed();
+        // (What the list measured last is looked at only when the toaster is drawn anew: when toasts come or go, and when the
+        // pile opens or folds, but not when one of them only grows.)
+        let drawn = (count, staying, self.open());
+        if self.drawn.replace(drawn) != Some(drawn) {
+            self.stands = self.held;
+        }
         // The header of a list at the bottom stands above the list, a gap over its newest toast.
         let lift = match self.side {
             Side::Top => 0.0,
             Side::Bottom if headed => -(self.stack + (self.count - 1.0) * GAP + HEAD - ROW),
-            Side::Bottom => -(self.held.0 + (self.held.1 - 1.0) * GAP + HEAD - ROW),
+            Side::Bottom => -(self.stands.0 + (self.stands.1 - 1.0) * GAP + HEAD - ROW),
         };
         let to = lift + if headed { 0.0 } else { 8.0 };
         if count > 1 && self.header.is_none() {
@@ -1542,7 +1562,7 @@ impl Toaster {
         for (i, word) in [!h.clearing, h.clearing].into_iter().enumerate() {
             h.faces[i].show(word);
             moving |= h.faces[i].step(tick);
-            h.pads[i].go([if word { 14.0 } else { 10.0 }], now, Some(&pad));
+            h.pads[i].go_seen([if word { 14.0 } else { 10.0 }], self.was, now, Some(&pad));
             self.sizing |= h.pads[i].moving(now);
             moving |= h.pads[i].moving(now);
         }
@@ -1633,11 +1653,14 @@ impl Toaster {
 
             let way = Way::new(0.15, TAILWIND);
             let shows = f64::from(u8::from(near.contains(&Some(p.id)) && !ending));
-            p.corner.go([shows], now, Some(&way));
+            p.corner.go_seen([shows], seen, now, Some(&way));
             let pressed = cornered && !still && held == Some(Spot::Close(p.id));
             let size = if pressed { 0.92 } else { 1.0 };
-            p.corner_size.go([size], now, Some(&way));
-            let pills = p.action.step(now, still).max(p.cancel.step(now, still));
+            p.corner_size.go_seen([size], seen, now, Some(&way));
+            let pills = p
+                .action
+                .step(seen, now, still)
+                .max(p.cancel.step(seen, now, still));
 
             let drawn = *p.drawn.get_or_insert(now);
             let icon = match p.toast.mark {
@@ -1661,7 +1684,12 @@ impl Toaster {
                 // It has gone when all that moves in it has come to rest. What never rests (a spinner) is given the
                 // longest time its style names, and 50 ms.
                 let named = if still { leave.time } else { 0.3 };
-                let end = if turns { left.max(named) + 0.05 } else { left };
+                // (Nor is a swiped one kept until it is all the way off: it goes once it cannot be seen.)
+                let end = match p.swiped {
+                    Some(_) => p.clear.left(now).max(p.blur.left(now)),
+                    None => left,
+                };
+                let end = if turns { left.max(named) + 0.05 } else { end };
                 p.ending = Some(Some(now + end));
             }
             moving |= left > 0.0 || ending || starting || turns || p.lean.is_some();
@@ -1829,11 +1857,17 @@ impl Toaster {
     fn paint_mark(&self, p: &Pane, parts: &Parts, color: Rgb, scene: &mut Scene) {
         let Some(at) = parts.mark else { return };
         if let Mark::Own(_, items) = &p.toast.mark {
+            let whole = Group {
+                svg: Some(at),
+                ..Group::default()
+            };
             let how = Group {
                 matrix: Matrix::shift(at.x, at.y),
                 ..Group::default()
             };
-            scene.group(how, |s| s.items.extend(items.iter().cloned()));
+            scene.group(whole, |s| {
+                s.group(how, |s| s.items.extend(items.iter().cloned()));
+            });
             return;
         }
         let t = self.now - p.drawn.unwrap_or(self.now);
@@ -2065,7 +2099,12 @@ impl Component for Toaster {
     }
 
     fn step(&mut self, tick: Tick, engine: &mut Engine) -> bool {
-        let last = self.now;
+        // (Once a frame has laid the page out anew, a browser looks again what is under a pointer that rests: that shows on
+        // the frame after. What only moves, by a transform, does not count.)
+        if std::mem::take(&mut self.look) {
+            self.hover(engine);
+        }
+        self.was = self.now;
         (self.now, self.still) = (tick.now, tick.still);
         // One place on the screen has news at a time.
         let place = self.side as u8 * 3 + self.align as u8;
@@ -2082,15 +2121,7 @@ impl Component for Toaster {
             self.dismiss(None);
         }
         self.due(engine);
-        // (A browser looks again what is under a pointer that rests when the page has been laid out anew. What only
-        // moves, by a transform, does not count.)
-        self.was = self.now;
-        if std::mem::take(&mut self.laid) {
-            self.was = last;
-            self.hover(engine);
-        } else if self.sizing {
-            self.hover(engine);
-        }
+        let laid = std::mem::take(&mut self.laid);
         self.pull(tick.now);
         let (count, stack) = (self.count, self.stack);
         for p in &mut self.panes {
@@ -2109,6 +2140,7 @@ impl Component for Toaster {
         self.sizing = false;
         let head = self.head_up();
         let moving = self.styles();
+        self.look = laid || self.sizing;
         self.place_glass(engine);
         let hosts = self.panes.iter().zip(self.places());
         let mut hosts: Vec<(Id, Rect)> = hosts.map(|(p, (_, r))| (p.view, r)).collect();

@@ -301,7 +301,7 @@ pub fn play(path: &str, trace: &Trace, show: bool, it: &mut dyn Part) {
         while let Some((_, r)) = read.next_if(|r| r.0 <= ms || i == 1) {
             it.read(&r, &mut engine);
         }
-        if let Some(shots) = shots.as_mut().filter(|_| i < 230) {
+        if let Some(shots) = shots.as_mut().filter(|_| i < 255) {
             let mut scene = Scene {
                 items: it.under(ground, log),
                 ..Scene::default()
@@ -321,6 +321,7 @@ pub fn play(path: &str, trace: &Trace, show: bool, it: &mut dyn Part) {
             }
         }
     }
+    let early = early(log, &trace.owner);
     let (mut check, mut styles) = (Check::default(), Styles::default());
     (check.show, styles.show) = (show, show);
     let mut said = Said::new();
@@ -363,6 +364,7 @@ pub fn play(path: &str, trace: &Trace, show: bool, it: &mut dyn Part) {
                 if let Some(shots) = &mut shots {
                     let rest = log[i + 1..].iter().take_while(|l| l[1] != "tick");
                     let shot = rest.filter(|l| l[1] == "shot").find_map(|l| l[2].as_str());
+                    let shot = shot.filter(|name| !early.contains(name));
                     let mut scene = Scene {
                         items: it.under(ground, &log[i..]),
                         ..Scene::default()
@@ -414,7 +416,35 @@ pub fn play(path: &str, trace: &Trace, show: bool, it: &mut dyn Part) {
     styles.report();
     if let Some(shots) = &shots {
         shots.report();
+        if !early.is_empty() {
+            let n = early.len();
+            println!(
+                "{n} pictures left out: theirs still shows what stands in for glass that has no picture of the page"
+            );
+        }
     }
+}
+
+/// The pictures with a glass in them that has not been drawn yet: the website waits there for its picture of the page,
+/// which a browser takes some frames to make, and shows a plain blur with a line around it.
+fn early<'a>(log: &'a [Value], owner: &[Option<u32>]) -> Vec<&'a str> {
+    let (mut there, mut drawn) = (BTreeMap::new(), Vec::new());
+    let mut early = Vec::new();
+    for (i, l) in log.iter().enumerate() {
+        let name = l[2].as_str().unwrap_or("");
+        match l[1].as_str() {
+            Some("css") if l[3]["g"].is_number() => drop(there.insert(name, n(&l[3]["g"]) as u32)),
+            Some("gone") => {
+                if let Some(c) = there.remove(name) {
+                    drawn.retain(|d| *d != c);
+                }
+            }
+            Some("draw") => drawn.extend(owner[i]),
+            Some("shot") if there.values().any(|c| !drawn.contains(c)) => early.push(name),
+            _ => {}
+        }
+    }
+    early
 }
 
 /// A `read` entry: what glass that answers its page found in its picture of it.
