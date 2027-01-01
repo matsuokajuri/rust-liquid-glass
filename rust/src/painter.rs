@@ -697,7 +697,7 @@ impl Painter {
             let moved = sized || key != c.key || near != c.near;
             if moved || own.is_some() || f.now - c.at >= every - 1e-9 {
                 let skip: Vec<Id> = self
-                    .left_out(f.engine, id)
+                    .left_out(f, id)
                     .into_iter()
                     .chain(near.iter().copied())
                     .collect();
@@ -870,14 +870,16 @@ impl Painter {
         again
     }
 
-    /// The hosts that are left out of a glass's pictures of the page: its own, and a popup's control and panel both.
-    fn left_out(&self, engine: &Engine, id: Id) -> Vec<Id> {
+    /// The hosts that are left out of a glass's pictures of the page: its own, a popup's control and panel both, and
+    /// what [`Scene::excepts`] says.
+    fn left_out(&self, f: &Frame<'_>, id: Id) -> Vec<Id> {
         let mut out = vec![id];
-        for (control, (_, panel)) in &engine.popups {
+        for (control, (_, panel)) in &f.engine.popups {
             if *control == id || *panel == id {
                 out = vec![*control, *panel];
             }
         }
+        out.extend(f.scene.excepts.get(&id).into_iter().flatten());
         out
     }
 
@@ -924,7 +926,7 @@ impl Painter {
             k * (reach - origin[0]),
             k * (reach - origin[1]),
         ]);
-        let skip = self.left_out(f.engine, id);
+        let skip = self.left_out(f, id);
         let walk = Walk {
             f,
             page: false,

@@ -1395,10 +1395,10 @@ impl Component for Accordion {
                     self.running |= s.moving;
                 } else {
                     let height = s.height.step(feel, dt);
-                    let edges = s
-                        .edges
-                        .iter_mut()
-                        .fold(false, |on, e| e.step(feel, dt) || on);
+                    let mut edges = false;
+                    for e in &mut s.edges {
+                        edges |= e.step(feel, dt);
+                    }
                     if !height && s.height.to > 0.0 {
                         // From here the content keeps its own height.
                         s.settled = true;
@@ -1425,6 +1425,14 @@ impl Component for Accordion {
 
     fn paint(&self, engine: &Engine, scene: &mut Scene) {
         let looks = self.looks();
+        // (TILES and PILLS: the items are left out of each other's pictures, and the buttons out of the pills'.)
+        let pills = self.setup.variant == Variant::Pills;
+        let items = self.entries.iter().map(|e| e.id);
+        let knobs = self.knobs.iter().map(|k| k.id).filter(|_| pills);
+        let all: Vec<Id> = items.chain(knobs).collect();
+        for e in &self.entries {
+            scene.excepts.insert(e.id, all.clone());
+        }
         for k in self.knobs.iter().filter(|k| k.what != Control::Close) {
             self.paint_control(k, engine, scene);
         }
@@ -1604,5 +1612,179 @@ impl Accordion {
                 });
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(id: Id, tall: f64) -> Entry {
+        Entry {
+            id,
+            label: Words::whole(0, [60.0, 24.0], ""),
+            content: Words::whole(0, [344.0, tall], ""),
+            ..Entry::default()
+        }
+    }
+
+    fn made(
+        variant: Variant,
+        change: impl FnOnce(&mut Setup, &mut Vec<Entry>),
+    ) -> (Accordion, Engine) {
+        let mut engine = Engine::default();
+        let mut setup = Setup {
+            variant,
+            ..Setup::default()
+        };
+        let mut entries: Vec<Entry> = (0..4).map(|id| entry(id, 48.0)).collect();
+        change(&mut setup, &mut entries);
+        let room = Rect::new(0.0, 0.0, 448.0, 480.0);
+        let it = Accordion::new(setup, entries, room, Align::Center, &mut engine);
+        (it, engine)
+    }
+
+    fn run(it: &mut Accordion, engine: &mut Engine, from: f64, seconds: f64) -> f64 {
+        let frames = (seconds * 100.0) as usize;
+        for i in 1..=frames {
+            engine.frame_with(from + i as f64 / 100.0, &mut [&mut *it]);
+        }
+        from + seconds
+    }
+
+    fn press(it: &mut Accordion, engine: &mut Engine, key: Key) {
+        for down in [true, false] {
+            let event = Event::Key {
+                key,
+                down,
+                shift: false,
+            };
+            it.event(&event, engine);
+        }
+    }
+
+    #[test]
+    fn one_is_open_or_several() {
+        let (mut it, mut engine) = made(Variant::Tiles, |_, _| {});
+        assert!(it.toggle(1, &mut engine) && it.toggle(2, &mut engine));
+        assert_eq!(it.open(), [2]);
+        assert!(it.toggle(2, &mut engine) && it.open().is_empty() && it.changed() && !it.changed());
+        let (mut it, mut engine) = made(Variant::Tiles, |s, _| s.multiple = true);
+        assert!(it.toggle(1, &mut engine) && it.toggle(0, &mut engine));
+        assert_eq!(it.open(), [1, 0]);
+        let (mut it, mut engine) = made(Variant::Tiles, |s, _| s.collapsible = false);
+        assert!(it.toggle(1, &mut engine));
+        assert!(!it.toggle(1, &mut engine) && !it.close(&mut engine));
+        assert_eq!(it.open(), [1]);
+    }
+
+    #[test]
+    fn a_step_passes_over_what_is_disabled() {
+        let (mut it, mut engine) = made(Variant::Pills, |_, e| e[1].disabled = true);
+        assert!(!it.toggle(1, &mut engine));
+        assert!(it.toggle(0, &mut engine));
+        assert!(!it.usable(Control::Previous));
+        assert!(it.control(Control::Next, &mut engine));
+        assert_eq!(it.open(), [2]);
+        assert!(it.control(Control::Previous, &mut engine));
+        assert_eq!(it.open(), [0]);
+    }
+
+    /// The open tile goes past its height before it rests, and keeps the distance of its neighbours.
+    #[test]
+    fn tiles_part_with_a_bounce() {
+        let (mut it, mut engine) = made(Variant::Tiles, |_, _| {});
+        let now = run(&mut it, &mut engine, 0.0, 0.1);
+        let shut = it.looks()[0].at.h;
+        it.toggle(1, &mut engine);
+        let mut most: f64 = 0.0;
+        for i in 1..200 {
+            engine.frame_with(now + f64::from(i) / 100.0, &mut [&mut it]);
+            most = most.max(it.looks()[1].at.h);
+        }
+        let looks = it.looks();
+        let rest = shut + 48.0 + OVER;
+        assert!(most > rest + 1.0, "{most}");
+        assert_eq!(looks[1].at.h, rest);
+        let gap = looks[1].at.y - looks[0].at.y - looks[0].at.h;
+        assert_eq!(gap, GAP);
+        assert_eq!(looks[0].corners, [CORNER; 4]);
+        assert_eq!(looks[2].corners, [CORNER, CORNER, 0.0, 0.0]);
+        assert!(!it.running && !it.waits());
+    }
+
+    /// Without motion everything is at its rest on the next frame.
+    #[test]
+    fn reduced_motion_jumps() {
+        let (mut it, mut engine) = made(Variant::Tiles, |_, _| {});
+        engine.still = true;
+        let now = run(&mut it, &mut engine, 0.0, 0.05);
+        it.toggle(3, &mut engine);
+        run(&mut it, &mut engine, now, 0.02);
+        let look = it.looks()[3];
+        assert_eq!((look.turned, look.opacity, look.blur), (180.0, 1.0, 0.0));
+        assert!(look.panel.h > 48.0 && !it.waits());
+    }
+
+    #[test]
+    fn keys_go_through_it() {
+        let (mut it, mut engine) = made(Variant::Pills, |_, _| {});
+        let controls = [Control::Previous, Control::Next, Control::Close];
+        for (i, c) in controls.into_iter().enumerate() {
+            it = it.with_control(c, 10 + i as Id, [600.0, 50.0 * i as f64], &mut engine);
+        }
+        it.set_focus(Some(Focus::Label(0)), true);
+        press(&mut it, &mut engine, Key::Tab);
+        assert_eq!(it.focus(), Some(Focus::Label(1)));
+        press(&mut it, &mut engine, Key::Space);
+        assert_eq!(it.open(), [1]);
+        run(&mut it, &mut engine, 0.0, 1.0);
+        // The card takes the focus. Tab goes past its own label, which is away.
+        assert_eq!(it.focus(), Some(Focus::Card(1)));
+        assert_eq!(it.beside(Focus::Card(1), true), Some(Focus::Label(0)));
+        assert_eq!(
+            it.beside(Focus::Label(3), false),
+            Some(Focus::Control(Control::Close))
+        );
+        assert_eq!(
+            it.beside(Focus::Label(0), true),
+            Some(Focus::Control(Control::Next))
+        );
+        press(&mut it, &mut engine, Key::Escape);
+        assert!(it.open().is_empty());
+        assert_eq!(it.focus(), Some(Focus::Label(1)));
+        assert_eq!(it.beside(Focus::Label(3), false), None);
+    }
+
+    #[test]
+    fn a_press_lands_inside_the_round_corners() {
+        let (mut it, mut engine) = made(Variant::Pills, |_, _| {});
+        run(&mut it, &mut engine, 0.0, 0.05);
+        let at = it.looks()[2].at;
+        assert_eq!(it.hit([at.x + 1.0, at.y + 1.0]), None);
+        assert_eq!(it.hit(at.middle()), Some(Focus::Label(2)));
+        it.event(&Event::Down(at.middle()), &mut engine);
+        it.event(&Event::Up([at.x, at.y - 30.0]), &mut engine);
+        assert!(it.open().is_empty(), "let go outside");
+        it.event(&Event::Down(at.middle()), &mut engine);
+        it.event(&Event::Up(at.middle()), &mut engine);
+        assert_eq!(it.open(), [2]);
+    }
+
+    #[test]
+    fn odd_input_is_survived() {
+        for variant in [Variant::Pills, Variant::Tiles] {
+            let (mut it, mut engine) = made(variant, |_, e| e.clear());
+            it.set_open(&[7], &mut engine);
+            it.close(&mut engine);
+            press(&mut it, &mut engine, Key::Escape);
+            it.event(&Event::Down([f64::NAN; 2]), &mut engine);
+            run(&mut it, &mut engine, 0.0, 0.1);
+            it.paint(&engine, &mut Scene::default());
+            it.set_entries(vec![entry(7, f64::NAN), entry(8, -5.0)], &mut engine);
+            it.toggle(8, &mut engine);
+            run(&mut it, &mut engine, 1.0, 1.0);
+            it.paint(&engine, &mut Scene::default());
+        }
     }
 }
