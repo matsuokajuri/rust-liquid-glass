@@ -73,6 +73,25 @@ pub fn rubber_band(offset: f64, limit: f64, resistance: f64) -> f64 {
     offset.signum() * limit * (1.0 - 1.0 / ((offset.abs() * resistance) / limit + 1.0))
 }
 
+/// The kit's two tempos (`GlassTempo`). `Quick`: the same motions in less time. Only the time changes, never the
+/// shape. The page's is [`Engine::tempo`](super::engine::Engine::tempo); a component's own wins over it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tempo {
+    #[default]
+    Default,
+    Quick,
+}
+
+/// What `Quick` plays the motions at (QUICK). Popups: times their pace. Menu: its spring times, in seconds.
+pub mod quick {
+    pub const STRETCH_OPEN: f64 = 2.12;
+    pub const STRETCH_CLOSE: f64 = 1.12;
+    pub const MORPH_OPEN: f64 = 3.4;
+    pub const MORPH_CLOSE: f64 = 2.08;
+    pub const MENU_OPEN: f64 = 0.4;
+    pub const MENU_CLOSE: f64 = 0.27;
+}
+
 /// The light of a press on a button (GLOW).
 #[derive(Clone, Copy, Debug)]
 pub struct Glow {
