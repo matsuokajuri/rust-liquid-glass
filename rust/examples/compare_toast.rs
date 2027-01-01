@@ -391,7 +391,10 @@ fn compare(
     let Some(row) = nth("row", 0) else { return };
     let o = n(&row["o"]);
     if let (Some(theirs), Some((r, clear, _))) = (nth("name", 0), ink(all, NAME)) {
-        styles.rect(ms, "the list's name", "name", rect(theirs), r);
+        // (Its box is as wide as the buttons leave it room, the name in it as wide as the caller says.)
+        let theirs = rect(theirs);
+        let r = Rect { w: theirs.w, ..r };
+        styles.rect(ms, "the list's name", "name", theirs, r);
         styles.same(ms, "the list's name", "header fades", o, clear);
     }
     for (i, word) in [LESS, CLEAR].into_iter().enumerate() {

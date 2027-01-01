@@ -17,9 +17,11 @@ use liquid_glass::components::dialog::{Answer, GlassDialog, Spot, Variant, lined
 use liquid_glass::components::{Component, Event, Key, Tick};
 use liquid_glass::engine::{Engine, Id};
 use liquid_glass::scene::{Group, Item, Matrix, Paint, PictureId, Rect, Scene, with_alpha};
-use liquid_glass::surface::Surface;
+use liquid_glass::surface::{Surface, luminance};
+use liquid_glass::view::Rgb;
 use panes::{Flat, Part, Said, Styles, clearness, news, numbers, page, rect, words};
 use serde_json::Value;
+use std::cell::RefCell;
 
 /// The pictures of what a dialog says, from its id on.
 const ICON: u32 = 0;
@@ -38,6 +40,51 @@ struct One {
     dim: Option<String>,
     /// Something was typed over what its field said.
     typed: bool,
+    colors: RefCell<Colors>,
+}
+
+/// The colours of its answers, frame by frame. The original's pane learns its tone when its glass is ready, which takes
+/// it one frame or several (its answers look as on light glass before, and go over): ours has it on its second.
+/// What goes over is compared as of then.
+#[derive(Default)]
+struct Colors {
+    /// When the tone came, theirs and ours.
+    came: [Option<f64>; 2],
+    /// Time, answer, theirs (and whether the browser rounds it), ours.
+    all: Vec<(f64, usize, (Rgb, bool), Rgb)>,
+}
+
+impl Colors {
+    /// The colours of a frame that is a little while past, side by side.
+    fn same(&self, ms: f64, what: &str, styles: &mut Styles) {
+        let frames: Vec<f64> = self.all.iter().filter(|a| a.1 == 0).map(|a| a.0).collect();
+        let Some(then) = frames.len().checked_sub(4).map(|i| frames[i]) else {
+            return;
+        };
+        let shift = match self.came {
+            // (Ours is on its way, and theirs has not set out.)
+            [theirs, Some(ours)] if then >= ours && theirs.is_none_or(|t| then < t) => return,
+            [Some(theirs), Some(ours)] if (0.0..190.0).contains(&(then - theirs)) => ours - theirs,
+            _ => 0.0,
+        };
+        for (_, i, (theirs, rounded), _) in self.all.iter().filter(|a| a.0 == then) {
+            let near = |a: &&(f64, usize, _, Rgb)| a.1 == *i && (a.0 - then - shift).abs() < 2.0;
+            let Some((.., ours)) = self.all.iter().find(near) else {
+                continue;
+            };
+            for (theirs, ours) in theirs.iter().zip(ours) {
+                let near = *rounded && (theirs - ours).abs() * 255.0 < 0.501;
+                let ours = if near { theirs } else { ours };
+                styles.same(
+                    ms,
+                    &format!("{what}'s answer {i}"),
+                    "answer's colour",
+                    *theirs,
+                    *ours,
+                );
+            }
+        }
+    }
 }
 
 struct Stage {
@@ -61,6 +108,7 @@ fn stage(trace: &Trace) -> Stage {
         it.modal = p["modal"] != false;
         if p["inline"] == true {
             it.window = Rect::new(120.0, 60.0, 576.0, 416.0);
+            it.page = ground(luminance(it.page) <= 0.5);
             frame = Some(it.window);
         }
         it.stack = p["stack"].as_bool();
@@ -83,6 +131,7 @@ fn stage(trace: &Trace) -> Stage {
             parts: Vec::new(),
             dim: None,
             typed: false,
+            colors: RefCell::default(),
         }
     };
     let all = extra["parts"].as_array();
@@ -96,7 +145,7 @@ fn stage(trace: &Trace) -> Stage {
 
 impl Component for Stage {
     fn event(&mut self, event: &Event, engine: &mut Engine) -> bool {
-        self.stack();
+        self.stack(engine);
         let mut any = false;
         for one in &mut self.all {
             if let Event::Key {
@@ -111,7 +160,7 @@ impl Component for Stage {
         any
     }
     fn step(&mut self, tick: Tick, engine: &mut Engine) -> bool {
-        self.stack();
+        self.stack(engine);
         let mut any = false;
         for one in &mut self.all {
             any |= one.it.step(tick, engine);
@@ -140,10 +189,18 @@ impl Component for Stage {
 }
 
 impl Stage {
-    fn stack(&mut self) {
+    fn stack(&mut self, engine: &mut Engine) {
         let over = self.all.get(1).is_some_and(|e| e.it.is_open());
-        for (i, one) in self.all.iter_mut().enumerate() {
-            one.it.inert = i == 0 && over;
+        let Some(under) = self.all.first_mut() else {
+            return;
+        };
+        if std::mem::replace(&mut under.it.inert, over) && !over {
+            // (It looks at once what the pointer rests on. The browser does so some 100 ms later, and the recording
+            // says when.)
+            under.it.event(&Event::Gone, engine);
+            if let Some(at) = self.pointer {
+                engine.pointer(at);
+            }
         }
     }
 }
@@ -227,7 +284,7 @@ impl Part for Stage {
                             .copied()
                             .filter(|(k, _)| id(k).is_some_and(|i| i >= since))
                             .collect();
-                        one.pane = Some((*pane).into());
+                        (one.pane, one.typed) = (Some((*pane).into()), false);
                         one.content(&own);
                         one.parts = own.iter().map(|(k, _)| (*k).into()).collect();
                         let dim = own.iter().find(|(k, _)| k.starts_with("dim#"));
@@ -242,14 +299,13 @@ impl Part for Stage {
                     k.starts_with("answer#") && l[3]["outlineStyle"] == "solid"
                 });
                 one.it.open(ring);
-                one.typed = false;
                 let until = ["pointermove", "pointerdown", "keydown", "told"];
                 let mut rest = rest.iter().skip(1).filter_map(|l| l[1].as_str());
                 let mut rest = rest.by_ref().take_while(|k| !until.contains(k));
                 // It comes up under a pointer that rests, and the browser has not looked yet.
                 let unseen = rest.any(|k| k == "pointerenter");
                 for under in &mut self.all {
-                    if under.name != name || unseen {
+                    if (under.name == name) == unseen {
                         under.it.event(&Event::Gone, engine);
                     }
                 }
@@ -267,6 +323,16 @@ impl Part for Stage {
         }
     }
 
+    fn under(&self, page: Rgb, _rest: &[Value]) -> Vec<Item> {
+        let mut all = panes::backdrop(page);
+        if let Some(r) = self.frame {
+            let [red, green, blue] = ground(luminance(page) <= 0.5);
+            let paint = Paint::Flat([red, green, blue, 1.0]);
+            all.push(Item::Fill(r, [28.0; 4], paint));
+        }
+        all
+    }
+
     fn view(&self, name: &str) -> Option<Id> {
         let of = self.all.iter().find(|o| o.pane.as_deref() == Some(name));
         of.map(|o| o.it.id)
@@ -276,6 +342,7 @@ impl Part for Stage {
         for one in &mut self.all {
             if one.pane.as_deref() == Some(name) {
                 (one.pane, one.dim) = (None, None);
+                one.colors.take();
                 one.parts.clear();
             }
         }
@@ -327,8 +394,16 @@ impl Part for Stage {
                     what,
                     "icon's ground",
                     clearness(&theirs["bg"]),
-                    ground(f),
+                    clear_of(f),
                 );
+            }
+            let mut colors = one.colors.borrow_mut();
+            let frames = colors.all.iter().filter(|a| a.1 == 0).count();
+            if colors.came[0].is_none() && !pane["@data-glass-tone"].is_null() {
+                colors.came[0] = Some(ms);
+            }
+            if frames == 1 {
+                colors.came[1] = Some(ms);
             }
             for (i, answer) in one.it.answers.iter().enumerate() {
                 let Some(theirs) = get("answer", i) else {
@@ -348,8 +423,16 @@ impl Part for Stage {
                     &what,
                     "answer's ground",
                     clearness(&theirs["bg"]),
-                    ground(f),
+                    clear_of(f),
                 );
+                let bg = &theirs["bg"];
+                if let (Some(theirs), Item::Fill(_, _, Paint::Flat(c))) =
+                    (panes::color(bg), &f.item)
+                {
+                    let rounded = bg.as_str().is_some_and(|s| s.starts_with("rgb("));
+                    let ours = [c[0], c[1], c[2]];
+                    colors.all.push((ms, i, (theirs, rounded), ours));
+                }
                 let theirs_o = n(&theirs["o"]) * n(&pane["o"]);
                 styles.same(ms, &what, "answer fades", theirs_o, f.opacity);
                 let bright = numbers(&theirs["f"]).first().copied().unwrap_or(1.0);
@@ -358,8 +441,14 @@ impl Part for Stage {
                 let theirs = theirs["outlineStyle"] != "none";
                 styles.same(ms, &what, "a ring", num(theirs), num(ring));
             }
+            colors.same(ms, what, styles);
         }
     }
+}
+
+/// What lies under a dialog in a frame.
+fn ground(dark: bool) -> Rgb {
+    if dark { [23.0 / 255.0; 3] } else { [1.0; 3] }
 }
 
 fn num(b: bool) -> f64 {
@@ -391,7 +480,7 @@ fn own(f: &Flat) -> Rect {
     }
 }
 
-fn ground(f: &Flat) -> f64 {
+fn clear_of(f: &Flat) -> f64 {
     match f.item {
         Item::Fill(_, _, Paint::Flat(c)) => c[3],
         _ => 0.0,

@@ -127,6 +127,9 @@ struct Pill {
     leaving: bool,
     /// How far along its way in, or out, and from where: its opacity, its place, its scale and its blur.
     way: Moves<1>,
+    /// What has yet to set out: a fade (`reduced()`) does so on the frame after the browser was told of it, where the
+    /// others are started at once (`now()`).
+    due: Option<Way>,
     from: [f64; 4],
     to: [f64; 4],
 }
@@ -224,6 +227,11 @@ impl Message {
 
     /// Goes on to this frame; true while it moves, or waits to go.
     fn step(&mut self, last: f64, now: f64, still: bool) -> bool {
+        for p in &mut self.pills {
+            if let Some(way) = p.due.take() {
+                p.way.go([1.0], now, Some(&way));
+            }
+        }
         // (The frame that shows the end of its way out still has it.)
         self.pills.retain(|p| !p.leaving || p.way.moving(last));
         if let (Some(stay), Some(p)) = (
@@ -257,17 +265,16 @@ impl Pill {
 
     fn new(now: f64, still: bool) -> Self {
         let [y, size, blur] = if still { [0.0, 1.0, 0.0] } else { FROM };
-        let way = if still {
-            Way::new(FADE, CSS_OUT)
-        } else {
-            spring_curve(SPRING)
-        };
         let mut along = Moves::at([0.0]);
-        along.go([1.0], now, Some(&way));
+        let fade = still.then(|| Way::new(FADE, CSS_OUT));
+        if fade.is_none() {
+            along.go([1.0], now, Some(&spring_curve(SPRING)));
+        }
         Self {
             born: now,
             leaving: false,
             way: along,
+            due: fade,
             from: [0.0, y, size, blur],
             to: Self::REST,
         }
@@ -286,9 +293,12 @@ impl Pill {
         } else {
             [0.0, y, size, blur]
         };
-        let time = if still { FADE } else { LEAVE_TIME };
         self.way = Moves::at([0.0]);
-        self.way.go([1.0], now, Some(&Way::new(time, CSS_OUT)));
+        self.due = still.then(|| Way::new(FADE, CSS_OUT));
+        if !still {
+            self.way
+                .go([1.0], now, Some(&Way::new(LEAVE_TIME, CSS_OUT)));
+        }
     }
 
     fn now(&self, now: f64) -> [f64; 4] {
@@ -890,5 +900,22 @@ mod tests {
         assert!(i.messages[0].shows());
         i.check(None);
         assert!(!i.messages[0].shows());
+    }
+    #[test]
+    fn without_motion_a_message_only_fades_and_from_the_frame_after() {
+        let (mut i, mut e) = input();
+        e.still = true;
+        run(&mut i, &mut e, 0, 5);
+        i.fail(Some(0));
+        run(&mut i, &mut e, 5, 6);
+        assert_eq!(i.messages[0].pills(0.05)[0].1, [0.0, 0.0, 1.0, 0.0]);
+        run(&mut i, &mut e, 6, 21);
+        assert_eq!(i.messages[0].pills(0.2)[0].1, [1.0, 0.0, 1.0, 0.0]);
+        assert_eq!(i.shift(), 0.0);
+        i.check(None);
+        run(&mut i, &mut e, 21, 22);
+        assert_eq!(i.messages[0].pills(0.21)[0].1[0], 1.0);
+        run(&mut i, &mut e, 22, 23);
+        assert!(i.messages[0].pills(0.22)[0].1[0] < 1.0);
     }
 }

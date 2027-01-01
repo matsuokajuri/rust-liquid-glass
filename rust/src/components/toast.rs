@@ -1565,7 +1565,12 @@ impl Toaster {
         for (i, word) in [!h.clearing, h.clearing].into_iter().enumerate() {
             h.faces[i].show(word);
             moving |= h.faces[i].step(tick);
-            h.pads[i].go_seen([if word { 14.0 } else { 10.0 }], self.was, now, Some(&pad));
+            h.pads[i].go_seen(
+                [if word { 14.0 } else { 10.0 }],
+                self.was,
+                now,
+                (!still).then_some(&pad),
+            );
             self.sizing |= h.pads[i].moving(now);
             moving |= h.pads[i].moving(now);
         }

@@ -140,7 +140,8 @@ pub enum Said {
 struct Button {
     hovered: bool,
     pending: bool,
-    ground: Moves<1>,
+    /// `background-color`, see [`ground`].
+    ground: Moves<4>,
     size: Moves<1>,
 }
 
@@ -305,10 +306,16 @@ impl GlassDialog {
             }
         }
         if self.shown.is_none() {
+            // (The pane learns its tone on its second frame: what goes by it first looks as it does on light glass.)
+            let dark = Layer::is_dark(&makes::dialog(true), self.page);
             let soft = |a: &Answer| Button {
                 hovered: false,
                 pending: false,
-                ground: Moves::at([ground(a.variant, false)]),
+                ground: Moves::at(ground(
+                    a.variant,
+                    false,
+                    dark && a.variant == Variant::Quiet,
+                )),
                 size: Moves::at([1.0]),
             };
             self.shown = Some(Shown {
@@ -620,7 +627,7 @@ impl GlassDialog {
     }
 
     /// The styles of this frame, and the transitions they set out on.
-    fn styles(&mut self, seen: f64) -> bool {
+    fn styles(&mut self, seen: f64, dark: bool) -> bool {
         let (now, still) = (self.now, self.still);
         let held = self.press.flatten();
         let key = self.key.filter(|k| k.0 == Key::Space).map(|k| k.1);
@@ -648,6 +655,10 @@ impl GlassDialog {
             () => 1.0,
         };
         s.clear.go_seen([there], seen, now, Some(&fades));
+        if still {
+            // (`motion-reduce:scale-100!`: it has never been another size.)
+            s.size = Moves::at([1.0]);
+        }
         s.size.go_seen([size], seen, now, Some(&grows));
         s.dim.go_seen([there], seen, now, Some(&dims));
         let mut left = [&s.clear, &s.size, &s.dim]
@@ -657,8 +668,9 @@ impl GlassDialog {
         for (i, b) in s.buttons.iter_mut().enumerate() {
             let Some(a) = answers.get(i) else { continue };
             let quick = way(0.15, TAILWIND);
+            let tone = dark && (!starting || a.variant == Variant::Quiet);
             b.ground
-                .go([ground(a.variant, b.hovered)], now, Some(&quick));
+                .go(ground(a.variant, b.hovered, tone), now, Some(&quick));
             let on = Some(Spot::Answer(i));
             let pressed = !still && !a.disabled && (held == on || key == on);
             let size = if pressed { 0.97 } else { 1.0 };
@@ -762,23 +774,21 @@ impl GlassDialog {
         scene: &mut Scene,
     ) {
         let (now, r) = (self.now, at.h / 2.0);
-        let strong = b.ground.value(now)[0];
+        let under = painted(a.variant, b.ground.value(now));
         // (Apple's system colours, each with its value for the dark.)
-        let (under, words, bright) = match a.variant {
-            Variant::Quiet => (with_alpha(ink(dark), strong), ink(dark), 1.0),
+        let (words, bright) = match a.variant {
+            Variant::Quiet => (ink(dark), 1.0),
             Variant::Solid => {
                 let bright = match (b.hovered, dark) {
                     (false, _) => 1.0,
                     (_, true) => 1.1,
                     _ => 0.95,
                 };
-                let blue = if dark { 0x00_91ff } else { 0x00_88ff };
-                (hex(blue, 1.0), [1.0; 3], bright)
+                ([1.0; 3], bright)
             }
             Variant::Destructive => {
-                let under = if dark { [1.0; 3] } else { grey(0.205) };
                 let [r, g, b, _] = hex(if dark { 0xff_4245 } else { 0xff_383c }, 1.0);
-                (with_alpha(under, strong), [r, g, b], 1.0)
+                ([r, g, b], 1.0)
             }
         };
         let how = Group {
@@ -809,12 +819,23 @@ impl GlassDialog {
     }
 }
 
-/// How much of its own tone is under an answer.
-fn ground(variant: Variant, hovered: bool) -> f64 {
+/// What is under an answer, as CSS moves from one to the other: blue in sRGB, and of a grey (which the original has in
+/// Oklab) the lightness with its opacity in it, and the opacity.
+fn ground(variant: Variant, hovered: bool, dark: bool) -> [f64; 4] {
+    let (strong, light) = (
+        if hovered { 0.15 } else { 0.10 },
+        if dark { 1.0 } else { 0.205 },
+    );
     match variant {
-        Variant::Solid => 1.0,
-        _ if hovered => 0.15,
-        _ => 0.10,
+        Variant::Solid => hex(if dark { 0x00_91ff } else { 0x00_88ff }, 1.0),
+        _ => [light * strong, 0.0, 0.0, strong],
+    }
+}
+
+fn painted(variant: Variant, ground: [f64; 4]) -> Rgba {
+    match variant {
+        Variant::Solid => ground,
+        _ => with_alpha(grey(ground[0] / ground[3]), ground[3]),
     }
 }
 
@@ -900,7 +921,11 @@ impl Component for GlassDialog {
             // (The focus goes back to the page once the first frame of the closing was there; from an alert, at once.)
             self.focus = None;
         }
-        let moving = self.styles(last);
+        let dark = match engine.views.get(&self.id) {
+            Some(v) => v.layer.tone(&v.make, self.page),
+            None => Layer::is_dark(&makes::dialog(true), self.page),
+        };
+        let moving = self.styles(last, dark);
         if std::mem::replace(&mut self.laid, self.inert) && !self.inert {
             self.hover(engine);
         }
@@ -998,6 +1023,30 @@ mod tests {
         run(&mut d, &mut e, 100, 110);
         assert!(!d.is_shown() && !e.views.contains_key(&1));
         assert_eq!(d.said(), [Said::Closed(Why::Escape), Said::Gone]);
+    }
+
+    #[test]
+    fn on_a_dark_page_the_answers_go_over_from_how_they_look_on_light_glass() {
+        let (mut d, mut e) = (dialog(false, &[50.0; 3]), Engine::default());
+        d.page = [0.05; 3];
+        d.answers[1].variant = Variant::Solid;
+        d.answers[2].variant = Variant::Destructive;
+        d.open(false);
+        run(&mut d, &mut e, 0, 2);
+        let look = |d: &GlassDialog, now: f64| -> Vec<Rgba> {
+            let all = d.shown.as_ref().map_or(&[][..], |s| &s.buttons);
+            let all = all.iter().zip(&d.answers);
+            all.map(|(b, a)| painted(a.variant, b.ground.value(now)))
+                .collect()
+        };
+        let same = |all: Vec<Rgba>, want: [Rgba; 3]| {
+            let off = all.iter().flatten().zip(want.iter().flatten());
+            assert!(off.map(|(a, b)| (a - b).abs()).all(|d| d < 1e-9), "{all:?}");
+        };
+        let [white, black] = [1.0, 0.205].map(|l| with_alpha(grey(l), 0.1));
+        same(look(&d, 0.01), [white, hex(0x00_88ff, 1.0), black]);
+        run(&mut d, &mut e, 2, 30);
+        same(look(&d, 0.3), [white, hex(0x00_91ff, 1.0), white]);
     }
 
     #[test]

@@ -193,6 +193,18 @@ pub fn clearness(color: &Value) -> f64 {
     number(&Value::from(last.trim_end_matches([')', ' '])), 1.0)
 }
 
+/// A colour as the browser writes it, of those the panes have: `rgb()`, and greys in `oklab()`.
+pub fn color(color: &Value) -> Option<Rgb> {
+    let s = color.as_str()?;
+    let (kind, rest) = s.split_once('(')?;
+    let mut all = rest.split([',', ' ', ')', '/']).filter(|p| !p.is_empty());
+    let all: [f64; 3] = [all.next()?, all.next()?, all.next()?].map(|p| p.parse().unwrap_or(0.0));
+    Some(match kind {
+        "oklab" => liquid_glass::components::parts::grey(all[0]),
+        _ => all.map(|v| v / 255.0),
+    })
+}
+
 /// The component of a comparison.
 pub trait Part {
     fn on(&mut self) -> &mut dyn Component;
