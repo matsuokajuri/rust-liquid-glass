@@ -409,7 +409,7 @@ impl Opener {
 }
 
 /// Whether a box with round corners has this point: the browser lets a pointer through at the corners.
-fn round_has(r: Rect, corner: f64, at: [f64; 2]) -> bool {
+pub fn round_has(r: Rect, corner: f64, at: [f64; 2]) -> bool {
     if !r.has(at) {
         return false;
     }
@@ -528,6 +528,16 @@ pub fn label(
             x += w + GAP;
         }
     });
+}
+
+/// Pieces in a row, from `x` on, about the line at `y`.
+pub fn row(scene: &mut Scene, face: &[Piece], [mut x, y]: [f64; 2], ink: Rgb) {
+    for piece in face {
+        let [w, h] = piece.size();
+        let still = Carry::default();
+        write(scene, &still, piece, [x, y - h / 2.0], ink, false, false);
+        x += w + GAP;
+    }
 }
 
 /// What an element of a control goes through with the glass (`[data-glass-anchor] > :not(canvas)`).

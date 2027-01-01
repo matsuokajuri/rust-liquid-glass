@@ -573,11 +573,7 @@ impl GlassMenu {
             over: self.over,
             by_script: false,
         };
-        let items = match self.opener.opening {
-            // (Its items come one after the other, each child of the list in its turn.)
-            Opening::Grow => 0,
-            _ => self.rows.len(),
-        };
+        let items = self.rows.len();
         (Panel::new([w, h], CORNERS, list, items, spot), list)
     }
 }

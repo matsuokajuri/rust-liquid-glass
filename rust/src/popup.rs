@@ -1472,7 +1472,7 @@ impl Popup {
         let mut k = Carry {
             sway: s.sway,
             out: self.out,
-            items: self.reveal.min(shown),
+            items: fixed(self.reveal.min(shown), 3),
             arriving: self.opening == Opening::Stretch
                 && self.panel.is_some()
                 && (self.wanted || self.rewind.is_some())

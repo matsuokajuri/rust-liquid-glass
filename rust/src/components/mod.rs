@@ -9,9 +9,14 @@ pub mod action_button;
 pub mod button;
 pub mod button_group;
 pub mod counter;
+pub mod dropdown_menu;
+pub mod field;
 pub mod menu;
 pub mod opener;
+pub mod popover;
 pub mod rows;
+pub mod search;
+pub mod select;
 
 use crate::engine::Engine;
 use crate::scene::Scene;
