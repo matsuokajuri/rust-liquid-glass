@@ -270,6 +270,8 @@ pub struct Engine {
     /// A press on what has no glass of its own lights the glass around it (a dialog, a card).
     pub around: Option<([f64; 2], Id)>,
     pub last: Option<f64>,
+    /// The last frame's time, also where all has been still since.
+    rested: Option<f64>,
     /// The time of what the user does, for a component that counts from it (a press that is held): set it before
     /// [`Component::event`], in the seconds of [`Engine::frame`]. Left alone, it is the last frame's.
     pub clock: f64,
@@ -555,9 +557,16 @@ impl Engine {
     /// The same, with the components whose glass is in this engine.
     pub fn frame_with(&mut self, now: f64, parts: &mut [&mut dyn Component]) -> bool {
         // (In ms, as the page's clock has them: what waits for a sum of frames is otherwise a last digit short of it.)
-        let dt = self.last.map_or(1.0 / 60.0, |last| {
-            ((now * 1000.0 - last * 1000.0) / 1000.0).min(1.0 / 30.0)
-        });
+        let since = |last: f64| (now * 1000.0 - last * 1000.0) / 1000.0;
+        // (Glass that read something new as it was drawn on the last frame asked for this one before that was over: the
+        // loop has not stopped in between.)
+        let answers = self.views.values().any(|v| v.layer.answers());
+        let rested = self.rested.filter(|at| answers && since(*at) <= 1.0 / 30.0);
+        let dt = self
+            .last
+            .or(rested)
+            .map_or(1.0 / 60.0, |last| since(last).min(1.0 / 30.0));
+        self.rested = Some(now);
         self.last = Some(now);
         self.clock = now;
         let still = self.still;

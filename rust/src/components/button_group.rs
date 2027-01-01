@@ -485,7 +485,7 @@ impl Body {
             view.wordless = self.parts.iter().all(|part| match part {
                 Part::Item(item) => match &item.face {
                     Face::Plain(all) => all.iter().all(|one| one.shown().wordless()),
-                    Face::Word { .. } => false,
+                    Face::Word { reveal, .. } => reveal.wordless(),
                 },
                 Part::Separator => true,
                 Part::Text(_) | Part::Group(_) => false,

@@ -25,6 +25,9 @@ const FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
 
 /// The page behind glass is read again this often while the glass is drawn, in seconds (glass-layer.tsx)…
 const PAGE_EVERY: f64 = 0.12;
+/// What a glass at rest may differ by from how it was drawn last, in what is asked of its shader; and how far the last
+/// step of its springs may take it, onto the spot they were going to: the original does not draw that step.
+const HAIR: [f32; 2] = [0.01, 0.2];
 /// A pointer this close to a glass (px) may change what lies behind it, and for so long after (seconds).
 const NEAR_REACH: f64 = 48.0;
 const NEAR_AFTER: f64 = 0.6;
@@ -210,6 +213,8 @@ struct Canvas {
     around: Option<Around>,
     /// The parameters it was last drawn with.
     sent: Vec<u8>,
+    /// How far from that it may be without being drawn again ([`HAIR`]; none while it moves).
+    hair: f32,
     cut: Vec<[u32; 4]>,
     /// The pictures it has: what they show, all of it and without other glass, and when and where the page's was taken.
     shows: [u64; 2],
@@ -276,6 +281,15 @@ pub struct Painter {
     late: bool,
     /// A walk that only looks whether anything has changed: the original does not take a picture there.
     looks: bool,
+}
+
+/// How far apart two frames of a glass are, in what is asked of its shader.
+fn apart(sent: &[u8], now: &Uniforms) -> f32 {
+    bytemuck::try_from_bytes::<Uniforms>(sent).map_or(f32::MAX, |sent| {
+        let all = |u| bytemuck::cast_slice::<u8, f32>(bytemuck::bytes_of(u)).iter();
+        let most = |most: f32, (a, b): (&f32, &f32)| most.max((a - b).abs());
+        all(sent).zip(all(now)).fold(0.0, most)
+    })
 }
 
 /// An icon as a picture of the page shows it: how large, in what colour, and since when.
@@ -818,6 +832,7 @@ impl Painter {
                 front: None,
                 around: None,
                 sent: Vec::new(),
+                hair: 0.0,
                 cut: Vec::new(),
                 shows: [0; 2],
                 rides: 0,
@@ -839,13 +854,14 @@ impl Painter {
             was.uAroundBox = sent.uAroundBox;
             (was.uAroundScale, was.uReach) = (sent.uAroundScale, sent.uReach);
         }
-        // (Nor does the last step of a spring, onto the spot it was going to: the original does not draw that one.)
-        let apart = bytemuck::try_from_bytes::<Uniforms>(&c.sent).map_or(f32::MAX, |sent| {
-            let all = |u| bytemuck::cast_slice::<u8, f32>(bytemuck::bytes_of(u)).iter();
-            let most = |most: f32, (a, b): (&f32, &f32)| most.max((a - b).abs());
-            all(sent).zip(all(&was)).fold(0.0, most)
-        });
-        let other = apart > if v.stirs { 0.0 } else { 0.01 };
+        let off = apart(&c.sent, &was);
+        c.hair = match (v.stirs, c.hair == 0.0) {
+            (true, _) => 0.0,
+            (_, true) if off <= HAIR[1] => off.max(HAIR[0]),
+            (_, true) => HAIR[0],
+            _ => c.hair,
+        };
+        let other = off > c.hair;
         let asked = f.engine.relit()
             || v.stirs
             || other
@@ -908,13 +924,10 @@ impl Painter {
                 } else {
                     other
                 };
-            let every = if f.scene.live.contains(&id) {
-                PAGE_LIVE
-            } else {
-                PAGE_EVERY
-            };
+            let live = f.scene.live.contains(&id);
+            let every = if live { PAGE_LIVE } else { PAGE_EVERY };
             let moved = sized || key != c.key || near != c.near || c.lacks || late;
-            if moved || own.is_some() || f.now - c.at >= every - 1e-9 {
+            if moved || own.is_some() || (asked || live) && f.now - c.at >= every - 1e-9 {
                 let skip: Vec<Id> = self
                     .left_out(f, id)
                     .into_iter()
@@ -1050,7 +1063,11 @@ impl Painter {
 
         again |= c.late;
         let cut = cut_out(v.cut, m, dpr, size);
-        if !stale && c.sent == bytemuck::bytes_of(&u) && c.cut == cut {
+        let same = match asked {
+            true => c.sent == bytemuck::bytes_of(&u),
+            false => apart(&c.sent, &u) <= c.hair,
+        };
+        if !stale && same && c.cut == cut {
             self.glass.insert(id, c);
             return again;
         }

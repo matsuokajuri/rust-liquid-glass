@@ -269,6 +269,12 @@ impl Reveal {
         [laid(icon + (word - icon) * t), tall]
     }
 
+    /// Whether no letter of its word shows: it is closed, or open by no more than the space in front of the word.
+    pub(crate) fn wordless(&self) -> bool {
+        let first = self.word.letters.iter().map(|l| l.1.x);
+        self.keep && self.size()[0] - self.icon.size[0] <= self.gap + first.fold(f64::MAX, f64::min)
+    }
+
     /// Its top left at `at`.
     pub fn paint(&self, [x, y]: [f64; 2], color: Rgba, scene: &mut Scene) {
         let t = self.open();
@@ -354,6 +360,11 @@ mod tests {
         assert_eq!(r.size(), [16.0, 20.0]);
         r.show(true);
         r.step(tick(0.0));
+        r.step(tick(0.05));
+        // (So far only the gap in front of the word has opened.)
+        assert!(r.size()[0] > 16.0 && r.wordless());
+        r.step(tick(0.2));
+        assert!(!r.wordless());
         assert!(!r.step(tick(0.33)));
         assert_eq!(r.size(), [64.0, 20.0]);
     }

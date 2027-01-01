@@ -524,6 +524,11 @@ impl Layer {
         self.fade = if changed { 0.0 } else { 1.0 };
     }
 
+    /// What it has read of the page is still to be answered.
+    pub(crate) fn answers(&self) -> bool {
+        self.answered
+    }
+
     /// A new colour is still on its way in.
     pub(crate) fn turns(&self) -> bool {
         self.fade < 1.0
