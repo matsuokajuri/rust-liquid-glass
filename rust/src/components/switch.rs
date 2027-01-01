@@ -4,7 +4,7 @@
 use super::range_slider::{ink, inside, muted, ring, track};
 use super::{Component, Event, Key, Tick};
 use crate::engine::Engine;
-use crate::knob::{Canvas, Drawn, Motion, Optics, Shape, WHITE_PILL, pressed, tokens};
+use crate::knob::{Canvas, Drawn, Motion, Optics, Shape, WHITE_PILL, laid, pressed, tokens};
 use crate::scene::{Group, Rect, Scene, Words};
 use crate::spring::{Spring, springs, tune, unit};
 use crate::view::Rgb;
@@ -177,7 +177,7 @@ impl Switch {
 
     pub fn places(&self) -> Places {
         let u = self.size.height() / TRACK[1];
-        let [w, h] = TRACK.map(|v| v * u);
+        let [w, h] = TRACK.map(|v| laid(v * u));
         let [x, y] = self.at;
         let Some(label) = &self.label else {
             let track = Rect::new(x, y, w, h);
@@ -379,8 +379,8 @@ impl Component for Switch {
         };
         self.canvas.place(
             Rect::new(
-                at.x - MARGIN[0] * u,
-                at.y - MARGIN[1] * u,
+                at.x - laid(MARGIN[0] * u),
+                at.y - laid(MARGIN[1] * u),
                 (TRACK[0] + MARGIN[0] * 2.0) * u,
                 (TRACK[1] + MARGIN[1] + MARGIN[2]) * u,
             ),

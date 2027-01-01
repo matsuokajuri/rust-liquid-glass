@@ -1156,6 +1156,7 @@ impl SlideToConfirm {
             radius: 999.0,
             corners: None,
             body_x: 0.0,
+            aside: [0.0; 2],
             droplet: Droplet::default(),
             droplets: Vec::new(),
             blob: None,
@@ -1506,7 +1507,7 @@ impl SlideToConfirm {
         let Some(lane) = self.lane() else { return };
         let [wide, tall] = self.words().size;
         let how = Group {
-            mask: Some(self.light(at, lane)),
+            mask: vec![self.light(at, lane)],
             clip: Some((Rect::new(at[0] + lane * wide, at[1], wide, tall), [0.0; 4])),
             ..Group::default()
         };
@@ -1531,7 +1532,7 @@ impl SlideToConfirm {
         let size = self.words().size;
         let how = Group {
             matrix: Matrix::about(at, [whole(size[0]), whole(size[1])], [0.0; 2]),
-            mask: Some(self.light(at, lane)),
+            mask: vec![self.light(at, lane)],
             ..Group::default()
         };
         let ahead = if self.look.veil > 0.0 {
@@ -1839,5 +1840,221 @@ impl Component for SlideToConfirm {
                 ring(&root, root.h / 2.0, 2.0, scene);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const Y: f64 = 148.0;
+
+    struct Page {
+        slide: SlideToConfirm,
+        engine: Engine,
+        now: f64,
+    }
+
+    impl Page {
+        fn new(change: impl FnOnce(&mut SlideToConfirm)) -> Self {
+            let label = Words::whole(1, [80.0, 20.0], "Slide");
+            let mut slide = SlideToConfirm::new(1, [100.0, 100.0], 296.0, label);
+            slide.size = Size::Xl;
+            change(&mut slide);
+            let mut page = Self {
+                slide,
+                engine: Engine::default(),
+                now: 0.0,
+            };
+            page.run(0.2);
+            page
+        }
+        fn run(&mut self, seconds: f64) {
+            let end = self.now + seconds;
+            while self.now < end {
+                self.now += 1.0 / 60.0;
+                self.engine.frame_with(self.now, &mut [&mut self.slide]);
+                self.slide.paint(&self.engine, &mut Scene::default());
+                self.engine.clock = self.now;
+            }
+        }
+        fn tell(&mut self, event: &Event) {
+            self.slide.event(event, &mut self.engine);
+        }
+        fn press(&mut self, key: Key, down: bool) {
+            self.tell(&Event::Key {
+                key,
+                down,
+                shift: false,
+            });
+        }
+        /// Drags the thumb this far (the whole way is 200 px) in so many seconds.
+        fn drag(&mut self, far: f64, seconds: f64) {
+            self.tell(&Event::Down([148.0, Y]));
+            for i in 1..=10 {
+                self.run(seconds / 10.0);
+                self.tell(&Event::Move([148.0 + far * f64::from(i) / 10.0, Y]));
+            }
+        }
+        fn up(&mut self, far: f64) {
+            self.tell(&Event::Up([148.0 + far, Y]));
+        }
+    }
+
+    #[test]
+    fn let_go_early_it_goes_home_and_past_the_threshold_it_confirms() {
+        let mut p = Page::new(|_| {});
+        p.drag(120.0, 1.0);
+        p.run(0.5);
+        p.up(120.0);
+        p.run(1.5);
+        assert!(!p.slide.take_confirm());
+        assert_eq!((p.slide.look.thumb, p.slide.state()), (0.0, State::Idle));
+        p.drag(184.0, 1.0);
+        p.run(0.5);
+        p.up(184.0);
+        p.run(1.0);
+        assert!(p.slide.take_confirm() && !p.slide.take_confirm());
+        assert_eq!(
+            (p.slide.look.thumb, p.slide.state()),
+            (200.0, State::Pending)
+        );
+    }
+
+    #[test]
+    fn a_flick_confirms_and_the_end_needs_no_letting_go() {
+        let mut p = Page::new(|_| {});
+        p.drag(130.0, 0.1);
+        p.up(130.0);
+        p.run(1.0);
+        assert!(p.slide.take_confirm(), "1.3 px a ms");
+        let mut p = Page::new(|_| {});
+        p.drag(210.0, 1.0);
+        p.run(1.0);
+        assert!(p.slide.take_confirm(), "still held");
+    }
+
+    #[test]
+    fn done_it_opens_again_by_itself_and_failed_at_once() {
+        let mut p = Page::new(|s| {
+            s.reset_after = 1.0;
+            s.success_label = Some(Words::whole(2, [40.0, 20.0], "Done"));
+            s.error_label = Some(Words::whole(3, [60.0, 20.0], "No"));
+        });
+        p.slide.succeed();
+        p.run(0.1);
+        assert_eq!(
+            p.slide.state(),
+            State::Idle,
+            "nothing ran that could succeed"
+        );
+        p.drag(210.0, 0.5);
+        p.run(1.0);
+        p.slide.succeed();
+        p.run(0.8);
+        let look = p.slide.look().clone();
+        assert_eq!(
+            (p.slide.state(), look.bed, look.status),
+            (State::Success, 0.0, 1.0)
+        );
+        assert_eq!(look.ink, CHECK);
+        assert_eq!(p.slide.said().map(|(w, _)| w.says.as_str()), Some("Done"));
+        p.run(3.0);
+        assert_eq!((p.slide.state(), p.slide.look().thumb), (State::Idle, 0.0));
+        p.up(0.0);
+        p.drag(210.0, 0.5);
+        p.run(1.0);
+        p.slide.fail();
+        p.run(2.0);
+        assert!(p.slide.failed() && p.slide.look().thumb == 0.0);
+        assert_eq!(p.slide.words().says, "No");
+    }
+
+    #[test]
+    fn a_key_held_for_its_time_confirms_and_one_let_go_does_not() {
+        let mut p = Page::new(|_| {});
+        p.press(Key::Enter, true);
+        p.run(1.2);
+        assert_eq!(p.slide.look().thumb, 0.0, "the focus is elsewhere");
+        p.slide.focus(true);
+        p.press(Key::Enter, false);
+        p.press(Key::Enter, true);
+        p.run(0.5);
+        assert!(p.slide.look().thumb > 80.0);
+        p.press(Key::Enter, false);
+        p.run(1.5);
+        assert!(!p.slide.take_confirm() && p.slide.look().thumb == 0.0);
+        p.press(Key::Space, true);
+        p.run(1.6);
+        assert!(p.slide.take_confirm());
+    }
+
+    #[test]
+    fn arrows_send_it_a_tenth_of_the_way() {
+        let mut p = Page::new(|s| s.hint = false);
+        p.slide.focus(true);
+        p.press(Key::Right, true);
+        p.press(Key::PageUp, true);
+        p.run(1.5);
+        assert_eq!((p.slide.value(), p.slide.look().thumb), (30.0, 60.0));
+        p.slide.blur();
+        p.run(1.5);
+        assert_eq!((p.slide.value(), p.slide.look().thumb), (0.0, 0.0));
+    }
+
+    #[test]
+    fn disabled_it_takes_nothing() {
+        let mut p = Page::new(|s| s.disabled = true);
+        p.slide.focus(true);
+        p.press(Key::End, true);
+        p.drag(210.0, 0.5);
+        p.run(5.0);
+        assert!(!p.slide.take_confirm() && p.slide.look().thumb == 0.0);
+    }
+
+    #[test]
+    fn it_shows_that_it_moves_until_it_has_been_touched() {
+        let far = |p: &mut Page| {
+            (0..360).fold(0.0, |most: f64, _| {
+                p.run(1.0 / 60.0);
+                most.max(p.slide.look().thumb)
+            })
+        };
+        let mut p = Page::new(|_| {});
+        assert!(p.slide.waits() && far(&mut p) > 10.0);
+        p.tell(&Event::Down([148.0, Y]));
+        p.up(0.0);
+        p.run(1.0);
+        assert!(far(&mut p) < 1.0);
+    }
+
+    /// Without motion it is where it is going on the next frame, with no glass.
+    #[test]
+    fn without_motion() {
+        let mut p = Page::new(|_| {});
+        p.engine.still = true;
+        p.drag(210.0, 0.5);
+        p.run(0.1);
+        assert!(p.slide.take_confirm());
+        p.slide.succeed();
+        p.run(0.1);
+        assert_eq!((p.slide.look().done, p.slide.look().ink), (1.0, CHECK));
+        assert!(p.engine.uniforms(1).is_none() || !p.slide.lens_on);
+    }
+
+    #[test]
+    fn a_slide_of_nothing_draws() {
+        for width in [0.0, -10.0, f64::NAN, f64::INFINITY, 1e9] {
+            let mut p = Page::new(|s| {
+                (s.width, s.label, s.threshold) = (width, Words::default(), f64::NAN);
+                s.success_label = Some(Words::default());
+            });
+            p.drag(50.0, 0.1);
+            p.up(50.0);
+            p.run(0.5);
+            p.slide.succeed();
+            p.run(0.5);
+            p.tell(&Event::Gone);
+        }
     }
 }

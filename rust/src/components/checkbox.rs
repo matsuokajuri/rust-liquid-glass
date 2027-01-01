@@ -4,7 +4,7 @@
 use super::range_slider::{ink, inside, muted, ring};
 use super::{Component, Event, Key, Tick};
 use crate::engine::Engine;
-use crate::knob::{Canvas, Drawn, Motion, Optics, Shape, pressed, tokens};
+use crate::knob::{Canvas, Drawn, Motion, Optics, Shape, laid, pressed, tokens};
 use crate::path;
 use crate::scene::{Group, Item, Paint, Rect, Rgba, Scene, Words, with_alpha};
 use crate::spring::{Spring, springs, tune, unit};
@@ -347,8 +347,8 @@ impl Component for Checkbox {
         };
         self.canvas.place(
             Rect::new(
-                at.x - MARGIN[0] * u,
-                at.y - MARGIN[1] * u,
+                at.x - laid(MARGIN[0] * u),
+                at.y - laid(MARGIN[1] * u),
                 (BOX + MARGIN[0] * 2.0) * u,
                 (BOX + MARGIN[1] + MARGIN[2]) * u,
             ),

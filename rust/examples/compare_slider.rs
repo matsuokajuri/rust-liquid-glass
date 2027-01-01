@@ -4,6 +4,10 @@
 mod common;
 #[path = "common/controls.rs"]
 mod controls;
+#[path = "common/gpu.rs"]
+mod gpu;
+#[path = "common/pixels.rs"]
+mod pixels;
 
 use common::n;
 use liquid_glass::components::range_slider::{Feel, RangeSlider, Size};
@@ -75,6 +79,7 @@ fn main() {
                     _ => Size::Md,
                 };
                 s.dark = told["dark"] == true;
+                s.surface = controls::surface(el);
                 s.color = p["color"].as_str().map(|c| {
                     let [r, g, b, _] = controls::color(c);
                     [r, g, b]
@@ -91,6 +96,7 @@ fn main() {
             })
             .collect();
         off += controls::replay(
+            &path,
             &told,
             &mut sliders,
             RangeSlider::canvas,

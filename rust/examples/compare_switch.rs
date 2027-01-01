@@ -3,6 +3,10 @@
 mod common;
 #[path = "common/controls.rs"]
 mod controls;
+#[path = "common/gpu.rs"]
+mod gpu;
+#[path = "common/pixels.rs"]
+mod pixels;
 
 use common::n;
 use liquid_glass::components::switch::{Size, Switch};
@@ -42,6 +46,7 @@ fn main() {
                     _ => Size::Md,
                 };
                 s.dark = told["dark"] == true;
+                s.surface = controls::surface(el);
                 s.disabled = p["disabled"] == true;
                 s.label_first = p["labelSide"] == "left";
                 s.lens_scale = p["lensScale"].as_f64().unwrap_or(s.lens_scale);
@@ -57,6 +62,7 @@ fn main() {
             })
             .collect();
         off += controls::replay(
+            &path,
             &told,
             &mut all,
             Switch::canvas,

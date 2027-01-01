@@ -3,6 +3,10 @@
 mod common;
 #[path = "common/controls.rs"]
 mod controls;
+#[path = "common/gpu.rs"]
+mod gpu;
+#[path = "common/pixels.rs"]
+mod pixels;
 
 use common::n;
 use liquid_glass::components::checkbox::{Checkbox, Shaped, Size};
@@ -45,6 +49,7 @@ fn main() {
                     c.shape = Shaped::Circle;
                 }
                 c.dark = told["dark"] == true;
+                c.surface = controls::surface(el);
                 c.disabled = p["disabled"] == true;
                 c.swell = p["swell"].as_f64().unwrap_or(c.swell);
                 c.color = p["color"]
@@ -57,6 +62,7 @@ fn main() {
             })
             .collect();
         off += controls::replay(
+            &path,
             &told,
             &mut all,
             Checkbox::canvas,

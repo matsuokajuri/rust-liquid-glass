@@ -16,6 +16,26 @@ use liquid_glass::scene::{Item, Paint, Rect, Scene, Words};
 use serde_json::Value;
 
 use crate::common::{SAME, fields, n};
+use crate::pixels::Shots;
+
+/// Words are left out of the pictures on both sides: here there are none to draw them with.
+pub fn wordless(mut scene: Scene) -> Scene {
+    fn plain(items: &mut Vec<Item>) {
+        items.retain(|i| !matches!(i, Item::Ink(..) | Item::Picture(..)));
+    }
+    plain(&mut scene.items);
+    scene.backs.values_mut().for_each(plain);
+    scene.fronts.values_mut().for_each(plain);
+    scene
+}
+
+/// The picture taken on the frame whose entries begin here, if one was.
+pub fn shot(rest: &[Value]) -> Option<&str> {
+    rest.iter()
+        .enumerate()
+        .take_while(|(i, l)| *i == 0 || l[1] != "tick")
+        .find_map(|(_, l)| (l[1] == "shot").then(|| l[2].as_str()).flatten())
+}
 
 /// The worst difference of every number, and how many were compared.
 #[derive(Default)]
@@ -170,6 +190,12 @@ pub fn computed(text: &str) -> [f64; 4] {
     color(text)
 }
 
+/// `--glass-surface` where a control stood, if the page sets it.
+pub fn surface(el: &Value) -> Option<[f64; 3]> {
+    let [r, g, b, _] = color(el["surface"].as_str().filter(|c| c.starts_with('#'))?);
+    Some([r, g, b])
+}
+
 /// Text as large as it stood on the page.
 pub fn words(at: &Value, says: &str) -> Words {
     Words::whole(1, [n(&at[2]), n(&at[3])], says)
@@ -255,6 +281,7 @@ pub fn named(u: &KnobUniforms) -> BTreeMap<String, Vec<f32>> {
 /// Plays the recording. `event` may look at an entry of the log before it is handed on; `look` compares
 /// what a control looks like on a frame with what was seen of it.
 pub fn replay<C: Component>(
+    path: &str,
     told: &Value,
     parts: &mut [C],
     canvas: impl Fn(&C) -> &Canvas,
@@ -286,6 +313,15 @@ pub fn replay<C: Component>(
             parts.iter_mut().map(|p| p as &mut dyn Component).collect();
         e.frame_with(now, &mut all)
     };
+    let mut shots = Shots::beside(path, e.dpr);
+    if let Some(shots) = &mut shots {
+        shots.bare = false;
+    }
+    let painted = |e: &Engine, parts: &[C]| {
+        let mut scene = Scene::default();
+        parts.iter().for_each(|p| p.paint(e, &mut scene));
+        wordless(scene)
+    };
     for i in (0..200).rev() {
         frame(&mut e, parts, first - 0.011 * f64::from(i));
     }
@@ -295,13 +331,16 @@ pub fn replay<C: Component>(
     let (mut draws, mut bad, mut missed) = (0, 0, 0);
     let mut was: Vec<KnobUniforms> = parts.iter().map(|p| *canvas(p).uniforms()).collect();
     let mut drawn = vec![false; parts.len()];
-    for entry in log {
+    for (k, entry) in log.iter().enumerate() {
         let t = n(&entry[0]) / 1000.0;
         let kind = entry[1].as_str().unwrap_or("");
         if t > now + 1e-9 && matches!(kind, "tick" | "draw" | "paint" | "state") {
             now = t;
-            frame(&mut e, parts, now);
+            let moving = frame(&mut e, parts, now);
             drawn.fill(false);
+            if let Some(shots) = &mut shots {
+                shots.frame(painted(&e, parts), &e, now, moving, shot(&log[k..]));
+            }
         }
         let ms = (t - first) * 1000.0;
         match kind {
@@ -356,11 +395,14 @@ pub fn replay<C: Component>(
                     }
                     was[i] = *c.uniforms();
                     let el = &entry[2][i];
-                    seen.rect("canvas", ms, &el["canvas"]["at"], &c.at, 1e-3);
+                    if let Item::Small(small) = c.small() {
+                        seen.rect("canvas", ms, &el["canvas"]["at"], &small.at, 1e-3);
+                    }
                     look(&mut seen, ms, el, part);
                     part.paint(&e, &mut Scene::default());
                 }
             }
+            "shot" => {}
             _ => {
                 before(parts, entry);
                 e.clock = t;
@@ -375,6 +417,9 @@ pub fn replay<C: Component>(
     println!(
         "{draws} draws, {bad} with a parameter off by more than {SAME}; {missed} frames that only we moved on"
     );
+    if let Some(shots) = &shots {
+        shots.report();
+    }
     let off = params.report() + seen.report();
     off + missed
 }

@@ -2,9 +2,10 @@
 //! over the track, a little ahead of the finger, and its speed stretches it.
 
 use super::{Component, Event, Key, Tick};
+use crate::components::counter::GlassCounter;
 use crate::engine::Engine;
 use crate::icon::Icon;
-use crate::knob::{Canvas, Drawn, Motion, Optics, Shape, WHITE_PILL, pressed, rgb, tokens};
+use crate::knob::{Canvas, Drawn, Motion, Optics, Shape, WHITE_PILL, laid, pressed, rgb, tokens};
 use crate::scene::{Item, Paint, Rect, Scene, Words, with_alpha};
 use crate::spring::{Spring, springs, tune, unit};
 use crate::steps::{Nudge, Steps};
@@ -149,9 +150,11 @@ pub struct RangeSlider {
     pub step: f64,
     /// Above the track, at its start, in 13 px medium.
     pub label: Option<Words>,
-    /// Whether the line has the value at its end: a rolling counter that follows it
-    /// ([`RangeSlider::value`]), which the caller puts there. Here it only keeps the line.
+    /// Whether the line has the value at its end. It is [`RangeSlider::counter`] that shows it; without one only its
+    /// place is kept.
     pub show_value: bool,
+    /// The value in rolling digits, in 13 px medium: `GlassCounter::new(glyphs, value, &spelled(value), true)`.
+    pub counter: Option<GlassCounter>,
     pub dark: bool,
     /// `--glass-surface`: what it stands on, where that is not the page.
     pub surface: Option<Rgb>,
@@ -186,6 +189,7 @@ impl RangeSlider {
             step: 1.0,
             label: None,
             show_value: true,
+            counter: None,
             dark: false,
             surface: None,
             color: None,
@@ -207,6 +211,20 @@ impl RangeSlider {
 
     pub fn value(&self) -> f64 {
         self.value
+    }
+
+    /// Where the top left of the rolling value is.
+    pub fn counter_at(&self) -> Option<[f64; 2]> {
+        let line = self.places().line?;
+        let [w, h] = self.counter.as_ref().filter(|_| self.show_value)?.size();
+        Some([line.x + line.w - w, line.y + (line.h - h) / 2.0])
+    }
+
+    /// The counter is told of a value it does not show yet.
+    fn count(&mut self, now: f64) {
+        if let Some(counter) = &mut self.counter {
+            counter.set(self.value, &spelled(self.value), now);
+        }
     }
 
     /// The value from outside (the `value` prop): the thumb travels there.
@@ -278,7 +296,7 @@ impl RangeSlider {
             Rect::new(x + LABEL_PAD, y, (width - 2.0 * LABEL_PAD).max(0.0), tall)
         });
         let top = line.map_or(y, |l| l.y + l.h + LABEL_GAP);
-        let tall = REST[1] * u + 8.0;
+        let tall = laid(REST[1] * u + 8.0);
         let side = (self.size.track() + 4.0).max(14.0);
         let icon = |x: f64| Rect::new(x, top + (tall - side) / 2.0, side, side);
         let before = self.start_icon.map_or(0.0, |_| side + ICON_GAP);
@@ -455,6 +473,20 @@ impl Motion for Moving {
     }
 }
 
+/// A value as the slider writes it: `Intl.NumberFormat("en", { maximumFractionDigits: 20 })`.
+pub fn spelled(value: f64) -> String {
+    let text = format!("{}", value.abs());
+    let (whole, rest) = text.split_at(text.find('.').unwrap_or(text.len()));
+    let mut out = String::from(if value < 0.0 { "-" } else { "" });
+    for (i, c) in whole.chars().enumerate() {
+        if i > 0 && (whole.len() - i).is_multiple_of(3) && value.is_finite() {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out + rest
+}
+
 /// The track and its fill, which ends at `end` but is never shorter than it is tall (`drawTrack`).
 pub(super) fn track(at: Rect, end: f64, color: Rgb, fill: Rgb, opacity: f64) -> Vec<Item> {
     let round = |r: &Rect| [(r.h / 2.0).min(r.w / 2.0).max(0.0); 4];
@@ -524,6 +556,7 @@ impl Component for RangeSlider {
             }
             _ => {}
         }
+        self.count(engine.clock);
         wanted || was != (self.value, self.ring)
     }
 
@@ -533,8 +566,8 @@ impl Component for RangeSlider {
         let u = look.unit;
         self.canvas.place(
             Rect::new(
-                area.x - MARGIN[0] * u,
-                area.y + area.h / 2.0 - MARGIN[1] * u,
+                area.x - laid(MARGIN[0] * u),
+                area.y + laid(area.h / 2.0 - MARGIN[1] * u),
                 look.wide + MARGIN[0] * 2.0 * u,
                 (MARGIN[1] + MARGIN[2]) * u,
             ),
@@ -545,9 +578,14 @@ impl Component for RangeSlider {
             self.motion.look = look;
             self.canvas.invalidate();
         }
+        // (A value from outside: it was there when the last frame had been shown.)
+        self.count(tick.now - tick.dt);
+        let rolling = self.counter.as_mut().is_some_and(|c| c.step(tick));
         let over = self.drag.is_some();
-        self.canvas
-            .frame(&mut engine.knobs, tick, engine.dpr, over, &mut self.motion)
+        rolling
+            | self
+                .canvas
+                .frame(&mut engine.knobs, tick, engine.dpr, over, &mut self.motion)
     }
 
     fn paint(&self, _engine: &Engine, scene: &mut Scene) {
@@ -558,6 +596,9 @@ impl Component for RangeSlider {
                 ink(self.dark),
                 scene,
             );
+        }
+        if let (Some(counter), Some(at)) = (&self.counter, self.counter_at()) {
+            counter.paint(at, muted(), scene);
         }
         if self.ring {
             ring(&places.track, places.track.h / 2.0, 4.0, scene);
@@ -686,6 +727,37 @@ mod tests {
             run(&mut s, &mut e, 0.0, 3);
             s.paint(&e, &mut Scene::default());
         }
+    }
+
+    #[test]
+    fn values_are_written_in_groups_of_three() {
+        let all = [0.0, 40.0, -7.5, 1234.0, 1_234_567.25, 0.30000000000000004];
+        let want = [
+            "0",
+            "40",
+            "-7.5",
+            "1,234",
+            "1,234,567.25",
+            "0.30000000000000004",
+        ];
+        assert_eq!(all.map(spelled), want);
+    }
+
+    #[test]
+    fn the_counter_follows_the_value() {
+        use crate::components::counter::Glyphs;
+        let (mut s, mut e) = slider();
+        let glyphs = Glyphs {
+            em: 13.0,
+            column: 8.0,
+            ..Glyphs::default()
+        };
+        s.counter = Some(GlassCounter::new(glyphs, 50.0, "50", true));
+        s.set_value(61.0);
+        assert!(e.frame_with(1.0, &mut [&mut s]));
+        assert_eq!(s.counter.as_ref().map(GlassCounter::text), Some("61"));
+        let line = s.places().line.unwrap_or_default();
+        assert_eq!(s.counter_at().map(|[x, _]| x), Some(line.x + line.w - 16.0));
     }
 
     #[test]

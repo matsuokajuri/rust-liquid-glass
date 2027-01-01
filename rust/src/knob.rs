@@ -265,6 +265,12 @@ pub trait Motion {
     fn draw(&self) -> Drawn;
 }
 
+/// A length as a browser lays it out: in 64ths of a px, the rest cut off. (A canvas is measured where it lies, and
+/// the light comes from there.)
+pub fn laid(v: f64) -> f64 {
+    (v * 64.0).trunc() / 64.0
+}
+
 /// One control's canvas: what it shows, its light, and what of it has to be worked out again (`View`).
 #[derive(Clone)]
 pub struct Canvas {
@@ -518,7 +524,11 @@ impl Canvas {
     /// What it puts on the page.
     pub fn small(&self) -> Item {
         Item::Small(Box::new(Small {
-            at: self.at,
+            at: Rect {
+                w: laid(self.at.w),
+                h: laid(self.at.h),
+                ..self.at
+            },
             origin: [0.0; 2],
             scale: [1.0; 2],
             uniforms: self.uniforms,

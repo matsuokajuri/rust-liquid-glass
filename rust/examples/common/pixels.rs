@@ -152,12 +152,19 @@ impl Shots {
         scene
             .items
             .iter()
-            .filter_map(|i| {
-                if let Item::Glass(id) = i {
-                    of(id)
-                } else {
-                    None
+            .filter_map(|i| match i {
+                Item::Glass(id) => of(id),
+                Item::Small(s) => {
+                    let to = |v: f64, most: u32| ((v * self.dpr).max(0.0) as u32).min(most);
+                    let [w, h] = self.size;
+                    Some([
+                        to(s.at.x, w),
+                        to(s.at.y, h),
+                        to(s.at.x + s.at.w, w),
+                        to(s.at.y + s.at.h, h),
+                    ])
                 }
+                _ => None,
             })
             .collect()
     }

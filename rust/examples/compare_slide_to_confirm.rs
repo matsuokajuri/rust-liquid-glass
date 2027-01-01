@@ -4,6 +4,10 @@
 mod common;
 #[path = "common/controls.rs"]
 mod controls;
+#[path = "common/gpu.rs"]
+mod gpu;
+#[path = "common/pixels.rs"]
+mod pixels;
 
 use common::{Check, Trace, n};
 use controls::{Table, computed};
@@ -163,11 +167,22 @@ fn replay(path: &str) -> usize {
             slides.iter_mut().map(|p| p as &mut dyn Component).collect();
         e.frame_with(now, &mut all)
     };
+    let mut shots = pixels::Shots::beside(path, e.dpr);
+    if let Some(shots) = &mut shots {
+        shots.bare = false;
+    }
     for i in (0..200).rev() {
         for s in &mut slides {
             s.nudge_at(f64::INFINITY);
         }
-        frame(&mut e, &mut slides, first - 0.011 * f64::from(i));
+        let now = first - 0.011 * f64::from(i);
+        let moving = frame(&mut e, &mut slides, now);
+        // (As long as a picture of the surroundings takes to come and to fade in.)
+        if let Some(shots) = shots.as_mut().filter(|_| i < 120) {
+            let mut scene = Scene::default();
+            slides.iter().for_each(|s| s.paint(&e, &mut scene));
+            shots.frame(controls::wordless(scene), &e, now, moving, None);
+        }
     }
     // What had been running before: the light over the label, the spinner's turn, the clock of the nudges.
     let start = log.iter().find(|l| l[1] == "state").expect("a state");
@@ -228,8 +243,14 @@ fn replay(path: &str) -> usize {
                 }
             }
             now = t;
-            frame(&mut e, &mut slides, now);
+            let moving = frame(&mut e, &mut slides, now);
             drawn.fill(false);
+            if let Some(shots) = &mut shots {
+                let mut scene = Scene::default();
+                slides.iter().for_each(|s| s.paint(&e, &mut scene));
+                let shot = controls::shot(&log[k..]);
+                shots.frame(controls::wordless(scene), &e, now, moving, shot);
+            }
         }
         let ms = (t - first) * 1000.0;
         match kind {
@@ -256,6 +277,7 @@ fn replay(path: &str) -> usize {
                     s.paint(&e, &mut Scene::default());
                 }
             }
+            "shot" => {}
             _ => {
                 e.clock = t;
                 if kind == "keydown" && !slides.iter().any(|s| s.look().value > 0.0) {
@@ -268,6 +290,9 @@ fn replay(path: &str) -> usize {
                 }
             }
         }
+    }
+    if let Some(shots) = &shots {
+        shots.report();
     }
     params.report();
     if extra_draws > 0 {
