@@ -155,6 +155,17 @@ pub struct Engine {
     pub window: [f64; 2],
     /// The one field of the page: it leans in towards what arrives.
     pub gather: Gather,
+    /// The last toast that arrived anywhere on the page: see [`News`].
+    pub news: News,
+}
+
+/// One place on the page has news at a time: how many toasts have arrived so far, and the toaster and the place of
+/// the last one. Toasters that stand elsewhere with a queue of their own clear themselves (`useOneStand` of glass-toast.tsx).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct News {
+    pub count: u64,
+    pub of: Id,
+    pub place: u8,
 }
 
 impl Engine {

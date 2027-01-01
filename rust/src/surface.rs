@@ -120,18 +120,6 @@ pub fn luminance([r, g, b]: Rgb) -> f64 {
     0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
-/// The labels a strong colour calls for, whatever is behind it: light ones (`true`) on a dark or vivid
-/// colour, dark ones on a pale one; `None` for a faint colour, or one between the two.
-pub fn labels_on(color: Rgb, alpha: f64) -> Option<bool> {
-    let luma = luminance(color);
-    match luma {
-        _ if alpha < 0.45 => None,
-        l if l < 0.52 => Some(true),
-        l if l > 0.78 => Some(false),
-        _ => None,
-    }
-}
-
 /// The frame of a frosted Card, for glass with a look of its own (a Dialog, the list that opens
 /// out of a Select): the light on its rim and the line outside it.
 pub fn frame(dark: bool, body: f64) -> Frame {
@@ -221,14 +209,6 @@ pub fn face(kind: Surface, size: [f64; 2], dark: bool, floating: bool, amount: f
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_strong_colour_says_which_labels_read_on_it() {
-        assert_eq!(labels_on([0.0, 0.53, 1.0], 0.7), Some(true));
-        assert_eq!(labels_on([1.0, 0.95, 0.6], 0.7), Some(false));
-        assert_eq!(labels_on([0.0, 0.53, 1.0], 0.25), None);
-        assert_eq!(labels_on([0.65, 0.65, 0.65], 0.9), None);
-    }
 
     #[test]
     fn half_the_material_is_the_material_as_it_is() {
