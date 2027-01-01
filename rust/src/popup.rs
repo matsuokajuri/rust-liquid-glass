@@ -1345,6 +1345,7 @@ impl Popup {
             screen: [s.body.cx, s.body.cy],
             scale: 1.0,
             stretched: [1.0; 2],
+            aside: [0.0; 2],
             face,
         }
     }

@@ -1,8 +1,8 @@
 // What CSS paints besides glass: boxes, borders, shadows, gradients, pictures, lines, and groups of them.
-// Everything is drawn as a quad whose numbers stand in `all`, eight `vec4` each (see `Shape` in painter.rs);
+// Everything is drawn as a quad whose numbers stand in `drawn`, eight `vec4` each (see `Shape` in painter.rs);
 // `d` has the clips, the stops of gradients and the points of lines.
 
-@group(0) @binding(0) var<storage, read> all: array<vec4<f32>>;
+@group(0) @binding(0) var<storage, read> drawn: array<vec4<f32>>;
 @group(0) @binding(1) var<storage, read> d: array<vec4<f32>>;
 @group(0) @binding(2) var smooth_: sampler;
 @group(0) @binding(3) var pic: texture_2d<f32>;
@@ -15,7 +15,7 @@ struct Quad {
 @vertex
 fn vs(@builtin(vertex_index) i: u32, @builtin(instance_index) n: u32) -> Quad {
     let at = n * 8u;
-    let q = all[at + 6u];
+    let q = drawn[at + 6u];
     let c = vec2(f32(i & 1u), f32(i >> 1u));
     return Quad(vec4(mix(q.xy, q.zw, c), 0.0, 1.0), at);
 }
@@ -29,21 +29,24 @@ fn along(m: vec4<f32>, n: vec2<f32>) -> f32 {
     return max(length(vec2(m.x * n.x + m.y * n.y, m.z * n.x + m.w * n.y)), 1e-6);
 }
 
-// How far outside a rounded box, and the way out there.
+// How far outside a rounded box, and the way out there. round: top left, top right, bottom right, bottom left.
 struct Edge { far: f32, out: vec2<f32> }
 fn edge(p: vec2<f32>, box_: vec4<f32>, round: vec4<f32>) -> Edge {
-    let half = box_.zw * 0.5;
-    let q = p - box_.xy - half;
-    // round: top left, top right, bottom right, bottom left.
-    let r = select(select(round.x, round.y, q.x > 0.0), select(round.w, round.z, q.x > 0.0), q.y > 0.0);
-    let s = select(vec2(-1.0), vec2(1.0), q >= vec2(0.0));
-    let c = abs(q) - half + r;
-    if all(c > vec2(0.0)) {
-        let l = length(c);
-        return Edge(l - r, s * c / max(l, 1e-6));
+    let lo = p - box_.xy;
+    let hi = box_.zw - lo;
+    let r = array(round.x, round.y, round.z, round.w);
+    let c = array(r[0] - lo, r[1] - vec2(hi.x, lo.y), r[2] - hi, r[3] - vec2(lo.x, hi.y));
+    let s = array(vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
+    for (var i = 0; i < 4; i++) {
+        if all(c[i] > vec2(0.0)) {
+            let l = length(c[i]);
+            return Edge(l - r[i], s[i] * c[i] / max(l, 1e-6));
+        }
     }
-    if c.x > c.y { return Edge(c.x - r, vec2(s.x, 0.0)); }
-    return Edge(c.y - r, vec2(0.0, s.y));
+    let near = min(lo, hi);
+    let way = select(vec2(-1.0), vec2(1.0), lo > hi);
+    if near.x < near.y { return Edge(-near.x, vec2(way.x, 0.0)); }
+    return Edge(-near.y, vec2(0.0, way.y));
 }
 // How much of the pixel a rounded box covers.
 fn covered(m: vec4<f32>, p: vec2<f32>, box_: vec4<f32>, round: vec4<f32>) -> f32 {
@@ -64,28 +67,31 @@ fn point(at: u32, i: u32) -> vec2<f32> {
     return select(v.xy, v.zw, (i & 1u) == 1u);
 }
 fn outlined(m: vec4<f32>, p: vec2<f32>, at: u32, count: u32) -> f32 {
-    var wind = 0;
-    var least = 1e12;
-    var out = vec2(1.0, 0.0);
+    var wind = vec4(0);
+    let s = spots(m, p);
     var a = point(at, count - 1u);
     for (var i = 0u; i < count; i++) {
         let b = point(at, i);
         let e = b - a;
-        let v = p - a;
-        let w = v - e * clamp(dot(v, e) / max(dot(e, e), 1e-12), 0.0, 1.0);
-        let l = dot(w, w);
-        if l < least { least = l; out = w; }
-        let turn = e.x * v.y - e.y * v.x;
-        if a.y <= p.y { if b.y > p.y && turn > 0.0 { wind++; } }
-        else if b.y <= p.y && turn < 0.0 { wind--; }
+        let turn = e.x * (s[1] - a.y) - e.y * (s[0] - a.x);
+        let from_ = vec4(a.y) <= s[1];
+        let to = vec4(b.y) <= s[1];
+        wind += select(vec4(0), vec4(1), from_ & !to & (turn > vec4(0.0)));
+        wind -= select(vec4(0), vec4(1), !from_ & to & (turn < vec4(0.0)));
         a = b;
     }
-    let far = sqrt(least);
-    let n = select(vec2(1.0, 0.0), out / max(far, 1e-9), far > 1e-9);
-    return clamp(0.5 + select(-1.0, 1.0, wind != 0) * far / along(m, n), 0.0, 1.0);
+    return dot(select(vec4(0.0), vec4(0.25), wind != vec4(0)), vec4(1.0));
+}
+// Chrome draws the edges of paths and of lines with four samples a pixel, where Direct3D has them: their x and y.
+fn spots(m: vec4<f32>, p: vec2<f32>) -> array<vec4<f32>, 2> {
+    let x = vec4(-2.0, 6.0, -6.0, 2.0) / 16.0;
+    let y = vec4(-6.0, -2.0, 2.0, 6.0) / 16.0;
+    return array(p.x + m.x * x + m.z * y, p.y + m.y * x + m.w * y);
 }
 
-// What the clips around a shape leave of it. A clip is four vec4: matrix; shift, kind, the next one; box; corners.
+// What the clips and masks around a shape leave of it. Each is four vec4: matrix; shift, kind, the next one; box;
+// corners. A path (1) has where its points stand and how many in place of the box. A mask (2) has the numbers of its
+// paint in place of the corners, and a fifth: the kind of paint, where its stops stand, how many.
 fn clipped(first: f32, px: vec2<f32>) -> f32 {
     var left = 1.0;
     var next = first;
@@ -94,7 +100,10 @@ fn clipped(first: f32, px: vec2<f32>) -> f32 {
         let m = d[at];
         let t = d[at + 1u];
         let p = own(m, t.xy, px);
-        if t.z > 0.5 { left *= outlined(m, p, u32(d[at + 2u].x), u32(d[at + 2u].y)); }
+        if t.z > 1.5 {
+            let more = d[at + 4u];
+            left *= covered(m, p, d[at + 2u], vec4(0.0)) * painted(more.x, p, d[at + 2u], d[at + 3u], u32(more.y), u32(more.z)).a;
+        } else if t.z > 0.5 { left *= outlined(m, p, u32(d[at + 2u].x), u32(d[at + 2u].y)); }
         else { left *= covered(m, p, d[at + 2u], d[at + 3u]); }
         next = t.w;
     }
@@ -157,13 +166,13 @@ fn blurred(p: vec2<f32>, box_: vec4<f32>, round: vec4<f32>, sigma: f32) -> f32 {
 
 @fragment
 fn fs(q: Quad) -> @location(0) vec4<f32> {
-    let m = all[q.at];
-    let t = all[q.at + 1u];
-    let box_ = all[q.at + 2u];
-    let round = all[q.at + 3u];
-    let color = all[q.at + 4u];
-    let more = all[q.at + 5u];
-    let extra = all[q.at + 7u];
+    let m = drawn[q.at];
+    let t = drawn[q.at + 1u];
+    let box_ = drawn[q.at + 2u];
+    let round = drawn[q.at + 3u];
+    let color = drawn[q.at + 4u];
+    let more = drawn[q.at + 5u];
+    let extra = drawn[q.at + 7u];
     let px = q.place.xy + extra.zw;
     let p = own(m, t.xy, px);
     let keep = clipped(t.w, px);
@@ -222,10 +231,31 @@ fn fs(q: Quad) -> @location(0) vec4<f32> {
             }
             let far = sqrt(least);
             let one = along(m, select(vec2(1.0, 0.0), out / max(far, 1e-9), far > 1e-9));
-            return color * (min(clamp(0.5 - (far - more.x * 0.5) / one, 0.0, 1.0), more.x / one) * keep);
+            if more.x < one { return color * (min(clamp(0.5 - (far - more.x * 0.5) / one, 0.0, 1.0), more.x / one) * keep); }
+            let s = spots(m, p);
+            var all_ = vec4(1e12);
+            for (var i = 1u; i < max(count, 2u); i++) {
+                let a = point(at, i - 1u);
+                let e = point(at, min(i, count - 1u)) - a;
+                let x = s[0] - a.x;
+                let y = s[1] - a.y;
+                let k = clamp((x * e.x + y * e.y) / max(dot(e, e), 1e-12), vec4(0.0), vec4(1.0));
+                let u = x - k * e.x;
+                let v = y - k * e.y;
+                all_ = min(all_, u * u + v * v);
+            }
+            return color * (dot(select(vec4(0.0), vec4(0.25), all_ <= vec4(more.x * more.x * 0.25)), vec4(1.0)) * keep);
+        }
+        // A box in one colour with a border in another (`d[extra.x]`), `more.x` wide. Its edge is that of both together:
+        // Chrome cuts them out as one, or the box would show through the smoothed edge of its border.
+        case 6u: {
+            let w = more.x;
+            let hole = vec4(box_.xy + w, max(box_.zw - 2.0 * w, vec2(0.0)));
+            let line = d[u32(extra.x)] * (1.0 - covered(m, p, hole, max(round - w, vec4(0.0))));
+            return (line + color * (1.0 - line.a)) * (covered(m, p, box_, round) * extra.y * keep);
         }
         // A group, already drawn: `round` is where its picture lies (device px) and how large it is, more: opacity,
-        // brightness, saturation, the kind of its mask (-1 = none), with the mask's box, colour and stops.
+        // brightness, saturation.
         default: {
             var c = textureSampleLevel(pic, smooth_, (px - round.xy) / round.zw, 0.0);
             if c.a <= 0.0 { return vec4(0.0); }
@@ -239,11 +269,7 @@ fn fs(q: Quad) -> @location(0) vec4<f32> {
                 );
                 c = vec4(clamp(v, vec3(0.0), vec3(1.0)) * c.a, c.a);
             }
-            var shown = more.x * keep;
-            if more.w >= 0.0 {
-                shown *= covered(m, p, box_, vec4(0.0)) * painted(more.w, p, box_, color, u32(extra.x), u32(extra.y)).a;
-            }
-            return c * shown;
+            return c * (more.x * keep);
         }
     }
 }

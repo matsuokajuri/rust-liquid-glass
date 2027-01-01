@@ -143,8 +143,8 @@ pub struct Group {
     pub clip: Option<(Rect, Corners)>,
     /// `clip-path: path()`, in the group's own px.
     pub path: Option<Outline>,
-    /// `mask-image` over this box: only its alpha counts.
-    pub mask: Option<(Rect, Paint)>,
+    /// `mask-image` over these boxes: only their alpha counts, multiplied where there are several (`mask-composite: intersect`).
+    pub mask: Vec<(Rect, Paint)>,
 }
 
 impl Default for Group {
@@ -158,7 +158,7 @@ impl Default for Group {
             bloom: None,
             clip: None,
             path: None,
-            mask: None,
+            mask: Vec::new(),
         }
     }
 }
@@ -203,8 +203,8 @@ pub enum Item {
         corners: Corners,
         blur: f64,
         saturate: f64,
-        /// `mask-image` over the box: only its alpha counts.
-        mask: Option<Paint>,
+        /// `mask-image` over the box: only its alpha counts, multiplied where there are several (`mask-composite: intersect`).
+        mask: Vec<Paint>,
     },
     /// In [`Scene::backs`]: the page as this glass would take its picture (its own host and what is skipped
     /// left out), over the whole canvas. Taken this many times smaller, and enlarged again smoothly.
