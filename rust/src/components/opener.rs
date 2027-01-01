@@ -96,7 +96,7 @@ pub struct Opener {
     /// A ring shows that the keyboard is on it (`:focus-visible`).
     pub ring: bool,
     hovered: bool,
-    /// Where the surface lay as the pointer was last looked for.
+    /// Where the open surface lay as the pointer was last looked for.
     laid: Option<Rect>,
     /// Pressed while shut: it opens when let go on the control.
     waiting: bool,
@@ -316,7 +316,7 @@ impl Opener {
     /// Whether the pointer is over the control changes as something opens over it, too. (A browser looks again once it
     /// has laid something out anew, which a control does not need to be for its swelling and its being pulled.)
     pub fn hover(&mut self, engine: &mut Engine) {
-        let sheet = self.sheet(engine);
+        let sheet = self.sheet(engine).filter(|_| self.open);
         if std::mem::replace(&mut self.laid, sheet) != sheet {
             self.look(engine);
         }

@@ -382,7 +382,7 @@ impl Sheet for Menus {
         ] {
             s.fill(Rect::new(x, TOP + y, w, tall), round, hex(color, 1.0));
         }
-        self.said.paint([40.0, h - 48.0], ink, s);
+        self.said.paint([600.0, h - 48.0], ink, s);
     }
 
     fn paint(&self, engine: &Engine, scene: &mut Scene) {
