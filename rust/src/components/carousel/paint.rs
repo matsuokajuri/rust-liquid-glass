@@ -6,6 +6,7 @@ use super::bend::{Cut, Ends, LAYERS};
 use super::{
     DISABLED, DOTS, GLYPH, Glass, GlassCarousel, ICON, NEXT, PLAY, PREVIOUS, Part, RING, TWIN,
 };
+use crate::components::button::ring_on;
 use crate::engine::{Engine, Id, View};
 use crate::layer::Drops;
 use crate::scene::{CLEAR, Group, Item, Matrix, Owner, Paint, Rect, Rgba, Scene};
@@ -13,94 +14,57 @@ use crate::spring::unit;
 
 const BLACK: Rgba = [0.0, 0.0, 0.0, 1.0];
 
-/// An icon on a box of 24: its outlines, and how thick they are drawn.
-type Glyph = (Vec<Vec<[f64; 2]>>, f64);
+/// An icon on a box of 24: its paths, and how thick they are drawn.
+type Glyph = (&'static [&'static str], f64);
 
 /// The arrow of a step: to the slide before or the one after, up and down in a vertical carousel.
-fn chevron(vertical: bool, after: bool) -> Glyph {
-    let points = match (vertical, after) {
-        (false, false) => [[15.0, 18.0], [9.0, 12.0], [15.0, 6.0]],
-        (false, true) => [[9.0, 18.0], [15.0, 12.0], [9.0, 6.0]],
-        (true, false) => [[18.0, 15.0], [12.0, 9.0], [6.0, 15.0]],
-        (true, true) => [[6.0, 9.0], [12.0, 15.0], [18.0, 9.0]],
+const fn chevron(vertical: bool, after: bool) -> Glyph {
+    let path = match (vertical, after) {
+        (false, false) => &["m15 18-6-6 6-6"],
+        (false, true) => &["m9 18 6-6-6-6"],
+        (true, false) => &["m18 15-6-6-6 6"],
+        (true, true) => &["m6 9 6 6 6-6"],
     };
-    (vec![points.to_vec()], 1.75)
+    (path, 1.75)
 }
 
-// Play and pause are Hugeicons' PlayIcon and PauseIcon (the free set, MIT): where each begins, and its curves.
-const PLAY_AT: [f64; 2] = [18.8906, 12.846];
-const PLAY_CURVES: [[f64; 6]; 9] = [
-    [18.5371, 14.189, 16.8667, 15.138, 13.5257, 17.0361],
-    [10.296, 18.8709, 8.6812, 19.7884, 7.37983, 19.4196],
-    [6.8418, 19.2671, 6.35159, 18.9776, 5.95624, 18.5787],
-    [5.0, 17.6139, 5.0, 15.7426, 5.0, 12.0],
-    [5.0, 8.2574, 5.0, 6.3861, 5.95624, 5.42132],
-    [6.35159, 5.02245, 6.8418, 4.73288, 7.37983, 4.58042],
-    [8.6812, 4.21165, 10.296, 5.12907, 13.5257, 6.96393],
-    [16.8667, 8.86197, 18.5371, 9.811, 18.8906, 11.154],
-    [19.0365, 11.7084, 19.0365, 12.2916, 18.8906, 12.846],
+// Play and pause are Hugeicons' PlayIcon and PauseIcon (the free set, MIT), drawn here as that set
+// draws them, an outline 1.5 wide on a 24 box.
+const PLAY_ICON: [&str; 1] = [
+    "M18.8906 12.846C18.5371 14.189 16.8667 15.138 13.5257 17.0361C10.296 18.8709 8.6812 19.7884 7.37983 19.4196C6.8418 19.2671 6.35159 18.9776 5.95624 18.5787C5 17.6139 5 15.7426 5 12C5 8.2574 5 6.3861 5.95624 5.42132C6.35159 5.02245 6.8418 4.73288 7.37983 4.58042C8.6812 4.21165 10.296 5.12907 13.5257 6.96393C16.8667 8.86197 18.5371 9.811 18.8906 11.154C19.0365 11.7084 19.0365 12.2916 18.8906 12.846Z",
 ];
-const PAUSE_AT: [f64; 2] = [4.0, 7.0];
-const PAUSE_CURVES: [[f64; 6]; 9] = [
-    [4.0, 5.58579, 4.0, 4.87868, 4.43934, 4.43934],
-    [4.87868, 4.0, 5.58579, 4.0, 7.0, 4.0],
-    [8.41421, 4.0, 9.12132, 4.0, 9.56066, 4.43934],
-    [10.0, 4.87868, 10.0, 5.58579, 10.0, 7.0],
-    // (A straight side.)
-    [10.0, 7.0, 10.0, 17.0, 10.0, 17.0],
-    [10.0, 18.4142, 10.0, 19.1213, 9.56066, 19.5607],
-    [9.12132, 20.0, 8.41421, 20.0, 7.0, 20.0],
-    [5.58579, 20.0, 4.87868, 20.0, 4.43934, 19.5607],
-    [4.0, 19.1213, 4.0, 18.4142, 4.0, 17.0],
+const PAUSE_ICON: [&str; 2] = [
+    "M4 7C4 5.58579 4 4.87868 4.43934 4.43934C4.87868 4 5.58579 4 7 4C8.41421 4 9.12132 4 9.56066 4.43934C10 4.87868 10 5.58579 10 7V17C10 18.4142 10 19.1213 9.56066 19.5607C9.12132 20 8.41421 20 7 20C5.58579 20 4.87868 20 4.43934 19.5607C4 19.1213 4 18.4142 4 17V7Z",
+    "M14 7C14 5.58579 14 4.87868 14.4393 4.43934C14.8787 4 15.5858 4 17 4C18.4142 4 19.1213 4 19.5607 4.43934C20 4.87868 20 5.58579 20 7V17C20 18.4142 20 19.1213 19.5607 19.5607C19.1213 20 18.4142 20 17 20C15.5858 20 14.8787 20 14.4393 19.5607C14 19.1213 14 18.4142 14 17V7Z",
 ];
-
-/// A closed outline of curves, cut into short lines.
-fn outline(from: [f64; 2], curves: &[[f64; 6]], right: f64) -> Vec<[f64; 2]> {
-    const CUTS: usize = 16;
-    let mut at = from;
-    let mut points = vec![[from[0] + right, from[1]]];
-    for [ax, ay, bx, by, x, y] in curves {
-        for i in 1..=CUTS {
-            let t = i as f64 / CUTS as f64;
-            let s = 1.0 - t;
-            let (a, b, c, d) = (s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t);
-            points.push([
-                a * at[0] + b * ax + c * bx + d * x + right,
-                a * at[1] + b * ay + c * by + d * y,
-            ]);
-        }
-        at = [*x, *y];
-    }
-    points.push(points[0]);
-    points
-}
 
 /// What the play button shows while the carousel stands still, and while it turns.
-fn glyph(playing: bool) -> Glyph {
-    let all = if playing {
-        vec![
-            outline(PAUSE_AT, &PAUSE_CURVES, 0.0),
-            outline(PAUSE_AT, &PAUSE_CURVES, 10.0),
-        ]
+const fn glyph(playing: bool) -> Glyph {
+    if playing {
+        (&PAUSE_ICON, 1.5)
     } else {
-        vec![outline(PLAY_AT, &PLAY_CURVES, 0.0)]
-    };
-    (all, 1.5)
+        (&PLAY_ICON, 1.5)
+    }
 }
 
-/// Draws an icon with its middle at `at`.
-fn draw((lines, width): &Glyph, at: [f64; 2], color: Rgba, scene: &mut Scene) {
-    let k = GLYPH / 24.0;
-    for line in lines {
-        scene.items.push(Item::Stroke {
-            points: line
-                .iter()
-                .map(|[x, y]| [at[0] + (x - 12.0) * k, at[1] + (y - 12.0) * k])
-                .collect(),
-            width: width * k,
-            color,
-        });
-    }
+/// Draws an icon with its middle at `middle`: it is an `<svg>` of its own, which a browser puts on whole px.
+fn draw(&(paths, width): &Glyph, middle: [f64; 2], color: Rgba, scene: &mut Scene) {
+    let (at, scale) = (middle.map(|v| v - GLYPH / 2.0), GLYPH / 24.0);
+    let svg = Group {
+        svg: Some(Rect::new(at[0], at[1], GLYPH, GLYPH)),
+        ..Group::default()
+    };
+    scene.group(svg, |s| {
+        for &d in paths {
+            s.items.push(Item::Drawn {
+                d: d.into(),
+                at,
+                scale,
+                width: width * scale,
+                color,
+            });
+        }
+    });
 }
 
 /// The same with its opacity put on all of it at once.
@@ -287,12 +251,10 @@ impl GlassCarousel {
                     matrix: view.carry(),
                     ..Group::default()
                 };
-                s.group(carried, |s| {
-                    self.paint_icon(part, middle, ink, engine, s);
-                    if self.ring && self.focus == Some(part) {
-                        s.line(at.grown(4.0), at.h.min(at.w) / 2.0 + 4.0, 2.0, RING);
-                    }
-                });
+                s.group(carried, |s| self.paint_icon(part, middle, ink, engine, s));
+                if self.ring && self.focus == Some(part) {
+                    ring_on(at, at.h.min(at.w) / 2.0, view.carry(), s);
+                }
             });
         });
     }
@@ -314,7 +276,7 @@ impl GlassCarousel {
         match &self.options.icons[usize::from(after)] {
             Some(w) => {
                 let at = [middle[0] - w.size[0] / 2.0, middle[1] - w.size[1] / 2.0];
-                w.paint(at, ink, scene);
+                w.paint_icon(at, ink, scene);
             }
             None => draw(&chevron(self.options.vertical, after), middle, ink, scene),
         }
@@ -356,7 +318,15 @@ impl GlassCarousel {
                     s.group(inside, |s| s.group(run, |s| s.fill(bar, round, ink)));
                 }
                 if self.ring && self.focus == Some(Part::Dot(i)) {
-                    s.line(button, button.w.min(button.h) / 2.0, 2.0, RING);
+                    s.items.push(Item::Shadow {
+                        of: button,
+                        corners: [button.w.min(button.h) / 2.0; 4],
+                        by: [0.0; 2],
+                        blur: 0.0,
+                        spread: 2.0,
+                        color: RING,
+                        inset: true,
+                    });
                 }
             }
             let play = self.stands(0).filter(|_| view.layer.drops != Drops::None);
