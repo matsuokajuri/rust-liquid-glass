@@ -4,17 +4,14 @@ use std::rc::Rc;
 
 use super::bend::{Cut, Ends, LAYERS};
 use super::{
-    DISABLED, DOTS, Disc, GLYPH, GlassCarousel, ICON, NEXT, PLAY, PREVIOUS, Part, RING, TWIN,
+    DISABLED, DOTS, GLYPH, Glass, GlassCarousel, ICON, NEXT, PLAY, PREVIOUS, Part, RING, TWIN,
 };
 use crate::engine::{Engine, Id, View};
 use crate::layer::Drops;
-use crate::scene::{CLEAR, Group, Item, Matrix, Owner, Paint, Rect, Rgba, Scene, hex};
+use crate::scene::{CLEAR, Group, Item, Matrix, Owner, Paint, Rect, Rgba, Scene};
 use crate::spring::unit;
 
 const BLACK: Rgba = [0.0, 0.0, 0.0, 1.0];
-/// Text on dark glass, and on light glass (`neutral-900`).
-const ON_DARK: Rgba = [1.0; 4];
-const ON_LIGHT: Rgba = hex(0x17_17_17, 1.0);
 
 /// An icon on a box of 24: its outlines, and how thick they are drawn.
 type Glyph = (Vec<Vec<[f64; 2]>>, f64);
@@ -271,26 +268,17 @@ impl GlassCarousel {
         }
     }
 
-    /// `currentColor` in a control.
-    fn ink(view: &View, disc: &Disc) -> Rgba {
-        match (disc.paint, view.host) {
-            (Some((_, ink)), _) => ink,
-            (_, Some(h)) if view.layer.tone(&view.make, h.surface) => ON_DARK,
-            _ => ON_LIGHT,
-        }
-    }
-
     fn paint_button(&self, part: Part, engine: &Engine, scene: &mut Scene) {
-        let (k, disc): (Id, &Disc) = match part {
+        let (k, glass): (Id, &Glass) = match part {
             Part::Play => (PLAY, &self.options.play),
-            Part::Previous => (PREVIOUS, &self.options.steps),
-            _ => (NEXT, &self.options.steps),
+            Part::Previous => (PREVIOUS, &self.options.previous),
+            _ => (NEXT, &self.options.next),
         };
         let id = self.id + k;
         let (Some(view), Some(at)) = (engine.views.get(&id), self.part(part)) else {
             return;
         };
-        let (ink, middle) = (Self::ink(view, disc), at.middle());
+        let (ink, middle) = (glass.ink(view), at.middle());
         let how = clear(if view.disabled { DISABLED } else { 1.0 });
         scene.within(Owner::Host(id), |s| {
             s.group(how, |s| {
@@ -338,7 +326,7 @@ impl GlassCarousel {
         let Some(view) = engine.views.get(&id) else {
             return;
         };
-        let ink = Self::ink(view, &self.options.dots);
+        let ink = self.options.dots.ink(view);
         let upright = self.options.vertical;
         scene.within(Owner::Host(id), |s| {
             s.glass(id);
@@ -385,7 +373,7 @@ impl GlassCarousel {
         let (Some(view), Some([after, before])) = (engine.views.get(&id), self.stands(1)) else {
             return;
         };
-        let (ink, upright) = (Self::ink(view, &Disc::default()), self.options.vertical);
+        let (ink, upright) = (Glass::default().ink(view), self.options.vertical);
         scene.within(Owner::Skip, |s| {
             s.within(Owner::Host(id), |s| {
                 s.glass(id);

@@ -16,11 +16,12 @@ use std::rc::Rc;
 
 use common::{Check, Trace, n};
 use liquid_glass::components::carousel::{
-    Bend, BendUniforms, Controls, Cursor, Fade, GlassCarousel, Options, Part, Slide,
+    Bend, BendUniforms, Colors, Controls, Cursor, Fade, Glass, GlassCarousel, Options, Part, Slide,
 };
 use liquid_glass::components::{Component, Event, Key};
 use liquid_glass::engine::Engine;
 use liquid_glass::scene::{Group, Item, Matrix, Paint, Rect, Rgba, Scene, hex};
+use liquid_glass::surface::Surface;
 use serde_json::Value;
 
 /// How far two things may be apart: a box by the 64ths of a px a browser lays out in, and what it makes of them; a
@@ -263,6 +264,24 @@ fn build(name: &str, first: &Value, stage: [f64; 3]) -> GlassCarousel {
             before: false,
         };
     }
+    o.surface = match name {
+        n if n.contains("frosted") => Some(Surface::Frosted),
+        n if n.contains("liquid") => Some(Surface::Liquid),
+        _ => None,
+    };
+    if name.contains("own") {
+        o.controls = Controls::Written {
+            parts: vec![Part::Play, Part::Pill, Part::Previous, Part::Next],
+            middle: false,
+            before: false,
+        };
+        let red = Glass::tinted(Colors::new(hex(0xb5_30_2f, 1.0), [1.0; 4]));
+        let tint = |t| Glass {
+            tint: Some(t),
+            ..Glass::default()
+        };
+        (o.play, o.dots, o.previous, o.next) = (red, tint(0.2), tint(0.9), red);
+    }
     let mut c = GlassCarousel::new(1, o, slides());
     (c.at, c.width, c.page) = ([root.x, root.y], root.w, stage);
     c
@@ -377,6 +396,10 @@ fn hold(s: &mut Styles, ms: f64, o: &Value, c: &GlassCarousel, engine: &Engine) 
             n(&h["op"]),
             c.opacity(*part, i == 4, engine),
         );
+        // (Nobody sees what the droplet is like before the controls begin to come.)
+        if n(&h["op"]) == 0.0 && c.opacity(*part, i == 4, engine) == 0.0 {
+            continue;
+        }
         let drop = &h["drop"];
         let ours = c.rider(i == 4, engine);
         if matches!(i, 1 | 4) && drop.is_null() != ours.is_none() {

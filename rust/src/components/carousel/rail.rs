@@ -604,7 +604,7 @@ impl Rail {
             let first = self.first();
             self.rotate(None, false);
             // (A row that rests at a slide is kept there by the browser when its slides take turns.)
-            if first != self.first() && self.snapping {
+            if first != self.first() && self.snapping && !self.rules.drag_free {
                 let at = self.pages.get(self.page - 1).map_or(self.scroll, |p| p.at);
                 self.scroll = (at.clamp(0.0, self.most) / self.grain).round() * self.grain;
                 self.note();
@@ -983,12 +983,7 @@ impl Rail {
         let speed = if lost { 0.0 } else { self.track.speed(now) };
         match self.phase {
             Phase::Pending { .. } => self.phase = Phase::Idle,
-            Phase::Dragging {
-                anchor,
-                anchored,
-                last,
-            } if self.rules.drag_free => {
-                let _ = (anchor, anchored, last);
+            Phase::Dragging { .. } if self.rules.drag_free => {
                 let to = (self.extent + coast(-speed, RATE_FREE)).clamp(0.0, self.most);
                 let target = Self::nearest(&self.places(), to);
                 let from = self.extent;

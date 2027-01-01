@@ -13,6 +13,7 @@ mod rail;
 use std::rc::Rc;
 use std::time::Instant;
 
+pub use super::button::{Colors, Glass};
 use super::{Component, Event, Key, Tick};
 use crate::css::{EASE, Ease, Transition, played};
 use crate::engine::{Engine, Id, View};
@@ -54,6 +55,9 @@ const PART: f64 = 0.15;
 const ICON: [f64; 4] = [0.7, 0.99, 0.4, 7.0];
 /// How long after the body's end goes back a droplet comes out (`BUD.wait`).
 const BUD_WAIT: f64 = 0.117;
+/// Once they have arrived their glass is told to read the page again, twice, this far apart (ms): each pictured it while
+/// the other was unseen or on its way.
+const TELLS: (f64, u8) = (240.0, 2);
 /// The most of the controls that must be on the screen for them to arrive.
 const SEEN: f64 = 0.6;
 /// With reduced motion they only fade in, over the first of these, and are there after the second.
@@ -90,15 +94,6 @@ pub struct Slide {
 pub struct Fade {
     pub edge: Length,
     pub blur: f64,
-}
-
-/// The glass of a control.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Disc {
-    /// Clear glass: how much tint covers the page behind it (0 to 1).
-    pub tint: Option<f64>,
-    /// `material="tinted"`: painted in this colour, and what it shows in this one.
-    pub paint: Option<(Rgb, Rgba)>,
 }
 
 /// A control, and where the keyboard's focus can be.
@@ -161,9 +156,13 @@ pub struct Options {
     /// itself. (`SOFT.on`, off in the original too.)
     pub soft: bool,
     pub controls: Controls,
-    pub play: Disc,
-    pub dots: Disc,
-    pub steps: Disc,
+    /// The glass of each control.
+    pub play: Glass,
+    pub dots: Glass,
+    pub previous: Glass,
+    pub next: Glass,
+    /// What all around it is made of (`GlassSurfaceProvider`). None: the buttons are `hybrid`, the pill is `liquid`.
+    pub surface: Option<Surface>,
     /// What previous and next show in place of their arrows.
     pub icons: [Option<Words>; 2],
     /// The ring round the slides' window while the keyboard is on it: the page's own (`:focus-visible`), not the kit's.
@@ -189,9 +188,11 @@ impl Options {
             bend: None,
             soft: false,
             controls: Controls::default(),
-            play: Disc::default(),
-            dots: Disc::default(),
-            steps: Disc::default(),
+            play: Glass::default(),
+            dots: Glass::default(),
+            previous: Glass::default(),
+            next: Glass::default(),
+            surface: None,
             icons: [None, None],
             ring: RING,
         }
@@ -262,13 +263,15 @@ struct Sizes {
     gap: f64,
     pill: f64,
     dot: f64,
+    /// Round the pill.
+    border: f64,
     small: bool,
 }
 
 impl Sizes {
     /// `small`: at 32 px. `short`: little room. (Where a row is both, the styles of the small size stand later in the
     /// sheet and win; in a column those of the little room do.)
-    fn of(small: bool, short: bool, vertical: bool) -> Self {
+    fn of(small: bool, short: bool, vertical: bool, border: f64) -> Self {
         let close = short && (vertical || !small);
         Self {
             disc: if small { 32.0 } else { 48.0 },
@@ -283,6 +286,7 @@ impl Sizes {
                 (_, true) => 6.0,
                 _ => 8.0,
             },
+            border,
             small,
         }
     }
@@ -295,7 +299,7 @@ impl Sizes {
     }
     /// The pill's length, with dots this long.
     fn long(&self, dots: &[f64]) -> f64 {
-        2.0 + 2.0 * self.pill + dots.iter().map(|d| d + 2.0 * self.dot).sum::<f64>()
+        2.0 * (self.border + self.pill) + dots.iter().map(|d| d + 2.0 * self.dot).sum::<f64>()
     }
 }
 
@@ -612,6 +616,8 @@ pub struct GlassCarousel {
     /// It is to be as it comes to rest, from the first frame on.
     settled: bool,
     arrivals: [Arrival; 2],
+    /// When their glass is told to read the page again, and how often yet.
+    tells: [(f64, u8); 2],
     /// The time events are at, in ms: what was told, or the last frame's and what has passed since.
     told: Option<f64>,
     ticked: (f64, Option<Instant>),
@@ -698,6 +704,7 @@ impl GlassCarousel {
             settled: false,
             fitted: -1.0,
             arrivals: [Arrival::new(), Arrival::new()],
+            tells: [(0.0, 0); 2],
             told: None,
             ticked: (0.0, None),
             now: 0.0,
@@ -1313,7 +1320,7 @@ impl GlassCarousel {
         }
         self.size_dots(now, still);
         let short = self.short();
-        let sizes = Sizes::of(false, short, false);
+        let sizes = Sizes::of(false, short, false, self.options.dots.border());
         let dots: Vec<f64> = self.dots.iter().map(|d| d.now(now)).collect();
         let needs = self.content(&sizes, &dots);
         let slide = laid((self.options.slide)([self.width, self.screen[1]])).max(0.0);
@@ -1360,7 +1367,12 @@ impl GlassCarousel {
         let vertical = self.options.vertical;
         let (root, window) = (self.places.root, self.places.window);
         let short = self.short();
-        let sizes = Sizes::of(self.places.small, short, vertical);
+        let sizes = Sizes::of(
+            self.places.small,
+            short,
+            vertical,
+            self.options.dots.border(),
+        );
         let groups = self.written().map(|(parts, _)| parts);
         let whole = |parts: &[Part]| {
             parts
@@ -1425,7 +1437,7 @@ impl GlassCarousel {
                     Part::Next => p.next = here,
                     _ => {
                         p.pill = here;
-                        let mut x = at + 1.0 + sizes.pill;
+                        let mut x = at + sizes.border + sizes.pill;
                         for dot in &dots {
                             let button = dot + 2.0 * sizes.dot;
                             let thick = sizes.across();
@@ -1543,23 +1555,20 @@ impl GlassCarousel {
         moving || self.fill.runs
     } // ── The glass of the controls ───────────────────────────────────────────
 
-    fn make(disc: &Disc, body: bool) -> Make {
-        // (A button is `hybrid` unless it has a tint of its own; the pill is `liquid`.)
-        let liquid = body || disc.tint.is_some();
+    fn make(&self, glass: &Glass, part: Option<Part>) -> Make {
+        // (A button is `hybrid` unless it has a tint of its own; the pill, and what the steps arrive in, are bare glass:
+        // `liquid`.)
+        let bare = part.is_none();
+        let surface = glass.surface.or(self.options.surface);
+        let made = Glass {
+            surface: surface.or(bare.then_some(Surface::Liquid)),
+            ..*glass
+        };
         Make {
-            surface: if liquid {
-                Surface::Liquid
-            } else {
-                Surface::Hybrid
-            },
-            paint: disc.paint.map(|p| p.0),
-            tint: disc.tint.unwrap_or(0.6),
-            covers: liquid && disc.tint.is_none(),
-            swell: !body,
-            ..Make::default()
+            swell: !bare,
+            ..made.make(!bare && self.over == part)
         }
     }
-
     /// Hands the glass of every control its place.
     fn dress(&mut self, engine: &mut Engine) {
         let p = &self.places;
@@ -1587,11 +1596,16 @@ impl GlassCarousel {
             .filter(|_| steps != Drops::None)
             .map(|(g, s)| Rect::new(g.x + s.body.x, g.y + s.body.y, s.body.w, s.body.h));
         let parts = [
-            (PLAY, p.play, 0, Self::make(&o.play, false)),
-            (DOTS, p.pill, 0, Self::make(&o.dots, true)),
-            (PREVIOUS, p.previous, second, Self::make(&o.steps, false)),
-            (NEXT, p.next, second, Self::make(&o.steps, false)),
-            (TWIN, twin, 1, Self::make(&Disc::default(), true)),
+            (PLAY, p.play, 0, self.make(&o.play, Some(Part::Play))),
+            (DOTS, p.pill, 0, self.make(&o.dots, None)),
+            (
+                PREVIOUS,
+                p.previous,
+                second,
+                self.make(&o.previous, Some(Part::Previous)),
+            ),
+            (NEXT, p.next, second, self.make(&o.next, Some(Part::Next))),
+            (TWIN, twin, 1, self.make(&Glass::default(), None)),
         ];
         for (k, at, group, mut make) in parts {
             let id = self.id + k;
@@ -1622,11 +1636,15 @@ impl GlassCarousel {
             view.stack = i32::from(o.vertical && matches!(k, PLAY | PREVIOUS));
             let whole = Host::of(host, [PILL; 4], self.page);
             view.host = Some(whole);
-            (view.wide, view.tall) = (Some(at.w), Some(at.h));
+            let size = (Some(at.w), Some(at.h));
+            if (view.wide, view.tall) != size {
+                view.read = view.read.wrapping_add(1);
+                (view.wide, view.tall) = size;
+            }
             let layer = &mut view.layer;
             layer.side = side;
             let (is, stand, border) = match k {
-                DOTS => (drops(0), stands[0], 1.0),
+                DOTS => (drops(0), stands[0], o.dots.border()),
                 TWIN => (steps, stands[1], 0.0),
                 _ => (Drops::None, None, 0.0),
             };
@@ -1636,6 +1654,25 @@ impl GlassCarousel {
                 .map(|s| s.bud(whole.w, whole.h, border))
                 .into_iter()
                 .collect();
+        }
+    }
+
+    /// The glass of these controls reads the page again.
+    fn reread(&self, group: usize, engine: &mut Engine) {
+        let parts = [
+            (PLAY, Part::Play),
+            (DOTS, Part::Pill),
+            (PREVIOUS, Part::Previous),
+            (NEXT, Part::Next),
+            (TWIN, Part::Next),
+        ];
+        for (k, part) in parts {
+            if self.group_of(part) != group {
+                continue;
+            }
+            if let Some(v) = engine.views.get_mut(&(self.id + k)) {
+                v.read = v.read.wrapping_add(1);
+            }
         }
     }
 
@@ -1673,6 +1710,9 @@ impl GlassCarousel {
             let stand = Stand::of([group.x, group.y], body, now(drop, k));
             let was = self.stands(i);
             self.arrivals[i].stand = Some(stand);
+            if let Some(v) = engine.views.get_mut(&(self.id + [DOTS, TWIN][i])) {
+                v.read = v.read.wrapping_add(1);
+            }
             // (The glass of this frame was drawn for the old box, and lies in the new one as it lay in that.)
             let view = engine.views.get_mut(&(self.id + TWIN)).filter(|_| i == 1);
             if let (Some([a, _]), Some([b, _]), Some(m)) =
@@ -1686,7 +1726,12 @@ impl GlassCarousel {
     /// The boxes as the controls are first laid out: at 48 px, as a row only then is measured for a smaller size (`Fit`).
     fn stand(&mut self) {
         let vertical = self.options.vertical;
-        let sizes = Sizes::of(vertical && self.places.small, self.short(), vertical);
+        let sizes = Sizes::of(
+            vertical && self.places.small,
+            self.short(),
+            vertical,
+            self.options.dots.border(),
+        );
         let (d, next) = (sizes.disc, sizes.disc + sizes.gap);
         let to = |k: f64| if vertical { [0.0, k] } else { [k, 0.0] };
         for a in self.arrivals.iter_mut().filter(|a| a.stand.is_none()) {
@@ -2070,7 +2115,16 @@ impl Component for GlassCarousel {
         for (i, buds) in buds.into_iter().enumerate() {
             let done = self.arrivals[i].stage == Stage::Done;
             glass |= self.arrivals[i].step(tick, buds);
-            self.unfit |= !done && self.arrivals[i].stage == Stage::Done;
+            if !done && self.arrivals[i].stage == Stage::Done {
+                self.unfit = true;
+                self.tells[i] = (now + TELLS.0, TELLS.1);
+                self.reread(i, engine);
+            }
+            let (at, left) = self.tells[i];
+            if left > 0 && now >= at {
+                self.tells[i] = (now + TELLS.0, left - 1);
+                self.reread(i, engine);
+            }
             // (Seen on this frame: it moves from the next one on.)
             if self.arrivals[i].stage == Stage::Waiting
                 && !self.held_back
@@ -2098,7 +2152,14 @@ impl Component for GlassCarousel {
         let unseen = waits.fold(false, |a, (b, g)| {
             a || (g.is_some() && b.stage == Stage::Waiting && self.held_back)
         });
-        self.moves = begins || dots || swaps || self.rail.busy() || unseen || self.wheel.is_some();
+        let telling = self.tells.iter().any(|t| t.1 > 0);
+        self.moves = begins
+            || telling
+            || dots
+            || swaps
+            || self.rail.busy()
+            || unseen
+            || self.wheel.is_some();
         glass
     }
 
