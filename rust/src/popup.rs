@@ -258,6 +258,7 @@ pub struct Popup {
     nodded: Option<[f64; 3]>,
     /// `data-glass-label=in`: seconds since the letters of a morphing control's label began to come back.
     spelt: Option<f64>,
+    still: bool,
     /// How many choices were made in the list.
     picks: u32,
     told: Told,
@@ -293,6 +294,9 @@ pub struct Carry {
     pub arriving: bool,
     /// `data-glass-morphing`: the label is on its way out or gone, its letters and icons at once.
     pub morphing: bool,
+    /// Reduced motion: the letters and icons of a control are never hidden, and its icons are fully opaque
+    /// (`opacity:1!important`).
+    pub still: bool,
     /// The shadow under the surface: its box, its corners, its opacity.
     pub shadow: Option<(Rect, f64, f64)>,
 }
@@ -314,6 +318,7 @@ impl Default for Carry {
             items: 0.0,
             arriving: false,
             morphing: false,
+            still: false,
             shadow: None,
         }
     }
@@ -878,6 +883,7 @@ impl Popup {
 
     /// One step; true while anything still moves.
     pub fn step(&mut self, dt: f64, still: bool) -> bool {
+        self.still = still;
         self.tall = self.anchor.map_or(self.tall, |a| a.h);
         let snap = still || (self.wanted != self.was_open && self.by_key);
         self.was_open = self.wanted;
@@ -1560,6 +1566,7 @@ impl Popup {
                 && (self.wanted || self.rewind.is_some())
                 && self.reveal < shown,
             spelt: self.spelt,
+            still: self.still,
             ..Carry::default()
         };
         if let (Some(_), Some(b)) = (s.c, &s.blob) {

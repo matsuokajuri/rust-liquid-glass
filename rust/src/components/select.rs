@@ -676,7 +676,7 @@ impl Component for GlassSelect {
                     scene,
                     self.chevron,
                     [arrow.x, arrow.y],
-                    with_alpha(ink, FAINT),
+                    with_alpha(ink, if k.still { 1.0 } else { FAINT }),
                 );
             });
         });

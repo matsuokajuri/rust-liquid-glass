@@ -608,13 +608,14 @@ pub fn write(
 ) {
     match piece {
         Piece::Icon(picture, alpha) => {
-            if k.morphing {
+            if k.morphing && !k.still {
                 return;
             }
             let back = k.spelt.map(|t| letter(t, 0, 0.0, quick));
             let r = Rect::new(at[0], at[1], ICON, ICON);
             // (An animated icon is as opaque as the animation says, and stays so until the next opening.)
-            let color = with_alpha(ink, if back.is_some() { 1.0 } else { *alpha });
+            let full = back.is_some() || k.still;
+            let color = with_alpha(ink, if full { 1.0 } else { *alpha });
             scene.group(coming(back), |scene| {
                 scene
                     .items
@@ -622,7 +623,7 @@ pub fn write(
             });
         }
         Piece::Text(words) if spells => {
-            if k.morphing {
+            if k.morphing && !k.still {
                 return;
             }
             for (i, (picture, r)) in words.letters.iter().enumerate() {
