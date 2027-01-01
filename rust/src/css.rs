@@ -43,6 +43,36 @@ impl Ease {
     }
 }
 
+/// A length as the browser's layout keeps it: in 64ths of a px, what is over cut off and not rounded.
+pub fn laid(length: f64) -> f64 {
+    (length * 64.0 + 1e-9f64.copysign(length)).trunc() / 64.0
+}
+
+/// A length as `getComputedStyle` tells it: six digits, no more.
+pub fn told(length: f64) -> f64 {
+    let whole = length.abs().max(1.0).log10().floor() as i32 + 1;
+    let unit = 10f64.powi(6 - whole);
+    (length * unit).round() / unit
+}
+
+/// A colour as the original's `resolveColor` has it: painted on a canvas of 8 bits, which keeps it multiplied by its
+/// alpha, and read back (a half goes to the even one).
+pub fn read_back(color: [f64; 4]) -> [f64; 4] {
+    let whole = |v: f64| (v * 255.0).round_ties_even().clamp(0.0, 255.0);
+    let a = whole(color[3]);
+    let back = |v: f64| {
+        if a == 0.0 {
+            0.0
+        } else {
+            (whole(v * a / 255.0) * 255.0 / a)
+                .round_ties_even()
+                .min(255.0)
+                / 255.0
+        }
+    };
+    [back(color[0]), back(color[1]), back(color[2]), a / 255.0]
+}
+
 /// How far an animation is that began at `since` (`animation-fill-mode: both`): eased, 0 to 1.
 pub fn played(now: f64, since: f64, delay: f64, time: f64, ease: Ease) -> f64 {
     ease.at((now - since - delay) / time.max(1e-9))
@@ -160,6 +190,28 @@ impl Transition {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_width_that_is_read_back_loses_a_64th() {
+        assert_eq!(told(37.703125), 37.7031);
+        assert_eq!(laid(37.703125), 37.703125);
+        assert_eq!(laid(told(37.703125)), 37.6875);
+        assert_eq!((laid(told(43.0625)), laid(-0.02)), (43.0625, -0.015625));
+    }
+
+    #[test]
+    fn a_clear_colour_is_read_back_from_8_bits() {
+        let read = |c: [u8; 3], a| {
+            let [r, g, b] = c.map(|v| f64::from(v) / 255.0);
+            read_back([r, g, b, a]).map(|v| (v * 255.0).round())
+        };
+        assert_eq!(
+            read([225, 29, 72], 136.0 / 255.0),
+            [225.0, 28.0, 71.0, 136.0]
+        );
+        assert_eq!(read([225, 29, 72], 0.8), [225.0, 29.0, 72.0, 204.0]);
+        assert_eq!(read([9, 9, 9], 0.0), [0.0; 4]);
+    }
 
     #[test]
     fn curves_go_from_one_end_to_the_other() {

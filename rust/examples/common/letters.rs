@@ -347,4 +347,5 @@ pub mod icons {
             [14.0, 14.0],
         ],
     ];
+    pub const MINUS: Lines = &[&[[5.0, 12.0], [19.0, 12.0]]];
 }

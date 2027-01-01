@@ -458,6 +458,8 @@ impl GlassCounter {
                 matrix: Matrix::about(middle, [c.scale; 2], [0.0, c.y]),
                 opacity: c.opacity,
                 blur: if self.still { 0.0 } else { c.blur },
+                // (`will-change: transform` of `.t-reel-digit`, which is as large as its column. A comma has none.)
+                corner: ch.is_ascii_digit().then_some([left, y]),
                 ..Group::default()
             };
             let [w, h] = glyph.size;
@@ -548,5 +550,26 @@ mod tests {
             ..tick(1.0)
         }));
         assert_eq!(c.cols[0].cells[5], Cell::rest(1.0));
+    }
+
+    #[test]
+    fn digits_stand_on_whole_px_and_a_comma_where_it_is() {
+        let glyph = || Words::whole(0, [5.0, 19.2], "");
+        let glyphs = Glyphs {
+            em: 16.0,
+            column: 9.3,
+            of: [('1', glyph()), ('2', glyph()), (',', glyph())].into(),
+        };
+        let c = GlassCounter::new(glyphs, 12.0, "1,2", false);
+        let mut scene = Scene::default();
+        c.paint([3.0, 4.0], [1.0; 4], &mut scene);
+        let corners: Vec<_> = (scene.items.iter())
+            .filter_map(|i| match i {
+                crate::scene::Item::Open(g) => Some(g.corner),
+                _ => None,
+            })
+            .collect();
+        // (What is as it was has no group at all.)
+        assert_eq!(corners, [Some([3.0, 4.0]), Some([3.0 + 9.3 + 5.0, 4.0])]);
     }
 }
