@@ -1456,9 +1456,12 @@ impl Component for Accordion {
         }
         for (i, look) in looks.iter().enumerate() {
             let id = self.entries[i].id;
+            // (`inset-0` is measured from inside the border, which a tile has and a pill, with its ring, has not. The corners are
+            // inherited as they are.)
+            let border = if pills { 0.0 } else { 1.0 };
             scene.within(Owner::Host(id), |scene| {
                 scene.items.push(Item::Shadow {
-                    of: look.at,
+                    of: look.at.grown(-border),
                     corners: look.corners,
                     by: [0.0, 1.0],
                     blur: 2.0,
