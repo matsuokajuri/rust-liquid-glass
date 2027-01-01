@@ -112,6 +112,7 @@ pub struct GlassActionButton {
     touched: bool,
     pressing: Pressing,
     started: bool,
+    run: u32,
     /// When this state's label and icon began to come in (`None`: on the next frame), and now.
     since: Option<f64>,
     /// When each letter of the label came. (A label that changes while the state stays keeps the letters it has:
@@ -151,6 +152,7 @@ impl GlassActionButton {
             touched: false,
             pressing: Pressing::default(),
             started: false,
+            run: 0,
             since: None,
             born: Vec::new(),
             now: 0.0,
@@ -177,7 +179,20 @@ impl GlassActionButton {
         std::mem::take(&mut self.started)
     }
 
-    /// The action has ended, well or not. Said of an action that a [`reset`](Self::reset) has dropped, it does nothing.
+    /// Which run of the action this is, counted from 1: every press that starts one and every reset begins another.
+    pub fn run(&self) -> u32 {
+        self.run
+    }
+
+    /// [`finish`](Self::finish), for an action that may end after a reset has dropped it and another has begun: `run` is
+    /// what [`run`](Self::run) said as it started, and a run that is no longer this one changes nothing.
+    pub fn finish_run(&mut self, run: u32, well: bool, engine: &mut Engine) {
+        if run == self.run {
+            self.finish(well, engine);
+        }
+    }
+
+    /// The action has ended, well or not. Nothing where none is running.
     pub fn finish(&mut self, well: bool, engine: &mut Engine) {
         if self.state != ActionState::Pending {
             return;
@@ -195,6 +210,7 @@ impl GlassActionButton {
 
     /// Back to idle from wherever it is: the drop splits off again (`resetKey`).
     pub fn reset(&mut self) {
+        self.run += 1;
         self.turn(ActionState::Idle);
         self.failed = false;
     }
@@ -313,6 +329,7 @@ impl Component for GlassActionButton {
         let [wanted, click] = self.pressing.event(event, engine, self.id, false);
         if click && self.state == ActionState::Idle {
             (self.touched, self.failed, self.started) = (true, false, true);
+            self.run += 1;
             self.turn(ActionState::Pending);
             self.refuse(engine);
         }
@@ -621,9 +638,15 @@ mod tests {
         s.button.finish(false, &mut s.engine);
         assert!(s.button.failed() && s.button.shown() == &text("Retry"));
         assert!(s.press() && !s.button.failed());
-        // What was running when it was reset says nothing any more.
+        // What was running when it was reset says nothing any more, not even to the next run.
+        let old = s.button.run();
         s.button.reset();
         s.button.finish(true, &mut s.engine);
         assert_eq!(s.button.state(), ActionState::Idle);
+        assert!(s.press());
+        s.button.finish_run(old, true, &mut s.engine);
+        assert_eq!(s.button.state(), ActionState::Pending);
+        s.button.finish_run(s.button.run(), true, &mut s.engine);
+        assert_eq!(s.button.state(), ActionState::Success);
     }
 }
