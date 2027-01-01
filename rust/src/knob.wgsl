@@ -1,15 +1,17 @@
-// 滑块、开关、复选框上那块小玻璃的着色器（controls/glass/runtime.ts 里的 FRAGMENT），从 GLSL 逐行翻成 WGSL。
-// https://github.com/bilalgursen/liquid-glass 提交 64e81488，MIT，见 licenses/liquid-glass.txt。
+// The glass of the slider, the switch and the checkbox: FRAGMENT of controls/glass/runtime.ts, put from
+// GLSL into WGSL statement for statement.
+// https://github.com/bilalgursen/liquid-glass, MIT, Copyright (c) 2026 Bilal Abdullah Gürşen.
 //
-// 数值和算式的写法都照原样。不同的只有：画面不再上下颠倒；没有搬前景层（原版也没有控件用它）；
-// uOver 为 1 时只交出玻璃和影子，轨道由界面自己画在底下，叠起来和原版一样。
+// The numbers and the shape of the sums are the original's. What differs: the picture is not upside down
+// (y = 0 is the top row of every texture), and the glass may be drawn straight onto the page (uAt, uGrow)
+// instead of onto a canvas that the page then shows.
 
 struct Lens {
     uFrostCenter: vec3<f32>, uFrost: f32,
     uFrostEdge: vec3<f32>, uInner: f32,
     uSurface: vec3<f32>, uTopRefl: f32,
     uLight: vec4<f32>, uPage: vec4<f32>,
-    // 和 lens.wgsl 的一样。
+    // As in lens.wgsl: how much larger it is drawn each way, its opacity, the height to turn it over in.
     uGrow: vec4<f32>,
     uSize: vec2<f32>, uCenter: vec2<f32>,
     uStretch: vec2<f32>, uHalf: vec2<f32>,
@@ -18,12 +20,13 @@ struct Lens {
     uRadius: f32, uBevel: f32, uRefract: f32, uMag: f32,
     uDisp: f32, uBlurC: f32, uBlurE: f32, uBlurShift: f32,
     uLightMix: f32, uRim: f32, uCaustic: f32, uLensOn: f32,
-    uShSoft: f32, uShOff: f32, uShOp: f32, uOver: f32,
+    uShSoft: f32, uShOff: f32, uShOp: f32, uFgHide: f32,
 }
 
 @group(0) @binding(0) var<uniform> g: Lens;
 @group(0) @binding(1) var smooth_: sampler;
 @group(0) @binding(2) var uBack: texture_2d<f32>;
+@group(0) @binding(3) var uFront: texture_2d<f32>;
 
 @vertex
 fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -31,7 +34,7 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     return vec4(a[i], 0.0, 1.0);
 }
 
-// GLSL 的 smoothstep：两头颠倒也照公式算（WGSL 的不保证）。
+// smoothstep() of GLSL, also with its ends the wrong way round, which WGSL leaves undefined.
 fn ease(a: f32, b: f32, x: f32) -> f32 {
     let t = clamp((x - a) / (b - a), 0.0, 1.0);
     return t * t * (3.0 - 2.0 * t);
@@ -126,13 +129,16 @@ fn drawn(px: vec2<f32>) -> vec4<f32> {
     let aa = max(wide, 0.0001);
     let mask = ease(aa, -aa, dist) * g.uLensOn;
 
+    // Foreground layer on top (optionally hidden inside the clear lens)
+    let fg = textureSampleLevel(uFront, smooth_, px / g.uSize, 0.0) * (1.0 - ((mask * (1.0 - g.uFrost)) * g.uFgHide));
+
     // Glass drop shadow (tight + ambient), kept close to the glass and faded at the canvas border
     let near = box(corner(local - vec2(0.0, g.uShOff)));
     let far = box(corner(local - vec2(0.0, g.uShOff * 1.6)));
     let keep = dim(1.0 - ((clamp(((((1.0 - ease(-6.0, g.uShSoft, near)) * g.uShOp) + ((1.0 - ease(-10.0, g.uShSoft * 1.5, far)) * g.uShOp)) * ((ease(-0.1, 0.9, local.y / g.uHalf.y) * 0.92) + 0.08)) * ease(-4.0, 14.0, dist), 0.0, 0.85) * ease(0.0, 14.0, min(min(px.x, px.y), min(g.uSize.x - px.x, g.uSize.y - px.y)))) * g.uLensOn));
 
-    // Outside the lens the backdrop under its shadow, inside it the glass
+    // Outside the lens the backdrop under its shadow, inside it the glass, and the foreground over both
     let lens = vec4(clamp(glass, vec3(0.0), vec3(1.0)), 1.0);
-    if g.uOver > 0.5 { return mix(vec4(0.0, 0.0, 0.0, 1.0 - keep), lens, mask); }
-    return max(mix(vec4(base.rgb * keep, base.w + ((1.0 - base.w) * (1.0 - keep))), lens, mask), vec4(0.0));
+    let col = fg + (mix(vec4(base.rgb * keep, base.w + ((1.0 - base.w) * (1.0 - keep))), lens, mask) * (1.0 - fg.w));
+    return max(col, vec4(0.0));
 }

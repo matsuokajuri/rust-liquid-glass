@@ -146,6 +146,8 @@ pub struct GlassTabs {
     laid: Vec<Slot>,
     ink: Vec<Ink>,
     over: Option<usize>,
+    /// The pointer is on the control.
+    entered: bool,
     focus: Option<(usize, bool)>,
     /// The option the pointer went down on: let go there too it is a click.
     pressed: Option<usize>,
@@ -184,6 +186,7 @@ impl GlassTabs {
             laid: Vec::new(),
             ink: Vec::new(),
             over: None,
+            entered: false,
             focus: None,
             pressed: None,
             by_key: false,
@@ -373,6 +376,18 @@ impl GlassTabs {
         self.set_value(Some(i), still);
     }
 
+    /// A pointer that is held takes its light with it when it leaves the control, and back in.
+    fn cross(&mut self, on: bool, engine: &mut Engine) {
+        if on != self.entered {
+            self.entered = on;
+            if on {
+                engine.enter(self.lens);
+            } else {
+                engine.leave(self.lens);
+            }
+        }
+    }
+
     fn inside(&self, [x, y]: [f64; 2]) -> [f64; 2] {
         [x - self.at[0], y - self.at[1]]
     }
@@ -449,9 +464,12 @@ impl GlassTabs {
 impl Component for GlassTabs {
     fn event(&mut self, event: &Event, engine: &mut Engine) -> bool {
         let (still, clock) = (engine.still, engine.clock);
+        let hit = |at| engine.views.get(&self.track).is_some_and(|v| v.hit(at));
         match *event {
             Event::Move(at) => {
+                let on = hit(at);
                 engine.pointer(at);
+                self.cross(on, engine);
                 let at = self.inside(at);
                 self.over = self.motion.slot_at(at);
                 self.motion.drag_to(at);
@@ -459,20 +477,22 @@ impl Component for GlassTabs {
             }
             Event::Gone => {
                 engine.pointer_gone();
+                self.cross(false, engine);
                 self.over = None;
                 true
             }
             Event::Down(at) => {
+                let on = hit(at);
                 engine.pointer(at);
-                let at_rest = self.rect();
                 let local = self.inside(at);
                 self.pressed = None;
-                if !at_rest.has(at) {
+                if !on {
                     self.focus = None;
                     return false;
                 }
                 self.by_key = false;
                 engine.down(self.lens, at, None);
+                self.entered = true;
                 self.over = self.motion.slot_at(local);
                 let Some(on) = self.over else { return true };
                 if self.lively && !still {
@@ -703,5 +723,93 @@ impl Component for GlassTabs {
             }
             scene.backs.insert(self.lens, back.items);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tabs(off: &[usize]) -> (GlassTabs, Engine) {
+        let options = (0..4).map(|i| TabOption {
+            disabled: off.contains(&i),
+            ..TabOption::new(Words::whole(0, [40.0, 20.0], "word"))
+        });
+        let mut tabs = GlassTabs::new(1, 2, options.collect(), Some(0));
+        tabs.at = [100.0, 50.0];
+        let mut engine = Engine::default();
+        run(&mut tabs, &mut engine, 0.0, 30);
+        (tabs, engine)
+    }
+
+    fn run(t: &mut GlassTabs, e: &mut Engine, from: f64, frames: u32) {
+        for i in 0..frames {
+            e.frame_with(from + f64::from(i) / 60.0, &mut [&mut *t]);
+        }
+    }
+
+    fn key(t: &mut GlassTabs, e: &mut Engine, key: Key) {
+        for down in [true, false] {
+            let shift = false;
+            t.event(&Event::Key { key, down, shift }, e);
+        }
+    }
+
+    #[test]
+    fn arrows_go_round_and_pass_what_is_disabled() {
+        let (mut t, mut e) = tabs(&[1, 3]);
+        t.focus(true, true);
+        key(&mut t, &mut e, Key::Right);
+        assert_eq!(t.value(), Some(2));
+        key(&mut t, &mut e, Key::Down);
+        assert_eq!(t.value(), Some(0));
+        key(&mut t, &mut e, Key::Left);
+        assert_eq!(t.value(), Some(2));
+    }
+
+    /// The owner keeps its value: the focus goes on, the choice does not.
+    #[test]
+    fn a_refused_choice_is_none() {
+        let (mut t, mut e) = tabs(&[]);
+        t.asked = Some(Box::new(|i| i != 1));
+        t.focus(true, true);
+        key(&mut t, &mut e, Key::Right);
+        assert_eq!((t.value(), t.focused()), (Some(0), Some(1)));
+        assert_eq!(t.chosen(), None);
+        key(&mut t, &mut e, Key::Right);
+        assert_eq!((t.value(), t.chosen()), (Some(2), Some(2)));
+    }
+
+    #[test]
+    fn a_press_on_what_is_disabled_chooses_nothing() {
+        let (mut t, mut e) = tabs(&[1]);
+        let slot = t.motion.slots[1];
+        let at = [t.at[0] + slot.x, t.at[1] + slot.y];
+        t.event(&Event::Down(at), &mut e);
+        run(&mut t, &mut e, 1.0, 30);
+        t.event(&Event::Up(at), &mut e);
+        assert_eq!(t.value(), Some(0));
+    }
+
+    /// Dragged, the lens chooses what it is over when it is let go of, and what it passed is not chosen.
+    #[test]
+    fn a_drag_chooses_where_it_ends() {
+        let (mut t, mut e) = tabs(&[]);
+        let at = |t: &GlassTabs, i: usize| {
+            let slot = t.motion.slots[i];
+            [t.at[0] + slot.x, t.at[1] + slot.y]
+        };
+        let (from, to) = (at(&t, 0), at(&t, 3));
+        t.event(&Event::Down(from), &mut e);
+        for i in 1..=10 {
+            let k = f64::from(i) / 10.0;
+            let here = [from[0] + (to[0] - from[0]) * k, from[1]];
+            t.event(&Event::Move(here), &mut e);
+            run(&mut t, &mut e, 1.0 + k, 1);
+            assert_eq!(t.value(), Some(0));
+        }
+        run(&mut t, &mut e, 2.1, 30);
+        t.event(&Event::Up(to), &mut e);
+        assert_eq!(t.chosen(), Some(3));
     }
 }

@@ -608,7 +608,7 @@ fn play(path: &str, show: usize) -> [usize; 6] {
     let mut shots = pixels::Shots::beside(path, dpr);
     if let Some(s) = &mut shots {
         s.bare = false;
-        s.also = vec![Rect::new(0.0, 0.0, engine.window[0], engine.window[1])];
+        s.around = vec![Rect::new(0.0, 0.0, engine.window[0], engine.window[1])];
     }
     // The canvases of the hosts, by the order they have on the page.
     let order: Vec<u64> = snaps

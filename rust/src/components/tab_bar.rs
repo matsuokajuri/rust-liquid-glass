@@ -16,6 +16,8 @@ use crate::view::{Droplet, Lens, Refraction, Rgb, Tab, Tuning};
 const TALL: f64 = 62.0;
 const ASKS: f64 = 86.0;
 const ICON: f64 = 28.0;
+/// The line its word is set on.
+const LINE: f64 = 12.0;
 /// This much of a button's light under a press: the bar is long, and at the whole of it the row turns grey on a dark page.
 const FLASH: f64 = 0.25;
 /// The lens is shaded as Tabs' lens is when it is open: this share of the shader's first lens.
@@ -75,6 +77,9 @@ pub struct GlassTabBar {
     items: Vec<TabBarItem>,
     value: Option<usize>,
     chosen: Option<usize>,
+    /// The page's colour as the lens last took it: with its picture of the page, which is made after the lens of the
+    /// same frame. The first one it ever shows is white.
+    surface_seen: Option<Rgb>,
     motion: TabBarMotion,
     size: TabBarSize,
     now: Option<TabBarFrame>,
@@ -112,6 +117,7 @@ impl GlassTabBar {
             items,
             value,
             chosen: None,
+            surface_seen: None,
             motion: TabBarMotion::new(TabBarSize::default(), 0),
             size: TabBarSize::default(),
             now: None,
@@ -299,7 +305,7 @@ impl GlassTabBar {
         let (h, size) = (self.pill_height(&f), &self.size);
         let clear = self.clear_lens.unwrap_or(self.glass() == Surface::Liquid);
         let up = f.up.max(1e-4);
-        let surface = rgb(resolved([self.page[0], self.page[1], self.page[2], 1.0]));
+        let surface = self.surface_seen.unwrap_or([1.0; 3]);
         let [left, top] = self.rest_at();
         Some(Lens {
             left: -PAD[0],
@@ -378,15 +384,15 @@ impl GlassTabBar {
             let color = ink(i);
             let middle = by[0] + t.x + t.w / 2.0;
             // (`pt-px`, and a pixel between the icon and its word.)
-            let [_, tall] = item.label.size;
-            let top = by[1] + t.y + 1.0 + (t.h - 1.0 - (ICON + 1.0 + tall)) / 2.0;
+            let top = by[1] + t.y + 1.0 + (t.h - 1.0 - (ICON + 1.0 + LINE)) / 2.0;
             if let Some(icon) = &item.icon {
                 let [w, h] = icon.size;
-                icon.paint([middle - w / 2.0, top + (ICON - h) / 2.0], color, scene);
+                let at = [middle - w / 2.0, top + (ICON - h) / 2.0];
+                icon.paint(at, color, scene);
             }
-            let [wide, _] = item.label.size;
-            item.label
-                .paint([middle - wide / 2.0, top + ICON + 1.0], color, scene);
+            let [w, h] = item.label.size;
+            let at = [middle - w / 2.0, top + ICON + 1.0 + (LINE - h) / 2.0];
+            item.label.paint(at, color, scene);
         }
     }
 
@@ -564,6 +570,10 @@ impl Component for GlassTabBar {
             .get(&self.bar)
             .is_some_and(|v| v.layer.tone(&v.make, self.page));
         let lens = self.look(dark);
+        if lens.is_some() {
+            let [r, g, b] = self.page;
+            self.surface_seen = Some(rgb(resolved([r, g, b, 1.0])));
+        }
         if let Some(view) = engine.views.get_mut(&self.lens) {
             view.lens = lens;
         }
@@ -650,7 +660,7 @@ impl Component for GlassTabBar {
         let drawn = engine.views.get(&self.lens).and_then(|v| v.lens.as_ref());
         if let (Some(m), Some(f)) = (drawn, &self.now) {
             let (mut back, mut front) = (Scene::default(), Scene::default());
-            let [r, g, b] = m.surface;
+            let [r, g, b] = self.page;
             back.fill(Rect::new(0.0, 0.0, m.width, m.height), 0.0, [r, g, b, 1.0]);
             back.items.push(Item::Page(1.0));
             back.glass(self.bar);
@@ -670,5 +680,94 @@ impl Component for GlassTabBar {
             scene.fronts.insert(self.lens, front.items);
             scene.backs.insert(self.lens, back.items);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bar(off: &[usize]) -> (GlassTabBar, Engine) {
+        let items = (0..4).map(|i| TabBarItem {
+            icon: None,
+            label: Words::whole(0, [30.0, 14.0], "word"),
+            disabled: off.contains(&i),
+        });
+        let mut bar = GlassTabBar::new(1, 2, items.collect(), Some(0));
+        bar.at = [100.0, 50.0];
+        let mut engine = Engine::default();
+        run(&mut bar, &mut engine, 0.0, 30);
+        (bar, engine)
+    }
+
+    fn run(b: &mut GlassTabBar, e: &mut Engine, from: f64, frames: u32) {
+        for i in 0..frames {
+            e.frame_with(from + f64::from(i) / 60.0, &mut [&mut *b]);
+        }
+    }
+
+    fn key(b: &mut GlassTabBar, e: &mut Engine, key: Key) {
+        let (down, shift) = (true, false);
+        b.event(&Event::Key { key, down, shift }, e);
+    }
+
+    fn middle(b: &GlassTabBar, i: usize) -> [f64; 2] {
+        let t = b.tab(i);
+        [b.at[0] + t.x + t.w / 2.0, b.at[1] + t.y + t.h / 2.0]
+    }
+
+    /// A disabled tab takes the focus, so that it can be read, and is not chosen.
+    #[test]
+    fn arrows_stop_on_a_disabled_tab() {
+        let (mut b, mut e) = bar(&[1]);
+        b.focus(true);
+        key(&mut b, &mut e, Key::Right);
+        assert_eq!((b.value(), b.focused()), (Some(0), Some(1)));
+        key(&mut b, &mut e, Key::Right);
+        assert_eq!(b.value(), Some(2));
+        key(&mut b, &mut e, Key::End);
+        key(&mut b, &mut e, Key::Right);
+        assert_eq!(b.value(), Some(0));
+    }
+
+    /// The lens takes the page's colour with its first picture of it, which is made after the lens itself.
+    #[test]
+    fn the_first_lens_is_white() {
+        let (mut b, mut e) = bar(&[]);
+        b.page = [0.0; 3];
+        b.event(&Event::Down(middle(&b, 2)), &mut e);
+        let mut seen = Vec::new();
+        for i in 0..10 {
+            run(&mut b, &mut e, 1.0 + f64::from(i) / 60.0, 1);
+            seen.extend(e.views[&2].lens.as_ref().map(|m| m.surface));
+        }
+        assert_eq!(seen[..2], [[1.0; 3], [0.0; 3]]);
+    }
+
+    /// Turned down by its owner, the selection goes back to where it was.
+    #[test]
+    fn a_refused_choice_goes_back() {
+        let (mut b, mut e) = bar(&[]);
+        b.asked = Some(Box::new(|i| i != 2));
+        let at = middle(&b, 2);
+        b.event(&Event::Down(at), &mut e);
+        run(&mut b, &mut e, 1.0, 20);
+        b.event(&Event::Up(at), &mut e);
+        assert_eq!((b.value(), b.chosen()), (Some(0), None));
+        run(&mut b, &mut e, 1.4, 300);
+        assert!(b.frame().is_none());
+        assert_eq!(b.motion.selected(), 0);
+    }
+
+    /// The bar's canvas is stretched with its host, and its glass is drawn as long as at rest.
+    #[test]
+    fn the_bars_glass_is_stretched_as_it_is() {
+        let (mut b, mut e) = bar(&[]);
+        let rest = e.views[&1].lens.as_ref().map(|m| m.hx);
+        b.event(&Event::Down(middle(&b, 2)), &mut e);
+        run(&mut b, &mut e, 1.0, 6);
+        let m = e.views[&1].lens.as_ref().expect("its glass");
+        assert!(m.stretched[1] > 1.005);
+        assert_eq!(Some(m.hx), rest);
     }
 }

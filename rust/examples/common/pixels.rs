@@ -24,9 +24,12 @@ pub struct Shots {
     dpr: f64,
     /// Words and icons are left out on both sides.
     pub bare: bool,
-    /// Where the two are held against each other besides around the glass, in the page's px.
-    pub also: Vec<Rect>,
+    /// The whole page is held against theirs, not only what is around the glass.
+    pub everywhere: bool,
+    /// Where else the two are held against each other than around glass, in CSS px: what has none.
+    pub around: Vec<Rect>,
     found: Vec<Found>,
+    last: Vec<u8>,
 }
 
 /// What came out of one picture: the mean and the largest difference of its channels around the glass (of 255), and how
@@ -55,9 +58,16 @@ impl Shots {
             size,
             dpr,
             bare: true,
-            also: Vec::new(),
+            everywhere: false,
+            around: Vec::new(),
             found: Vec::new(),
+            last: Vec::new(),
         })
+    }
+
+    /// A picture of one colour, for a scene to paint with.
+    pub fn plain(&mut self, rgba: [u8; 4]) -> PictureId {
+        self.painter.picture([1, 1], &rgba)
     }
 
     /// Paints a frame at `now` (seconds); with the name of a shot it is held against it.
@@ -92,11 +102,30 @@ impl Shots {
             grid: 1.0,
         };
         self.painter.paint_page(&frame);
+        // BEHIND=5: what the glass with this number bends, each time it is another picture.
+        if let Some(id) = std::env::var("BEHIND").ok().and_then(|v| v.parse().ok())
+            && let Some(back) = self.painter.behind(id)
+        {
+            let (size, rgba) = self.gpu.read(back);
+            if rgba != self.last {
+                let _ = std::fs::create_dir_all(format!("{}/back", self.folder));
+                save(
+                    &format!("{}/back/{id}-{:05.0}.png", self.folder, now * 1000.0),
+                    size,
+                    &rgba,
+                );
+                self.last = rgba;
+            }
+        }
         let Some(name) = shot else { return };
         let (size, ours) = self.gpu.read(self.painter.page().expect("a page"));
         let (theirs_size, theirs) = load(&format!("{}/{name}", self.folder));
         assert_eq!(size, theirs_size, "the pictures' sizes");
-        let near = self.near(&scene, engine);
+        let near = if self.everywhere {
+            vec![[0, 0, size[0], size[1]]]
+        } else {
+            self.near(&scene, engine)
+        };
         let mut diff = vec![0u8; ours.len()];
         let (mut sum, mut most, mut off, mut count) = (0u64, 0u8, 0u64, 0u64);
         for (i, ((a, b), d)) in ours
@@ -140,12 +169,12 @@ impl Shots {
 
     /// Around the glass, in device px: that is where the two are held against each other.
     fn near(&self, scene: &Scene, engine: &Engine) -> Vec<[u32; 4]> {
+        let to = |v: f64, most: u32| ((v * self.dpr).max(0.0) as u32).min(most);
+        let [w, h] = self.size;
         let of = |id: &u32| {
             let m = engine.views.get(id)?.lens.as_ref()?;
             let half = [m.width * m.scale / 2.0, m.height * m.scale / 2.0];
-            let to = |v: f64, most: u32| ((v * self.dpr).max(0.0) as u32).min(most);
             let [x, y] = m.screen;
-            let [w, h] = self.size;
             Some([
                 to(x - half[0], w),
                 to(y - half[1], h),
@@ -153,19 +182,29 @@ impl Shots {
                 to(y + half[1], h),
             ])
         };
-        let also = self.also.iter().map(|r| {
-            let to = |v: f64, most: u32| ((v * self.dpr).max(0.0) as u32).min(most);
-            let [w, h] = self.size;
-            [to(r.x, w), to(r.y, h), to(r.x + r.w, w), to(r.y + r.h, h)]
-        });
-        let glass = scene.items.iter().filter_map(|i| {
-            if let Item::Glass(id) = i {
-                of(id)
-            } else {
-                None
-            }
-        });
-        also.chain(glass).collect()
+        let given = self
+            .around
+            .iter()
+            .map(|r| [to(r.x, w), to(r.y, h), to(r.x + r.w, w), to(r.y + r.h, h)]);
+        scene
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Glass(id) => of(id),
+                Item::Small(s) => {
+                    let to = |v: f64, most: u32| ((v * self.dpr).max(0.0) as u32).min(most);
+                    let [w, h] = self.size;
+                    Some([
+                        to(s.at.x, w),
+                        to(s.at.y, h),
+                        to(s.at.x + s.at.w, w),
+                        to(s.at.y + s.at.h, h),
+                    ])
+                }
+                _ => None,
+            })
+            .chain(given)
+            .collect()
     }
 
     pub fn report(&self) {

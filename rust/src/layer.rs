@@ -781,7 +781,10 @@ impl Layer {
             Some(b) if b.bend < 0.0 => (-b.bend).ceil() + 2.0,
             _ => 0.0,
         };
-        let kind = make.dark_surface.filter(|_| dark).unwrap_or(make.surface);
+        let other = make
+            .dark_surface
+            .filter(|_| dark && make.surface != Surface::Liquid);
+        let kind = other.unwrap_or(make.surface);
         let mut face = (kind != Surface::Liquid && !painted)
             .then(|| surface::face(kind, [w, sh], dark, make.floating, make.amount));
         if let Some(face) = &mut face
