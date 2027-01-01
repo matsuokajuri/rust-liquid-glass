@@ -38,7 +38,7 @@ fn build(g: &Given, pictures: &mut Pictures) -> One {
     let text = told["png"].as_str().unwrap_or("");
     let (size, rgba) = bench::inline(text);
     let id = pictures.give(size, &rgba);
-    let k = 1.5;
+    let k = pictures.dpr;
     let of = Rect::new(-2.0, 0.0, f64::from(size[0]) / k, 24.0);
     let words = Words {
         size: [n(&told["wide"]), 24.0],

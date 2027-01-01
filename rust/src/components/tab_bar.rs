@@ -404,6 +404,10 @@ impl GlassTabBar {
                 engine.enter(self.lens);
             } else {
                 engine.leave(self.lens);
+                // (A glass layer is read again when the pointer leaves it, also one that holds still.)
+                if let Some(v) = engine.views.get_mut(&self.bar) {
+                    v.read = v.read.wrapping_add(1);
+                }
             }
         }
     }

@@ -101,7 +101,7 @@ pub fn inline(address: &str) -> ([u32; 2], Vec<u8>) {
 pub struct Pictures<'a> {
     pub shots: Option<&'a mut Shots>,
     plain: Option<([u32; 2], Vec<u8>)>,
-    dpr: f64,
+    pub dpr: f64,
     dark: bool,
     next: PictureId,
 }
