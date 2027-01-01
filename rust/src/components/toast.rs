@@ -2155,7 +2155,16 @@ impl Component for Toaster {
         }
         self.sizing = false;
         let head = self.head_up();
-        let moving = self.styles();
+        let mut moving = self.styles();
+        // (Without motion the toasts stand at once where they go, and the browser sees in the same moment what lies under
+        // a pointer that rests now.)
+        if self.still {
+            let over = self.over;
+            self.hover(engine);
+            if self.over != over {
+                moving |= self.styles();
+            }
+        }
         self.look = laid || self.sizing;
         self.place_glass(engine);
         let hosts = self.panes.iter().zip(self.places());
