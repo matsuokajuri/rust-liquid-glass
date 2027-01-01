@@ -557,6 +557,10 @@ pub fn run(
                 if kind == "pointermove" {
                     glide = (ms, at, [0, 1].map(|k| at[k] - glide.1[k]));
                 }
+                // (Nobody can press beyond the window, and the page takes no notice of it.)
+                if kind != "pointermove" && !(0.0..=engine.window[1]).contains(&at[1]) {
+                    continue;
+                }
                 let event = match kind {
                     "pointermove" => Event::Move(at),
                     // (The press that is handed on once the real one is let go: glass-popup.tsx's own doing.)

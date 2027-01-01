@@ -372,9 +372,11 @@ struct Walk<'a> {
 impl Walk<'_> {
     /// Where glass lies. A layer of one's own takes other glass from where its canvas is laid out (`style.left` and so
     /// on, as glass-tab-bar.tsx does): how its owner has stretched it is not known there.
-    fn stands(&self, m: &Lens) -> Rect {
+    fn stands(&self, id: Id, m: &Lens) -> Rect {
         if self.page_to.is_none() {
-            return stands(m);
+            let [x, y] = self.f.engine.views.get(&id).map_or([0.0; 2], |v| v.slip);
+            let r = stands(m);
+            return Rect::new(r.x + x, r.y + y, r.w, r.h);
         }
         Rect::new(
             m.screen[0] - (m.cx + m.aside[0]) * m.scale,
@@ -1388,10 +1390,11 @@ impl Painter {
                         .filter(|c| c.times > 0)
                         .map(|c| (c.out.clone(), c.times))
                     else {
-                        self.lacks |= !empty(meet(around(&w.glass_to, &w.stands(m)), place.room));
+                        self.lacks |=
+                            !empty(meet(around(&w.glass_to, &w.stands(*id, m)), place.room));
                         continue;
                     };
-                    let mut r = w.stands(m);
+                    let mut r = w.stands(*id, m);
                     if w.page && m.scale == 1.0 && m.stretched == [1.0; 2] {
                         // (A canvas in something that was moved stands on the grid from there.)
                         let [part, page] = [place.matrix.0, w.glass_to.0];
@@ -1924,7 +1927,7 @@ impl Painter {
                     )
                 }
                 Item::Glass(id) => match f_lens(w.f.engine, *id) {
-                    Some(m) => around(&w.glass_to, &w.stands(m)),
+                    Some(m) => around(&w.glass_to, &w.stands(*id, m)),
                     None => continue,
                 },
                 Item::Small(s) => around(

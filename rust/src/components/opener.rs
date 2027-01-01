@@ -5,7 +5,7 @@
 use crate::components::Key;
 use crate::engine::{Engine, Id, View};
 use crate::layer::{Host, Make, fixed};
-use crate::popup::{Carry, Opening, Panel, Popup, letter, lit};
+use crate::popup::{Carry, Opening, Panel, Popup, letter, lit, nod_styles};
 use crate::press::Stretch;
 use crate::scene::{Group, Matrix, Owner, PictureId, Rect, Rgba, Scene, Words, with_alpha};
 use crate::spring::Tempo;
@@ -191,7 +191,7 @@ impl Opener {
         p.quick = quick;
         p.kind = self.surface;
         p.fill = self.fill;
-        (p.host, p.down) = (Some(host), self.down);
+        (p.host, p.down, p.item) = (Some(host), self.down, self.button);
         p.wanted = self.open;
         p.by_key = self.by_key;
     }
@@ -233,7 +233,7 @@ impl Opener {
     pub fn sheet(&self, engine: &Engine) -> Option<Rect> {
         let (p, _) = engine.popups.get(&self.trigger)?;
         let at = p.panel?.at;
-        Some(Rect::new(at.x, at.y + p.slip, at.w, at.h))
+        Some(Rect::new(at.x + p.slip[0], at.y + p.slip[1], at.w, at.h))
     }
 
     /// Whether `at` is on the open surface.
@@ -249,7 +249,7 @@ impl Opener {
     pub fn on_list(&self, engine: &Engine, at: [f64; 2]) -> Option<Matrix> {
         let (p, _) = engine.popups.get(&self.trigger)?;
         let list = p.panel?.list;
-        let list = Rect::new(list.x, list.y + p.slip, list.w, list.h);
+        let list = Rect::new(list.x + p.slip[0], list.y + p.slip[1], list.w, list.h);
         let k = self.carry(engine);
         let how = Matrix::about(list.middle(), k.zoom, k.ride);
         let seen = k.clip.is_none_or(|[top, right, bottom, left, ..]| {
@@ -579,11 +579,7 @@ pub fn row(scene: &mut Scene, face: &[Piece], [mut x, y]: [f64; 2], ink: Rgb) {
 /// What an element of a control goes through with the glass (`[data-glass-anchor] > :not(canvas)`).
 pub fn sway(scene: &mut Scene, k: &Carry, at: Rect, inside: impl FnOnce(&mut Scene)) {
     let light = lit(k.label_lit);
-    let [y, sx, sy] = [
-        fixed(k.sway[0], 2),
-        fixed(k.sway[1], 4),
-        fixed(k.sway[2], 4),
-    ];
+    let [y, sx, sy] = nod_styles(k.sway);
     let moved = Group {
         matrix: Matrix::about(at.middle(), [sx, sy], [0.0, y]),
         opacity: if k.morphing { fixed(k.label, 3) } else { 1.0 },

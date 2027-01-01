@@ -192,6 +192,8 @@ pub struct Popup {
     pub host: Option<Host>,
     /// How far down the control lies in an element of its component's own (a field under its label).
     pub down: f64,
+    /// The part of the control the surface is placed against, at rest: in a button group the item that opens it.
+    pub item: Option<Rect>,
     pub panel: Option<Panel>,
     /// `data-open`: it is open, or on its way.
     pub wanted: bool,
@@ -251,7 +253,9 @@ pub struct Popup {
     /// The side the surface landed on.
     pub side: Side,
     /// How far the surface on the page is from where its glass was worked out (the lag of `--anchor-height`).
-    pub slip: f64,
+    pub slip: [f64; 2],
+    /// `--glass-sway-…` as they were last written ([`nod_styles`]).
+    nodded: Option<[f64; 3]>,
     /// `data-glass-label=in`: seconds since the letters of a morphing control's label began to come back.
     spelt: Option<f64>,
 }
@@ -894,9 +898,12 @@ impl Popup {
 
     /// Puts the surface where its control is now.
     pub fn settle(&mut self, stretch: Stretch, window: [f64; 2], dpr: f64) {
-        let Some(anchor) = self.anchor(stretch) else {
+        let Some(mut anchor) = self.anchor(stretch) else {
             return;
         };
+        if let Some(item) = self.item_in(anchor) {
+            anchor = item;
+        }
         if self.anchor.replace(anchor).is_none() {
             self.tall = anchor.h;
         }
@@ -914,7 +921,45 @@ impl Popup {
         p.list.x += at.x - p.at.x;
         p.list.y += at.y - p.at.y;
         (p.at, self.side) = (at, side);
-        self.slip = spot.shift(side, anchor.h, size[1]) - spot.shift(side, tall, size[1]);
+        self.slip = [
+            0.0,
+            spot.shift(side, anchor.h, size[1]) - spot.shift(side, tall, size[1]),
+        ];
+    }
+
+    /// The item the surface is placed against, in a control that stands like this. It sways with the glass, as a label
+    /// does.
+    fn item_in(&self, control: Rect) -> Option<Rect> {
+        let (r, h) = (self.item?, self.host?);
+        let [down, sx, sy] = self.nodded.unwrap_or([0.0, 1.0, 1.0]);
+        let (w, t) = (r.w * sx, r.h * sy);
+        let [cx, cy] = r.middle();
+        let (left, top) = (cx - w / 2.0, cy + down - t / 2.0);
+        let [x, y] = [control.w / h.w.max(1e-6), control.h / h.h.max(1e-6)];
+        Some(Rect::new(
+            control.x + (left - h.x) * x,
+            control.y + (top - h.y) * y,
+            w * x,
+            t * y,
+        ))
+    }
+
+    /// After the glass is measured: what it does to the labels moves the item, and the surface goes along before the
+    /// frame is painted.
+    pub fn follow(&mut self, s: &Shape, window: [f64; 2], dpr: f64) {
+        let now = Some(nod_styles(s.sway));
+        if self.item.is_none() || std::mem::replace(&mut self.nodded, now) == now {
+            return;
+        }
+        let Some(((p, spot), anchor)) = self
+            .panel
+            .and_then(|p| Some((p, p.spot?)))
+            .zip(self.anchor(s.stretch).and_then(|a| self.item_in(a)))
+        else {
+            return;
+        };
+        let (at, _) = spot.place(anchor, anchor.h, [p.at.w, p.at.h], window, dpr);
+        self.slip = [at.x - p.at.x, at.y - p.at.y];
     }
 
     /// `readColours`: what covers the control and the surface, and whether they read as dark.
@@ -1639,6 +1684,11 @@ fn noise(w: f64, o: f64, inner: f64, scale: f64) -> f64 {
     let near = t + outer;
     let far = w * scale + t + outer;
     f64::from(near) + (f64::from(far - near) - f64::from(w)) / 2.0 - o
+}
+
+/// `--glass-sway-y`, `-sx` and `-sy` as they are written.
+pub fn nod_styles([y, sx, sy]: [f64; 3]) -> [f64; 3] {
+    [fixed(y, 2), fixed(sx, 4), fixed(sy, 4)]
 }
 
 fn smallness(w: f64, h: f64) -> f64 {

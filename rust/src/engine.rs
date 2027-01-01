@@ -55,6 +55,9 @@ pub struct View {
     /// `stretchGlass` is there to have the glass drawn as long as that instead, but the engine writes `pulled` anew
     /// (`stepPull`) after the owner did and before the glass is drawn.
     pub stretched: Option<Stretch>,
+    /// How far its host goes once the glass is drawn and before the frame is shown: the canvas goes along with it (a
+    /// surface whose control moves with the glass that holds the two).
+    pub slip: [f64; 2],
     /// The glass whose host holds this one's: a button on a card. The two never melt together, and a press on this one
     /// is not the other's.
     pub inside: Option<Id>,
@@ -109,6 +112,7 @@ impl View {
             share: None,
             choices: true,
             stretched: None,
+            slip: [0.0; 2],
             inside: None,
             dialog: None,
             through: false,
@@ -606,6 +610,7 @@ impl Engine {
         let shape = p.measure(v.stretch);
         if let Some(s) = &shape {
             self.carries.insert(id, p.carry(s, self.dpr));
+            p.follow(s, self.window, self.dpr);
         }
         let drawn = shape.as_ref().and_then(|s| p.trigger(s, self.dpr));
         v.cut = drawn.as_ref().and_then(|(_, cut)| cut.map(|c| (c, true)));
@@ -625,6 +630,7 @@ impl Engine {
         v.cut = drawn.as_ref().and_then(|(_, cut)| cut.map(|c| (c, false)));
         v.light_of = shape.is_some_and(|s| s.together()).then_some(id);
         v.lens = drawn.map(|(m, _)| m);
+        v.slip = p.slip;
     }
 
     /// Buttons near each other run together as two drops do (COHESION).
