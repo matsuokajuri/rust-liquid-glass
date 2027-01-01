@@ -498,7 +498,7 @@ impl Engine {
         p.press([at[0] - home[0], at[1] - home[1]], [host.w, host.h]);
         v.light.press_at(at, m);
         for _ in 0..(held * 60.0).round() as usize {
-            p.step(1.0 / 60.0, self.still);
+            p.step(1.0 / 60.0, self.still, false);
             v.light.step(1.0 / 60.0, self.still);
         }
         (p.pressed, v.light.press) = (false, false);
@@ -599,7 +599,7 @@ impl Engine {
             .or(rested)
             .map_or(1.0 / 60.0, |last| since(last).min(1.0 / 30.0));
         self.rested = Some(now);
-        self.last = Some(now);
+        let calm = self.last.replace(now).is_none();
         self.clock = now;
         let still = self.still;
         let target = f64::from(u8::from(self.active && !still));
@@ -626,7 +626,7 @@ impl Engine {
                 continue;
             };
             (p.now, p.host, p.held) = (now, v.host, v.pulled.held());
-            running |= p.step(dt, still);
+            running |= p.step(dt, still, calm);
             waiting |= p.waits();
             v.pull = p.shut();
             if !v.pull {
@@ -755,7 +755,9 @@ impl Engine {
         p.settle(v.stretch, self.window, self.dpr);
         let shape = p.measure(v.stretch);
         if let Some(s) = &shape {
-            self.carries.insert(id, p.carry(s, self.dpr));
+            if !p.left || !self.carries.contains_key(&id) {
+                self.carries.insert(id, p.carry(s, self.dpr));
+            }
             p.follow(s, self.window, self.dpr);
         }
         let drawn = shape.as_ref().and_then(|s| p.trigger(s, self.dpr));

@@ -386,14 +386,14 @@ impl Component for GlassPopover {
         let rests =
             std::mem::replace(&mut self.seen, self.opener.pointer()) == self.opener.pointer();
         let found = if rests && tick.still { last } else { tick.now };
-        let count = self.closes().count();
+        let solid: Vec<bool> = self.closes().map(|c| c.solid).collect();
         if self.opener.sheet(engine).is_none() {
             self.touches.clear();
         }
         // (Every surface is made for a light page, and is told on its second frame that it is a dark one: a solid button
         // is seen to change its colour then.)
         let dark = self.opener.dark(engine) && !self.touches.is_empty();
-        self.touches.resize_with(count, || Touch {
+        self.touches.resize_with(solid.len(), || Touch {
             hover: Transition::at(0.0),
             shade: Transition::at(shade(false, false)),
             scale: Transition::at(1.0),
@@ -401,7 +401,8 @@ impl Component for GlassPopover {
         for (i, t) in self.touches.iter_mut().enumerate() {
             let on = f64::from(u8::from(over == Some(i)));
             t.hover.turn(on, last, found, TURNS, CURVE);
-            let to = shade(dark, over == Some(i));
+            // (Only a solid one has such a colour: another is not waited for.)
+            let to = shade(dark && solid[i], over == Some(i) && solid[i]);
             t.shade.turn(to, last, tick.now, TURNS, CURVE);
             let held = self.pressed == Some(i) || self.held && self.focus == Some(i);
             let to = if held && !tick.still { PRESSED } else { 1.0 };

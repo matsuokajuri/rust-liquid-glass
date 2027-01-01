@@ -299,13 +299,14 @@ fn wash(parts: &mut Parts, ms: f64, what: &str, t: &Value, ours: Option<&Flat>, 
 /// What a page does between two frames takes as long as it takes.
 #[derive(Clone)]
 struct Took {
-    /// How many frames it was until the field knew how tall its results are, at each opening. (Later ones are as the last.)
+    /// How many frames it was until the field knew how tall its results are, each time they can have changed. (Later
+    /// ones are as the last.)
     learns: Vec<usize>,
     /// How many frames late a hover was seen.
     seen: usize,
 }
 
-/// Draws, bad ones, boxes and styles, bad ones; and how often the field opened.
+/// Draws, bad ones, boxes and styles, bad ones; and how often the results can have changed.
 fn run(path: &str, show: bool, took: &Took, pictured: bool) -> ([usize; 4], usize) {
     let trace = Trace::load(path);
     let extra = &trace.told["extra"];
@@ -323,7 +324,7 @@ fn run(path: &str, show: bool, took: &Took, pictured: bool) -> ([usize; 4], usiz
     };
     let mut s = build(&given, &mut pictures);
     s.layers_after -= 0.011 * (1.0 - took.seen as f64);
-    let (mut opened, mut was_open) = (0, false);
+    let mut listed = 0;
     let log = trace.log();
     let first = log.iter().map(|l| n(&l[0])).next().unwrap_or(0.0) / 1000.0;
     s.event(
@@ -389,11 +390,13 @@ fn run(path: &str, show: bool, took: &Took, pictured: bool) -> ([usize; 4], usiz
         match kind {
             "tick" => {
                 let now = ms / 1000.0;
-                if s.is_open() && !was_open {
-                    s.learns = *took.learns.get(opened).or(took.learns.last()).unwrap_or(&1);
-                    opened += 1;
+                // (The page tells of a change right after the frame it is seen on.)
+                let rest = log[i + 1..].iter().take_while(|l| l[1] != "tick");
+                let counted = |l: &Value| l[1] == "count" && (l[2] == "item" || l[2] == "chip");
+                if rest.into_iter().any(counted) {
+                    s.learns = *took.learns.get(listed).or(took.learns.last()).unwrap_or(&1);
+                    listed += 1;
                 }
-                was_open = s.is_open();
                 let moving = engine.frame_with(now, &mut [&mut s]);
                 due = Some(ms);
                 if let Some(shots) = &mut shots {
@@ -449,7 +452,7 @@ fn run(path: &str, show: bool, took: &Took, pictured: bool) -> ([usize; 4], usiz
         shots.report();
     }
     let [seen, bad] = parts.sums();
-    ([draws.draws, draws.bad, seen, bad], opened)
+    ([draws.draws, draws.bad, seen, bad], listed)
 }
 
 fn main() {
@@ -458,18 +461,18 @@ fn main() {
     for path in std::env::args().skip(1) {
         println!("== {}", path.rsplit(['/', '\\']).next().unwrap_or(&path));
         let bad = |took: &Took| {
-            let ([_, draws, _, parts], opened) = run(&path, false, took, false);
-            (draws + parts, opened)
+            let ([_, draws, _, parts], listed) = run(&path, false, took, false);
+            (draws + parts, listed)
         };
-        let all = (0..9).flat_map(|learns| [1, 0].map(|seen| (vec![learns], seen)));
+        let all = (0..4).flat_map(|learns| [1, 0].map(|seen| (vec![learns], seen)));
         let all = all.map(|(learns, seen)| Took { learns, seen });
-        let (mut took, (mut least, opened)) = (all.map(|t| (t.clone(), bad(&t))))
+        let (mut took, (mut least, listed)) = (all.map(|t| (t.clone(), bad(&t))))
             .min_by_key(|t| t.1.0)
             .expect("there are some to try");
-        // (Each opening by itself, where no single answer fits them all.)
-        took.learns = vec![took.learns[0]; opened];
-        for i in 0..opened {
-            for learns in 0..9 {
+        // (Each time by itself, where no single answer fits them all.)
+        took.learns = vec![took.learns[0]; listed];
+        for i in 0..listed {
+            for learns in 0..4 {
                 let mut other = took.clone();
                 other.learns[i] = learns;
                 if least > 0 && other.learns != took.learns {

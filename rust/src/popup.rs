@@ -266,6 +266,8 @@ pub struct Popup {
     /// `data-glass-label=in`: when the letters of a morphing control's label began to come back, and what time it is.
     spelt: Option<f64>,
     pub now: f64,
+    /// It has come to rest on this frame, and the content is still where the last one has carried it.
+    pub left: bool,
     /// The surface itself is on its way: its glass is drawn on every frame.
     pub moves: bool,
     /// Its control stood elsewhere on the last frame than on the one before it. That changes the style of the surface
@@ -901,7 +903,8 @@ impl Popup {
     }
 
     /// One step; true while anything still moves.
-    pub fn step(&mut self, dt: f64, still: bool) -> bool {
+    /// `calm`: nothing at all has moved on the last one.
+    pub fn step(&mut self, dt: f64, still: bool, calm: bool) -> bool {
         self.still = still;
         self.tall = self.anchor.map_or(self.tall, |a| a.h);
         let snap = still || (self.wanted != self.was_open && self.by_key);
@@ -909,9 +912,14 @@ impl Popup {
         if std::mem::take(&mut self.late) {
             self.advance(1.0 / 60.0, snap);
         }
+        let moved = std::mem::replace(&mut self.moves, false);
         self.moves = self.advance(dt, snap);
         self.again = std::mem::take(&mut self.shifted);
-        self.step_swell(dt, snap) || self.moves
+        let swells = self.step_swell(dt, snap);
+        // (The control's glass is what carries the content, and it is drawn no more once nothing moves. The pictures of
+        // the surroundings that are taken then have it drawn again on the next frame.)
+        self.left = self.wanted && !snap && !swells && !self.moves && (moved || self.left && !calm);
+        swells || self.moves
     }
 
     /// How far down a surface over its control is moved by a `transform`, by any part of a px. It is laid out at the
@@ -928,7 +936,8 @@ impl Popup {
     /// The letters of its label are on their way back, or the surface is still to leave, which needs frames though nothing
     /// of the glass moves any more.
     pub fn waits(&self) -> bool {
-        self.spelt.is_some_and(|since| self.now < since + SPELLING)
+        self.left
+            || self.spelt.is_some_and(|since| self.now < since + SPELLING)
             || self.panel.is_some() && !self.wanted
     }
 
@@ -1858,21 +1867,37 @@ mod tests {
             wanted: true,
             ..Popup::default()
         };
-        p.step(0.01, true);
+        p.step(0.01, true, false);
         assert!(!p.gone && !p.waits());
         (p.wanted, p.busy) = (false, 0.055);
         let frames = (1..20).take_while(|i| {
             p.now = f64::from(*i) * 0.01;
-            p.step(0.01, true);
+            p.step(0.01, true, false);
             !p.gone
         });
         assert_eq!(frames.count(), 5);
         // By key, without reduced motion, it does not wait.
         (p.wanted, p.by_key) = (true, true);
-        p.step(0.01, false);
+        p.step(0.01, false, false);
         assert!(!p.gone);
         p.wanted = false;
-        p.step(0.01, false);
+        p.step(0.01, false, false);
         assert!(p.gone);
+    }
+
+    #[test]
+    fn what_a_surface_holds_gets_to_its_place_a_frame_after_it_has_landed() {
+        let mut p = Popup {
+            opening: Opening::Morph,
+            wanted: true,
+            ..Popup::default()
+        };
+        let landed = (0..1000).position(|_| !p.step(0.011, false, false));
+        assert!(landed.is_some_and(|n| n > 50) && p.left && p.waits());
+        // (Elsewhere on the page something still moves.)
+        p.step(0.011, false, false);
+        assert!(p.left);
+        p.step(0.011, false, true);
+        assert!(!p.left);
     }
 }

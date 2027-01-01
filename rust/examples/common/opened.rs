@@ -589,6 +589,10 @@ pub fn run(
                 };
                 part.event(&event, &mut engine);
             }
+            // (A browser looks again what a pointer at rest is on once it has laid something out or drawn a picture.)
+            "pointerenter" | "pointerleave" if [n(&l[2]), n(&l[3])] == glide.1 => {
+                part.event(&Event::Move(glide.1), &mut engine);
+            }
             "keydown" | "keyup" => {
                 let name = l[5].as_str().or(l[2].as_str()).unwrap_or("");
                 let down = kind == "keydown";
