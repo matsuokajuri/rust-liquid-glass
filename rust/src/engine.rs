@@ -162,7 +162,7 @@ impl View {
         let middle = host.middle();
         m.screen = [middle[0] + c.x, middle[1] + c.y];
         let [wide, tall] = self.laid(host);
-        m.scale = c.sx * wide / (host.w * self.stretch.sx).max(1e-3);
+        m.scale = c.sx / self.stretch.sx.max(1e-3);
         m.aside = [(wide - host.w) / 2.0, (tall - host.h) / 2.0];
     }
 }
@@ -752,7 +752,10 @@ struct Melt {
 impl Melt {
     fn of(v: &View) -> Option<Self> {
         let m = v.lens.as_ref()?;
-        let g = if m.scale > 0.0 { m.scale } else { 1.0 };
+        // (The original measures its scale: the host's box on the screen over its `offsetWidth`.)
+        let host = v.host?;
+        let g = m.scale * v.laid(&host)[0] / host.w.max(1e-3);
+        let g = if g > 0.0 { g } else { 1.0 };
         let radius = m.radius.min(m.hx - 0.5).min(m.hy - 0.5).max(0.0);
         let band = if m.refraction.is_some() {
             m.band * m.unit
