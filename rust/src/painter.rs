@@ -263,6 +263,8 @@ pub struct Painter {
     seen: [Sum; 2],
     /// A walk has come to glass that is still to be drawn for the first time.
     lacks: bool,
+    /// The page has something that is smoothed by samples ([`sampled`]).
+    sampled: bool,
 }
 
 /// Numbers hashed as they come (FxHash).
@@ -395,6 +397,34 @@ fn straight(points: &[[f64; 2]]) -> Vec<[f64; 4]> {
     all
 }
 
+/// Nothing but a line from one point to another.
+fn one_line(runs: &[Vec<[f64; 4]>]) -> bool {
+    matches!(runs, [only] if only.len() == 2)
+}
+
+/// An icon of whole circles and single straight lines: Skia smooths both by the distance, and then the circles are what
+/// they are without samples beside them.
+fn smooth(icon: &[Item]) -> bool {
+    let circle =
+        |it: &Item| matches!(it, Item::Stroke { points, .. } if circular(&straight(points)));
+    icon.iter().any(circle)
+        && icon.iter().all(|it| match it {
+            Item::Drawn { d, .. } => matches!(&Path::parse(d).runs[..], [only] if only.len() == 2),
+            _ => circle(it),
+        })
+}
+
+/// Whether the browser has to smooth anything on the page by samples: a path, as a line or cut out. It then draws all
+/// that lies near it so, and what is smoothed by the distance shows the skirts that Skia puts around it.
+fn sampled(page: &[Item]) -> bool {
+    page.iter().any(|it| match it {
+        Item::Drawn { .. } => true,
+        Item::Stroke { points, .. } => !circular(&straight(points)),
+        Item::Open(g) => g.path.is_some() || g.loose && g.clip.is_some(),
+        _ => false,
+    })
+}
+
 /// A whole circle: Skia knows it for one and smooths its line by the distance, not by samples.
 fn circular(points: &[[f64; 4]]) -> bool {
     let (Some(first), Some(last)) = (points.first(), points.last()) else {
@@ -479,6 +509,8 @@ struct Place {
     clip: f32,
     opacity: f64,
     room: Room,
+    /// On an icon that has nothing smoothed by samples.
+    smooth: bool,
 }
 
 /// Where the `Close` of the `Open` before `i` is, or the `Leave` of an `Enter`.
@@ -593,6 +625,7 @@ impl Painter {
             moved: false,
             seen: Default::default(),
             lacks: false,
+            sampled: false,
         }
     }
 
@@ -710,12 +743,14 @@ impl Painter {
             page_to: None,
             glass_to: on_page,
         };
+        self.sampled = sampled(&f.scene.items);
         let mut layer = Layer::new(page, [0.0; 2]);
         let place = Place {
             matrix: on_page,
             clip: 0.0,
             opacity: 1.0,
             room: layer.room(),
+            smooth: false,
         };
         self.walk(&f.scene.items, &walk, place, &mut layer);
         self.flush(&mut layer, true);
@@ -898,6 +933,7 @@ impl Painter {
                     clip: 0.0,
                     opacity: 1.0,
                     room: layer.room(),
+                    smooth: false,
                 };
                 self.walk(
                     own.map_or(&f.scene.items, |own| own),
@@ -951,6 +987,7 @@ impl Painter {
                 clip: 0.0,
                 opacity: 1.0,
                 room: layer.room(),
+                smooth: false,
             };
             self.walk(items, &walk, place, &mut layer);
             if sized || self.seen[0].0 != c.rides {
@@ -1115,6 +1152,7 @@ impl Painter {
                 clip: 0.0,
                 opacity: 1.0,
                 room: layer.room(),
+                smooth: false,
             };
             self.walk(&f.scene.items, &walk, place, &mut layer);
             self.book.back_to(mark);
@@ -1143,6 +1181,7 @@ impl Painter {
                 clip: 0.0,
                 opacity: 1.0,
                 room: layer.room(),
+                smooth: false,
             };
             self.walk(&f.scene.items, &walk, place, &mut layer);
             self.flush(&mut layer, true);
@@ -1230,6 +1269,7 @@ impl Painter {
                     clip: 0.0,
                     opacity: 1.0,
                     room: layer.room(),
+                    smooth: false,
                 };
                 self.walk(items, &walk, place, &mut layer);
                 self.flush(&mut layer, true);
@@ -1340,7 +1380,8 @@ impl Painter {
                     } else {
                         *width
                     };
-                    let more = [width as f32, 0.0, 0.0, 0.0];
+                    let skirts = w.page && self.sampled && *corners != [0.0; 4];
+                    let more = [width as f32, f32::from(u8::from(skirts)), 0.0, 0.0];
                     let it = self.shape(
                         1,
                         &r,
@@ -1395,7 +1436,9 @@ impl Painter {
                     width,
                     color,
                 } => {
-                    self.line(&straight(points), *width, *color, &place, layer);
+                    let all = [straight(points)];
+                    let alone = place.smooth && circular(&all[0]);
+                    self.line(&all, *width, *color, alone, &place, layer);
                 }
                 Item::Drawn {
                     d,
@@ -1406,9 +1449,10 @@ impl Painter {
                 } => {
                     let by = grown(&place.matrix);
                     let cut = Cut::Drawn(scale * by, width * by);
-                    for bends in Path::parse_as(d, cut).placed(*scale, *at).bends() {
-                        self.line(&bends, *width, *color, &place, layer);
-                    }
+                    let all: Vec<_> = Path::parse_as(d, cut).placed(*scale, *at).bends().collect();
+                    // (One straight line is no path to Skia, but a box with round ends.)
+                    let alone = one_line(&all);
+                    self.line(&all, *width, *color, alone, &place, layer);
                 }
                 Item::Glass(id) => {
                     let Some(m) = f_lens(w.f.engine, *id) else {
@@ -1555,6 +1599,7 @@ impl Painter {
             clip: 0.0,
             opacity: 1.0,
             room: less.room(),
+            smooth: false,
         };
         self.walk(
             items,
@@ -1583,6 +1628,9 @@ impl Painter {
             return;
         }
         let mut clipped = Place { matrix, ..place };
+        if g.svg.is_some() && w.page {
+            clipped.smooth = smooth(inside);
+        }
         if let Some((r, corners)) = &g.clip {
             let whole = w.page && !g.loose;
             let r = if whole { snapped(r, w.f.grid) } else { *r };
@@ -1660,6 +1708,7 @@ impl Painter {
                 place.opacity * g.opacity
             },
             room: inner.room(),
+            smooth: false,
         };
         self.walk(inside, w, at, &mut inner);
         self.flush(&mut inner, true);
@@ -1944,6 +1993,7 @@ impl Painter {
             clip: 0.0,
             opacity: 1.0,
             room: layer.room(),
+            smooth: false,
         };
         self.walk(&sheet.items, &walk, place, &mut layer);
         self.flush(&mut layer, true);
@@ -2158,36 +2208,43 @@ impl Painter {
         at as f32
     }
 
-    /// A line with round ends and corners, or none at its ends where it is closed.
+    /// The lines of one path, with round ends and corners, or none at its ends where one is closed: what two of them
+    /// cover is covered once.
     fn line(
         &mut self,
-        bends: &[[f64; 4]],
+        runs: &[Vec<[f64; 4]>],
         width: f64,
         color: Rgba,
+        alone: bool,
         place: &Place,
         layer: &mut Layer,
     ) {
-        let [Some(first), Some(last)] = [bends.first(), bends.last()] else {
+        // Where one begins, the way that leads there says so: 1000, or 2000 where it is closed.
+        let mut all: Vec<[f32; 4]> = Vec::new();
+        for bends in runs {
+            let [Some(first), Some(last)] = [bends.first(), bends.last()] else {
+                continue;
+            };
+            let closed = bends.len() > 2 && (first[0] - last[0]).hypot(first[1] - last[1]) < 1e-6;
+            let begins = all.len();
+            all.extend(bends.iter().map(|b| small(*b)));
+            all[begins][2] = if closed { 2000.0 } else { 1000.0 };
+        }
+        if all.is_empty() {
             return;
-        };
-        let closed = bends.len() > 2 && (first[0] - last[0]).hypot(first[1] - last[1]) < 1e-6;
-        let all: Vec<[f32; 4]> = bends.iter().map(|b| small(*b)).collect();
+        }
+        let count = all.len() as f32;
         let at = self.note(&all);
-        let all = bends
+        let all = runs
             .iter()
+            .flatten()
             .fold(NOWHERE, |r, p| join(r, [p[0], p[1], p[0], p[1]]));
         let r = Rect::new(all[0], all[1], all[2] - all[0], all[3] - all[1]).grown(width / 2.0);
-        let turns = if circular(bends) {
-            0.0
-        } else {
-            turns(width, &place.matrix)
+        let turns = match runs {
+            [only] if circular(only) => 0.0,
+            _ => turns(width, &place.matrix),
         };
-        let more = [
-            width as f32,
-            turns,
-            f32::from(u8::from(closed)),
-            bends.len() as f32,
-        ];
+        let more = [width as f32, turns, f32::from(u8::from(alone)), count];
         let color = premultiplied(color, place.opacity);
         let it = self.shape(5, &r, [0.0; 4], color, more, [at, 0.0]);
         self.put(it, &around(&place.matrix, &r), place, layer, None);
