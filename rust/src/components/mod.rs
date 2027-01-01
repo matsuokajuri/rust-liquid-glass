@@ -5,6 +5,7 @@
 //! [`Component::shape`] (the glass of this frame is set), then the light and the melting of
 //! neighbours are worked out over all glass, and the caller asks for [`Component::paint`].
 
+pub mod badge;
 pub mod tab_bar;
 pub mod tab_bar_motion;
 pub mod tabs;

@@ -200,6 +200,8 @@ pub enum Item {
     /// left out), over the whole canvas. Taken this many times smaller, and enlarged again smoothly.
     /// In a [`Sheet`]: the page so pictured, its CSS px being the list's own here.
     Page(f64),
+    /// The same, of one element alone: only what is inside [`Owner::Part`] with this number is in the picture.
+    Part(Id, f64),
     /// A component that has shaders of its own draws by itself.
     Own(Rc<dyn Own>),
     /// Small glass with a renderer of its own (the thumb of a slider, a switch, a checkbox).
@@ -220,6 +222,8 @@ pub enum Owner {
     Host(Id),
     /// `data-glass-skip`: in no glass's picture of the page.
     Skip,
+    /// An element that some glass pictures by itself ([`Item::Part`]): the card a badge hangs on, badge and all.
+    Part(Id),
 }
 
 /// See [`Item::Small`]: a canvas drawn by `knob.wgsl`.
