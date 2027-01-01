@@ -54,6 +54,8 @@ pub struct View {
     pub stack: i32,
     /// How wide the host is laid out, where that is not whole px ([`Host::w`] is): see [`Host::of`].
     pub wide: Option<f64>,
+    /// The same for its height.
+    pub tall: Option<f64>,
 }
 
 /// How to light a glass by itself: see [`Engine::light`].
@@ -92,6 +94,7 @@ impl View {
             dialog: None,
             stack: 0,
             wide: None,
+            tall: None,
         }
     }
 
@@ -120,8 +123,7 @@ impl View {
     pub fn hit(&self, at: [f64; 2]) -> bool {
         let Some(host) = self.host else { return false };
         let (c, middle) = (self.carried(), host.middle());
-        let wide = self.wide.unwrap_or(host.w);
-        let half = [wide / 2.0, host.h / 2.0];
+        let half = self.laid(&host).map(|v| v / 2.0);
         let off = [
             (at[0] - middle[0] - c.x) / c.sx.max(1e-6),
             (at[1] - middle[1] - c.y) / c.sy.max(1e-6),
@@ -148,12 +150,20 @@ impl View {
         })
     }
 
-    /// Puts the lens where the host's rounded style puts the canvas.
+    /// The host's size as it is laid out.
+    fn laid(&self, host: &Host) -> [f64; 2] {
+        [self.wide.unwrap_or(host.w), self.tall.unwrap_or(host.h)]
+    }
+
+    /// Puts the lens where the host's rounded style puts the canvas, which is as large as the host in whole px and
+    /// begins where the host does.
     fn settle(&self, m: &mut Lens, host: &Host) {
         let c = self.carried();
         let middle = host.middle();
         m.screen = [middle[0] + c.x, middle[1] + c.y];
-        m.scale = c.sx * self.wide.unwrap_or(host.w) / (host.w * self.stretch.sx).max(1e-3);
+        let [wide, tall] = self.laid(host);
+        m.scale = c.sx * wide / (host.w * self.stretch.sx).max(1e-3);
+        m.aside = [(wide - host.w) / 2.0, (tall - host.h) / 2.0];
     }
 }
 
