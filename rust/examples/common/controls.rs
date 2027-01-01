@@ -117,6 +117,59 @@ pub fn event(entry: &Value) -> Option<Event> {
     })
 }
 
+/// A computed colour: `#rrggbb`, `rgb()`, `rgba()`, `lab()` or `oklch()` (grey, as the kit's are), or `color(srgb …)`.
+pub fn computed(text: &str) -> [f64; 4] {
+    let v: Vec<f64> = text
+        .split(['(', ')', ',', ' ', '/'])
+        .filter_map(|p| p.trim_end_matches('%').parse().ok())
+        .collect();
+    let get = |i: usize, or: f64| v.get(i).copied().unwrap_or(or);
+    let srgb = |v: f64| {
+        let v = v.clamp(0.0, 1.0);
+        if v <= 0.003_130_8 {
+            12.92 * v
+        } else {
+            1.055 * v.powf(1.0 / 2.4) - 0.055
+        }
+    };
+    if text.starts_with("lab(") && get(1, 0.0).abs() + get(2, 0.0).abs() < 1.0 {
+        let l = get(0, 0.0);
+        let f = (l + 16.0) / 116.0;
+        let y = if l > 8.0 { f * f * f } else { l / 903.296_3 };
+        let g = srgb(y);
+        return [g, g, g, get(3, 1.0)];
+    }
+    if text.starts_with("lab(") {
+        // (D50, to sRGB by way of D65.)
+        let fy = (get(0, 0.0) + 16.0) / 116.0;
+        let (fx, fz) = (fy + get(1, 0.0) / 500.0, fy - get(2, 0.0) / 200.0);
+        let un = |f: f64| {
+            if f * f * f > 216.0 / 24389.0 {
+                f * f * f
+            } else {
+                (116.0 * f - 16.0) / 903.296_3
+            }
+        };
+        let (x, y, z) = (un(fx) * 0.964_295_68, un(fy), un(fz) * 0.825_104_6);
+        let rgb = [
+            3.134_135_9 * x - 1.617_385_9 * y - 0.490_662_2 * z,
+            -0.978_795_5 * x + 1.916_254_3 * y + 0.033_442_9 * z,
+            0.071_955_4 * x - 0.228_976_8 * y + 1.405_386 * z,
+        ]
+        .map(srgb);
+        return [rgb[0], rgb[1], rgb[2], get(3, 1.0)];
+    }
+    if text.starts_with("oklch(") || text.starts_with("oklab(") {
+        let l = get(0, 0.0);
+        let g = srgb(l * l * l);
+        return [g, g, g, get(3, 1.0)];
+    }
+    if text.starts_with("color(srgb") {
+        return [get(0, 0.0), get(1, 0.0), get(2, 0.0), get(3, 1.0)];
+    }
+    color(text)
+}
+
 /// Text as large as it stood on the page.
 pub fn words(at: &Value, says: &str) -> Words {
     Words::whole(1, [n(&at[2]), n(&at[3])], says)
