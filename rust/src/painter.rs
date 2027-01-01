@@ -468,6 +468,8 @@ struct Walk<'a> {
     aside: [f64; 2],
     /// ... and the same for what else is in such a box.
     off: [f64; 2],
+    /// In an `<svg>` (`Group::svg`): it lies on whole px as a whole, and what is in it where it is.
+    svg: bool,
 }
 
 impl Walk<'_> {
@@ -500,7 +502,7 @@ impl Walk<'_> {
 
     /// A box on the page, on whole px.
     fn snap(&self, r: &Rect) -> Rect {
-        if !self.page {
+        if !self.page || self.svg {
             return *r;
         }
         let [x, y] = self.off;
@@ -622,7 +624,8 @@ fn fitted(r: &Rect, corners: [f64; 4]) -> [f64; 4] {
 fn stands_alone(g: &Group, page: bool) -> bool {
     !g.mask.is_empty()
         || page
-            && (g.opacity < 1.0
+            && (g.alone
+                || g.opacity < 1.0
                 || g.blur > 0.0
                 || g.brightness != 1.0
                 || g.saturate != 1.0
@@ -794,6 +797,7 @@ impl Painter {
             along: [0.0; 2],
             aside: [0.0; 2],
             off: [0.0; 2],
+            svg: false,
         };
         self.sampled = sampled(&f.scene.items);
         let mut layer = Layer::new(page, [0.0; 2]);
@@ -1010,6 +1014,7 @@ impl Painter {
                     along: [0.0; 2],
                     aside: [0.0; 2],
                     off: [0.0; 2],
+                    svg: false,
                 };
                 let place = Place {
                     matrix: if own.is_some() { fits } else { to },
@@ -1067,6 +1072,7 @@ impl Painter {
                 along: [0.0; 2],
                 aside: [0.0; 2],
                 off: [0.0; 2],
+                svg: false,
             };
             let place = Place {
                 matrix: to,
@@ -1181,6 +1187,8 @@ impl Painter {
         let size =
             [m.width, m.height].map(|v| ((v + 2.0 * reach) * AROUND_SCALE).ceil().max(2.0) as u32);
         let live = f.scene.live.contains(&id);
+        // (Live glass takes one picture after another, and goes from each to the next in the time between two.)
+        let over = if live { FADE.min(AROUND_EVERY) } else { FADE };
         let first = c.around.is_none();
         let a = c.around.get_or_insert_with(|| Around {
             pic: self.blank.clone(),
@@ -1226,6 +1234,7 @@ impl Painter {
             along: [0.0; 2],
             aside: [0.0; 2],
             off: [0.0; 2],
+            svg: false,
         };
         // Something of the page has changed around it: on the original, its observers say so.
         let blind = f.engine.views.get(&id).is_some_and(|v| v.blind);
@@ -1255,7 +1264,7 @@ impl Painter {
             waits = true;
         } else if a.due {
             a.due = false;
-            if a.since.is_some_and(|s| f.now - s >= FADE) {
+            if a.since.is_some_and(|s| f.now - s >= over - 1e-9) {
                 std::mem::swap(&mut a.pic, &mut a.next);
                 a.since = None;
             }
@@ -1297,7 +1306,7 @@ impl Painter {
         }
         if let Some(begun) = a.since {
             stale = true;
-            let t = (f.now - begun) / FADE;
+            let t = (f.now - begun) / over;
             if t >= 1.0 {
                 std::mem::swap(&mut a.pic, &mut a.next);
                 a.since = None;
@@ -1355,6 +1364,7 @@ impl Painter {
                     along: [0.0; 2],
                     aside: [0.0; 2],
                     off: [0.0; 2],
+                    svg: false,
                 };
                 let place = Place {
                     matrix: to,
@@ -1671,6 +1681,7 @@ impl Painter {
             along: [0.0; 2],
             aside: [0.0; 2],
             off: [0.0; 2],
+            svg: false,
             ..*w
         };
         if smaller <= 1.0 {
@@ -1708,6 +1719,7 @@ impl Painter {
                 along: [0.0; 2],
                 aside: [0.0; 2],
                 off: [0.0; 2],
+                svg: false,
                 ..walk
             },
             inner,
@@ -1722,7 +1734,7 @@ impl Painter {
             return;
         }
         let mut matrix = place.matrix.then(&g.matrix);
-        let moved;
+        let (moved, drawn);
         let mut w = w;
         if let Some([x, y]) = g.stands.filter(|_| w.page) {
             let Matrix([a, b, c, d, along, down]) = g.matrix;
@@ -1747,6 +1759,8 @@ impl Painter {
             let to = w.snap(&r);
             let [x, y] = [to.w / r.w, to.h / r.h];
             matrix = matrix.then(&Matrix([x, 0.0, 0.0, y, to.x - r.x * x, to.y - r.y * y]));
+            drawn = Walk { svg: true, ..*w };
+            w = &drawn;
         }
         if undone(&matrix).is_none() {
             return;
@@ -2114,6 +2128,7 @@ impl Painter {
             along: [0.0; 2],
             aside: [0.0; 2],
             off: [0.0; 2],
+            svg: false,
         };
         let place = Place {
             matrix,
