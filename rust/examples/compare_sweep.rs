@@ -577,7 +577,9 @@ fn png_of(path: &std::path::Path) -> ([u32; 2], Vec<u8>) {
     let data = match info.color_type {
         png::ColorType::Rgba => data,
         _ => data
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .flat_map(|p| [p[0], p[1], p[2], 255])
             .collect(),
     };
@@ -782,8 +784,10 @@ impl Seen {
         report(&format!("{since} the screen"), &theirs, &ours);
         png_to(&self.folder.join(format!("{since}-ours.png")), size, &ours);
         let apart: Vec<u8> = theirs
-            .chunks_exact(4)
-            .zip(ours.chunks_exact(4))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(ours.as_chunks::<4>().0.iter())
             .flat_map(|(a, b)| {
                 [
                     a[0].abs_diff(b[0]),
@@ -810,7 +814,12 @@ fn report(what: &str, theirs: &[u8], ours: &[u8]) {
         return;
     }
     let (mut most, mut sum, mut over) = (0, 0_u64, [0_usize; 3]);
-    for (a, b) in theirs.chunks_exact(4).zip(ours.chunks_exact(4)) {
+    for (a, b) in theirs
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(ours.as_chunks::<4>().0.iter())
+    {
         let d = (0..4).map(|i| a[i].abs_diff(b[i])).max().unwrap_or(0);
         most = most.max(d);
         sum += u64::from(d);
