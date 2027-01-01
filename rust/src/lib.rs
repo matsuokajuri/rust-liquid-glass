@@ -9,7 +9,9 @@
 //!
 //! Every length is in CSS px, y points down, times are in seconds.
 
+pub mod adapt;
 pub mod components;
+pub mod css;
 pub mod engine;
 pub mod icon;
 pub mod knob;
@@ -23,5 +25,6 @@ pub mod scene;
 pub mod spring;
 pub mod steps;
 pub mod surface;
+pub mod swap;
 pub mod tabs;
 pub mod view;
