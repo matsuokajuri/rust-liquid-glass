@@ -449,24 +449,23 @@ impl Opener {
                 scene.group(moved, |scene| {
                     inside(scene);
                     if self.focused && self.ring && !self.open && !self.disabled {
-                        // (The browser's layer begins with the ring, also between two px, and is so many whole px wide and
-                        // high: it cuts the ring's first and last ones where they end within it.)
+                        // (The browser's layer begins with the ring, whose first px it smooths twice where it is scaled. It
+                        // begins also between two px then, and is so many whole px wide and high: it cuts the ring's first and
+                        // last ones where they end within it.)
                         let ring = self.at.grown(4.0);
+                        let scaled = by.0[0] != 1.0 || by.0[3] != 1.0;
                         let whole = |v: f64, by: f64| {
                             let k = by.abs().max(1e-6) * engine.dpr;
                             (v * k - 1e-6).ceil() / k
                         };
+                        let [w, h] = if scaled {
+                            [whole(ring.w, by.0[0]), whole(ring.h, by.0[3])]
+                        } else {
+                            [ring.w + 9.0, ring.h + 9.0]
+                        };
                         let layer = Group {
-                            clip: Some((
-                                Rect::new(
-                                    ring.x,
-                                    ring.y,
-                                    whole(ring.w, by.0[0]),
-                                    whole(ring.h, by.0[3]),
-                                ),
-                                [0.0; 4],
-                            )),
-                            loose: true,
+                            clip: Some((Rect::new(ring.x, ring.y, w, h), [0.0; 4])),
+                            loose: scaled,
                             ..Group::default()
                         };
                         scene.group(layer, |scene| scene.line(ring, corner + 4.0, 2.0, FOCUS));
