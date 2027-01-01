@@ -6,13 +6,20 @@
 //! neighbours are worked out over all glass, and the caller asks for [`Component::paint`].
 
 pub mod action_button;
+pub mod badge;
 pub mod button;
 pub mod button_group;
 pub mod checkbox;
 pub mod counter;
+pub mod menu;
+pub mod opener;
 pub mod range_slider;
+pub mod rows;
 pub mod slide_to_confirm;
 pub mod switch;
+pub mod tab_bar;
+pub mod tab_bar_motion;
+pub mod tabs;
 
 use crate::engine::Engine;
 use crate::scene::Scene;
