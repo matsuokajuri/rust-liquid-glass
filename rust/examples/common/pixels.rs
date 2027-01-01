@@ -311,10 +311,11 @@ impl Shots {
             self.found.len()
         );
         println!(
-            "  over all: largest {}, {} px off by more than 4, {:.4} %",
+            "  over all: largest {}, {} px off by more than 4, {:.4} %, in the worst picture {:.2} %",
             self.found.iter().map(|f| f.most).max().unwrap_or(0),
             self.found.iter().map(|f| f.px).sum::<u64>(),
-            self.found.iter().map(|f| f.off).sum::<f64>() / n * 100.0
+            self.found.iter().map(|f| f.off).sum::<f64>() / n * 100.0,
+            self.found.iter().map(|f| f.off).fold(0.0, f64::max) * 100.0
         );
         let mut all: Vec<_> = self.found.iter().collect();
         all.sort_by(|a, b| b.mean.total_cmp(&a.mean));
