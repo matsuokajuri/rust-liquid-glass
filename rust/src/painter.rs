@@ -119,7 +119,8 @@ enum Pipe {
 #[allow(clippy::large_enum_variant)]
 enum Draw {
     Shapes(TextureView, Range<u32>),
-    /// With its numbers in the slots, the pictures it reads, and where it is let draw.
+    /// With its numbers in the slots, the pictures it reads, and where it is let draw (only the
+    /// lens knows how to keep to that).
     Full(Pipe, u32, [TextureView; 4], Option<[u32; 4]>),
 }
 
@@ -2411,10 +2412,17 @@ impl Painter {
                             }
                             Draw::Full(_, slot, _, room) => {
                                 pass.set_bind_group(0, bind, &[*slot]);
-                                if let Some([x, y, w, h]) = room {
-                                    pass.set_scissor_rect(*x, *y, *w, *h);
+                                // Pixels are worked out four at a time, in squares that begin at
+                                // even places. A square that the scissor cuts gets wrong slopes
+                                // from some software renderers, so whole ones are drawn; the shader
+                                // hides what was not asked for, which it is told in the instance.
+                                let mut start = 0;
+                                if let Some([x, y, w, h]) = *room {
+                                    let (l, t) = (x & !1, y & !1);
+                                    pass.set_scissor_rect(l, t, x - l + w, y - t + h);
+                                    start = x | y << 16;
                                 }
-                                pass.draw(0..3, 0..1);
+                                pass.draw(0..3, start..start + 1);
                             }
                         }
                     }
