@@ -640,7 +640,7 @@ impl Component for GlassTabs {
                         corners: [round; 4],
                         blur: 3.0,
                         saturate: 1.0,
-                        mask: None,
+                        mask: Vec::new(),
                     });
                 }
                 s.fill(at, round, self.track_color());

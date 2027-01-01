@@ -366,6 +366,8 @@ impl GlassTabBar {
             ],
             scale: 1.0,
             stretched: f.scale,
+            // (The canvas hangs on the bar's own left edge, which may lie between two px.)
+            aside: [(self.rect().w - size.w) / 2.0, 0.0],
         })
     }
 
