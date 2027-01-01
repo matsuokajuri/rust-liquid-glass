@@ -1,25 +1,63 @@
-//! 玻璃用的是哪种料：数值照搬 liquid-glass 的 glass-surface.tsx（其中 `FROSTED` 来自 unzoid 的 Liquid Glass，
-//! 又以 ktiays 的 UiUi 和 IPR 为底，见 licenses/liquid-glass.txt）。
+//! Which glass the kit's components are made of, and its numbers: glass-surface.tsx.
+//!
+//! [`Surface::Hybrid`] is what the components are made of when nobody says. One that is given a
+//! `tint`, `blur` or `optics` is [`Surface::Liquid`] then: those are that glass's. The lens that moves over Tabs is
+//! the clear glass of `liquid`, that of Tab Bar is `frosted`'s, and on a dark page the light on the glass is
+//! that of `liquid`, and a Card is its Card, line and all.
+//!
+//! `frosted` is the regular material of moerat's Liquid Glass (<https://github.com/unzoid/liquid-glass>,
+//! `core/material.ts` and its shaders at 918891d): the numbers below are its own, taken as they
+//! stand, and so is the way the shader draws them (the `face` functions in lens.wgsl). It builds on
+//! ktiays's UiUi and IPR. Do not tune them casually. Its notice:
+//!
+//! ```text
+//! MIT License
+//! Copyright (c) 2026 Glass HQ
+//! Copyright (c) 2026 unzoid
+//! Copyright (c) 2026 ktiays (UiUi)
+//! Copyright (c) 2025-2026 ktiays (IPR)
+//! Copyright (c) 2024-Present ktiays (Respring)
+//!
+//! Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+//! and associated documentation files (the "Software"), to deal in the Software without
+//! restriction, including without limitation the rights to use, copy, modify, merge, publish,
+//! distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+//! Software is furnished to do so, subject to the following conditions:
+//!
+//! The above copyright notice and this permission notice shall be included in all copies or
+//! substantial portions of the Software.
+//!
+//! THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+//! BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+//! NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+//! DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+//! OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+//! ```
 
 use super::spring::{lerp, unit};
 use super::view::{Cast, Face, Frame, Rgb};
 
+/// The look only: a component moves, answers the keyboard and is used in the same way on any.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Surface {
-    /// 透亮，边上弯得深。
+    /// The kit's own glass: clear, bent deep at the rim, lit from the side.
     Liquid,
-    /// 奶白的磨砂。
+    /// A soft, milky glass: what lies behind is blurred, its tones are drawn towards white (black on a
+    /// dark page), and the light comes from straight above.
     Frosted,
-    /// 磨砂，边上的光更亮，跟着鼠标走。
+    /// `Frosted` with a brighter light on its rim, which comes from the side the pointer is on. On a dark
+    /// page it is darker.
     #[default]
     Hybrid,
-    /// 不糊、不染，只弯。
+    /// For a card alone: no frost and no tone at all, only the bend, a split of the colours at the
+    /// rim, and the light. It is the other material of the same source.
     Clear,
 }
 
-/// 磨砂的糊度。
+/// The frost of `frosted`, in CSS px.
 pub const FROST: f64 = 10.0;
 
+/// The face's tone (`lift`, `gain` and `curve`), and its light: shine, sheen, the hairline and its cap.
 struct Tone {
     gamma: f64,
     lift: f64,
@@ -46,6 +84,7 @@ const DARK: Tone = Tone {
     line: [0.275, 0.0825, 0.46, 0.0],
 };
 
+/// The drop shadow: how far down, its deviation and its strength, under a control, a panel and glass that floats.
 const fn cast(y: f64, sigma: f64, alpha: f64) -> Cast {
     Cast { y, sigma, alpha }
 }
@@ -54,19 +93,47 @@ const PANEL: Cast = cast(8.0, 12.0, 0.06);
 const FLOATING: Cast = cast(8.0, 24.0, 0.12);
 const FLOATING_DARK: Cast = cast(8.0, 24.0, 0.18);
 
-/// `Clear`：弯多宽、拉多远、颜色分多开，边上的光。
+/// `clear`, where it is not `frosted`: how wide its bend is (a share of the shorter side), how far it
+/// pulls at most, how far the colours part, and its light.
 const BARE: [f64; 3] = [0.36, 1.3, 0.22];
 const BARE_LIGHT: [f64; 4] = [0.165, 0.099, 0.34, 0.3];
 const BARE_DARK: [f64; 4] = [0.22, 0.0825, 0.34, 0.0];
 
-/// 暗色页面上打开的面板（菜单、对话框）铺的底色和浓度。
+/// What opens over a dark page (a menu, a popover, a toast, a dialog, an accordion) is tinted so
+/// that it is the colour of the controls it opens from: this grey at this cover.
+/// It is a flat tint, not a face: it shows a dark page as light as `hybrid`'s dark face does, and a
+/// white one dark enough for white text (4.5:1).
 pub const PANEL_DARK: (Rgb, f64) = ([0.2, 0.2, 0.2], 0.7);
+/// The same beside `liquid` controls, whose dark tint is black.
+pub const PANEL_DARK_LIQUID: (Rgb, f64) = ([0.0, 0.0, 0.0], 0.6);
+
+/// The dark tint of a surface that opens over the page, by the glass the controls around it are made of.
+pub fn panel_dark(around: Surface) -> (Rgb, f64) {
+    if around == Surface::Liquid {
+        PANEL_DARK_LIQUID
+    } else {
+        PANEL_DARK
+    }
+}
 
 pub fn luminance([r, g, b]: Rgb) -> f64 {
     0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
-/// 磨砂卡片的边线，给自己另有样子的玻璃用（对话框、下拉列表）。
+/// The labels a strong colour calls for, whatever is behind it: light ones (`true`) on a dark or vivid
+/// colour, dark ones on a pale one; `None` for a faint colour, or one between the two.
+pub fn labels_on(color: Rgb, alpha: f64) -> Option<bool> {
+    let luma = luminance(color);
+    match luma {
+        _ if alpha < 0.45 => None,
+        l if l < 0.52 => Some(true),
+        l if l > 0.78 => Some(false),
+        _ => None,
+    }
+}
+
+/// The frame of a frosted Card, for glass with a look of its own (a Dialog, the list that opens
+/// out of a Select): the light on its rim and the line outside it.
 pub fn frame(dark: bool, body: f64) -> Frame {
     let [shine, sheen, hairline, hairline_cap] = if dark { DARK.line } else { LIGHT.line };
     Frame {
@@ -78,13 +145,16 @@ pub fn frame(dark: bool, body: f64) -> Frame {
     }
 }
 
-/// 这么大的一块玻璃的面。
+/// The face of glass this large (`faceOf`). `amount`: how much of the material there is, on `frosted`.
+/// `floating`: it stands off the page (a tab bar), and casts the deeper shadow.
 pub fn face(kind: Surface, size: [f64; 2], dark: bool, floating: bool, amount: f64) -> Face {
     let tone = if dark { DARK } else { LIGHT };
     let shorter = size[0].min(size[1]).max(1.0);
     let panel = unit((shorter - 64.0) / 96.0);
     let hybrid = kind == Surface::Hybrid;
     let bare = kind == Surface::Clear;
+    // More or less of the material than it has as it is: its frost, its lift on a light page, its
+    // range and its saturation.
     let more = if kind == Surface::Frosted {
         unit(amount) - 0.5
     } else {
@@ -139,9 +209,35 @@ pub fn face(kind: Surface, size: [f64; 2], dark: bool, floating: bool, amount: f
         made.split = BARE[2];
     }
     if hybrid && dark {
+        // Its body stays darker over bright colour, so that white text reads there, the light is the
+        // kit's own, and the face draws no line around itself.
         (made.gain, made.curve) = (0.62, 0.34);
         made.kit_light = Some(0.6);
         made.hairline = 0.0;
     }
     made
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_strong_colour_says_which_labels_read_on_it() {
+        assert_eq!(labels_on([0.0, 0.53, 1.0], 0.7), Some(true));
+        assert_eq!(labels_on([1.0, 0.95, 0.6], 0.7), Some(false));
+        assert_eq!(labels_on([0.0, 0.53, 1.0], 0.25), None);
+        assert_eq!(labels_on([0.65, 0.65, 0.65], 0.9), None);
+    }
+
+    #[test]
+    fn half_the_material_is_the_material_as_it_is() {
+        for dark in [false, true] {
+            let made = face(Surface::Frosted, [260.0, 180.0], dark, false, 0.5);
+            assert_eq!(made.frost, None);
+            assert_eq!(made.gain, if dark { 0.83 } else { 0.55 });
+            let all = face(Surface::Frosted, [260.0, 180.0], dark, false, 1.0);
+            assert!(all.frost == Some(14.0) && all.gain < made.gain);
+        }
+    }
 }

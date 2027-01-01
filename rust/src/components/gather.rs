@@ -806,6 +806,7 @@ impl Own for Shown {
         behind: &wgpu::TextureView,
         matrix: Matrix,
         size: [u32; 2],
+        _pictures: &[wgpu::TextureView],
     ) {
         let mut held = self.field.lock().unwrap_or_else(PoisonError::into_inner);
         let format = page.texture().format();
