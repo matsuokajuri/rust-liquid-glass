@@ -4,7 +4,9 @@
 
 use std::f64::consts::TAU;
 
-use super::layer::Host;
+use super::css::{EASE_OUT, QUICK_OUT};
+use super::layer::{Host, fixed};
+use super::place::{Side, Spot};
 use super::press::Stretch;
 pub use super::scene::Rect;
 use super::spring::{
@@ -149,6 +151,21 @@ pub struct Panel {
     pub radius: f64,
     pub list: Rect,
     pub items: usize,
+    /// Where it is placed against its control, on every frame. `None`: `at` and `list` are set by hand.
+    pub spot: Option<Spot>,
+}
+
+impl Panel {
+    /// A surface of this size, whose list lies at `list` in it. (The list's box is read as the browser gives it, in whole px.)
+    pub fn new(size: [f64; 2], radius: f64, list: Rect, items: usize, spot: Spot) -> Self {
+        Self {
+            at: Rect::new(0.0, 0.0, size[0], size[1]),
+            radius,
+            list: Rect::new(whole(list.x), whole(list.y), whole(list.w), whole(list.h)),
+            items,
+            spot: Some(spot),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -225,6 +242,14 @@ pub struct Popup {
     out: f64,
     /// Back in the control: the surface may leave the page.
     pub gone: bool,
+    /// The control's box as it is now, and the height it had on the frame before: UI SDK writes that one on the
+    /// surface (`--anchor-height`) after the glass has been drawn.
+    anchor: Option<Rect>,
+    tall: f64,
+    /// The side the surface landed on.
+    pub side: Side,
+    /// How far the surface on the page is from where its glass was worked out (the lag of `--anchor-height`).
+    pub slip: f64,
     /// `data-glass-label=in`: seconds since the letters of a morphing control's label began to come back.
     spelt: Option<f64>,
 }
@@ -249,6 +274,10 @@ pub struct Carry {
     pub out: f64,
     /// Seconds since the first item started to come in.
     pub items: f64,
+    /// `data-glass-arriving`: the items still rise into place, and the list shows nothing past its own box.
+    pub arriving: bool,
+    /// `data-glass-morphing`: the label is on its way out or gone, its letters and icons at once.
+    pub morphing: bool,
     /// The shadow under the surface: its box, its corners, its opacity.
     pub shadow: Option<(Rect, f64, f64)>,
 }
@@ -268,6 +297,8 @@ impl Default for Carry {
             soft: 0.0,
             out: 0.0,
             items: 0.0,
+            arriving: false,
+            morphing: false,
             shadow: None,
         }
     }
@@ -291,11 +322,11 @@ pub fn lit(a: f64) -> Option<(f64, [f64; 2])> {
 pub fn letter(t: f64, place: usize, delay: f64, quick: bool) -> [f64; 3] {
     let t = t - delay;
     let (long, curve) = if quick {
-        (0.25, [0.23, 1.0, 0.32, 1.0])
+        (0.25, QUICK_OUT)
     } else {
-        (0.4, [0.0, 0.0, 0.58, 1.0])
+        (0.4, EASE_OUT)
     };
-    let k = ease(curve, unit((t - place as f64 * 0.01) / long));
+    let k = curve.at((t - place as f64 * 0.01) / long);
     [k, 10.0 * (1.0 - k), k]
 }
 
@@ -309,27 +340,6 @@ pub fn spelling(count: usize, delay: f64, quick: bool) -> f64 {
 /// `6 × (1 − it)` px below its place.
 pub fn arrived(items: f64, place: usize) -> f64 {
     unit((items - (place as f64).min(LAST_STAGGERED_PLACE) * gooey::ITEMS_GAP) / gooey::ITEMS_FADE)
-}
-
-/// CSS `cubic-bezier()`.
-pub fn ease([x1, y1, x2, y2]: [f64; 4], x: f64) -> f64 {
-    let at = |a: f64, b: f64, t: f64| {
-        let u = 1.0 - t;
-        3.0 * u * u * t * a + 3.0 * u * t * t * b + t * t * t
-    };
-    if x <= 0.0 || x >= 1.0 {
-        return unit(x);
-    }
-    let (mut lo, mut hi) = (0.0, 1.0);
-    for _ in 0..48 {
-        let mid = f64::midpoint(lo, hi);
-        if at(x1, x2, mid) < x {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    at(y1, y2, f64::midpoint(lo, hi))
 }
 
 fn reveal_end(place: f64) -> f64 {
@@ -407,7 +417,7 @@ impl Popup {
     }
 
     fn max_scale(&self) -> f64 {
-        1.0 + (2.0 * MAX_GROW_PX) / self.host.map_or(1.0, |h| h.w).max(1.0)
+        1.0 + (2.0 * MAX_GROW_PX) / self.host.map_or(1.0, |h| whole(h.w)).max(1.0)
     }
 
     fn morphs(&self) -> bool {
@@ -436,7 +446,7 @@ impl Popup {
             self.glow_spread = Spring::at(0.0);
         }
         self.glow_at = at;
-        self.glow_small = smallness(host.w, host.h);
+        self.glow_small = smallness(whole(host.w), whole(host.h));
         let t = self.glow_tune();
         let more = gain * if in_list { t.select } else { 1.0 };
         self.glow_level = (self.glow.x.max(0.0) + more).min(t.stack);
@@ -848,6 +858,7 @@ impl Popup {
 
     /// One step; true while anything still moves.
     pub fn step(&mut self, dt: f64, still: bool) -> bool {
+        self.tall = self.anchor.map_or(self.tall, |a| a.h);
         let snap = still || (self.wanted != self.was_open && self.by_key);
         self.was_open = self.wanted;
         if std::mem::take(&mut self.late) {
@@ -855,6 +866,49 @@ impl Popup {
         }
         let morphing = self.advance(dt, snap);
         self.step_swell(dt, snap) || morphing
+    }
+
+    /// The control as it stands on the page: swollen, pulled.
+    pub fn anchor(&self, stretch: Stretch) -> Option<Rect> {
+        let h = self.host?;
+        let [x, y] = h.middle();
+        let even = stretch.sx == 1.0 && stretch.sy == 1.0;
+        let scale = |k: f64| {
+            let g = self.grow();
+            if even { fixed(g, 4) } else { fixed(g * k, 5) }
+        };
+        let (w, t) = (h.w * scale(stretch.sx), h.h * scale(stretch.sy));
+        Some(Rect::new(
+            x + fixed(stretch.x, 3) - w / 2.0,
+            y + fixed(stretch.y, 3) - t / 2.0,
+            w,
+            t,
+        ))
+    }
+
+    /// Puts the surface where its control is now.
+    pub fn settle(&mut self, stretch: Stretch, window: [f64; 2], dpr: f64) {
+        let Some(anchor) = self.anchor(stretch) else {
+            return;
+        };
+        if self.anchor.replace(anchor).is_none() {
+            self.tall = anchor.h;
+        }
+        let tall = self.tall;
+        let Some((p, spot)) = self
+            .panel
+            .as_mut()
+            .and_then(|p| Some((p.spot?, p)))
+            .map(|(s, p)| (p, s))
+        else {
+            return;
+        };
+        let size = [p.at.w, p.at.h];
+        let (at, side) = spot.place(anchor, tall, size, window, dpr);
+        p.list.x += at.x - p.at.x;
+        p.list.y += at.y - p.at.y;
+        (p.at, self.side) = (at, side);
+        self.slip = spot.shift(side, anchor.h, size[1]) - spot.shift(side, tall, size[1]);
     }
 
     /// `readColours`: what covers the control and the surface, and whether they read as dark.
@@ -903,11 +957,19 @@ impl Popup {
     pub fn measure(&mut self, stretch: Stretch) -> Option<Shape> {
         let host = self.host?;
         let sc = ((self.sw_scale().x * 1e4).round() / 1e4).max(0.5);
+        // At rest the glass is as large as its control measures; swollen or pulled it is drawn at the control's
+        // size without that, which the browser gives in whole px (`offsetWidth`).
+        let rests = sc == 1.0 && stretch.sx == 1.0 && stretch.sy == 1.0;
+        let [w, h] = if rests {
+            [host.w, host.h]
+        } else {
+            [whole(host.w), whole(host.h)]
+        };
         let a = Rect {
-            x: host.x + stretch.x,
-            y: host.y + stretch.y,
-            w: host.w,
-            h: host.h,
+            x: host.x + stretch.x + (host.w - w) / 2.0,
+            y: host.y + stretch.y + (host.h - h) / 2.0,
+            w,
+            h,
         };
         if a.w < 2.0 || a.h < 2.0 {
             return None;
@@ -1410,6 +1472,10 @@ impl Popup {
             sway: s.sway,
             out: self.out,
             items: self.reveal.min(shown),
+            arriving: self.opening == Opening::Stretch
+                && self.panel.is_some()
+                && (self.wanted || self.rewind.is_some())
+                && self.reveal < shown,
             spelt: self.spelt,
             ..Carry::default()
         };
@@ -1432,7 +1498,7 @@ impl Popup {
                 } else {
                     0.0
                 };
-                k.label = 1.0 - away;
+                (k.label, k.morphing) = (1.0 - away, away > 0.0);
                 k.label_blur = menu::LABEL_BLUR * away;
                 let (Some((g, along_y, dir)), Some(l)) = (s.grown, list) else {
                     return k;
@@ -1462,6 +1528,7 @@ impl Popup {
             }
             Opening::Morph => {
                 k.label = 1.0 - smooth(0.0, morph::LABEL_OUT, s.t);
+                k.morphing = k.label < 1.0;
                 // The light reaches what lies on the glass too, as strong as it is there.
                 let lit_at = |x: f64, y: f64| {
                     s.lit.as_ref().map_or(0.0, |l| {
@@ -1540,6 +1607,11 @@ fn fit_in(g: Shaped, [ox, oy]: [f64; 2], [w, h]: [f64; 2]) -> f64 {
         }
     }
     lo
+}
+
+/// Whole px, as `offsetWidth` gives a length.
+fn whole(v: f64) -> f64 {
+    (v + 0.5).floor()
 }
 
 fn smallness(w: f64, h: f64) -> f64 {

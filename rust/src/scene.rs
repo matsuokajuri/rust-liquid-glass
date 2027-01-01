@@ -136,6 +136,9 @@ pub struct Group {
     pub blur: f64,
     pub brightness: f64,
     pub saturate: f64,
+    /// `drop-shadow(0 0 … rgb(255 255 255 / …))`: a white bloom under what is in the group, blurred by this deviation
+    /// (the group's own px), this opaque.
+    pub bloom: Option<[f64; 2]>,
     /// Nothing shows outside it. In the group's own px.
     pub clip: Option<(Rect, Corners)>,
     /// `clip-path: path()`, in the group's own px.
@@ -152,6 +155,7 @@ impl Default for Group {
             blur: 0.0,
             brightness: 1.0,
             saturate: 1.0,
+            bloom: None,
             clip: None,
             path: None,
             mask: None,
