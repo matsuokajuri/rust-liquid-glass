@@ -126,6 +126,65 @@ fn spots(m: vec4<f32>, p: vec2<f32>) -> array<vec4<f32>, 2> {
     return array(p.x + m.x * x + m.z * y, p.y + m.y * x + m.w * y);
 }
 
+// How much of a pixel a line covers as Skia draws it on a canvas, by four samples: a box for each piece, a fan of
+// straight edges on the outside of each corner, and a whole turn of them around either end, which begins straight above
+// and below. All in device px; the GPU has the corners of its triangles on a grid of 256 to the px.
+fn lined(m: vec4<f32>, t: vec2<f32>, px: vec2<f32>, at: u32, count: u32, r: f32, turns: f32) -> f32 {
+    let s = spots(vec4(1.0, 0.0, 0.0, 1.0), px);
+    let one = vec2(m.x, m.w);
+    let half_ = PI * 0.5;
+    var all_ = vec4<bool>(false);
+    let steps = max(ceil(PI * turns), 1.0);
+    for (var end = 0; end < 2; end++) {
+        let c = (point(at, select(0u, count - 1u, end == 1)) - t) / one;
+        if distance(c, px) > r + 2.0 { continue; }
+        var inside = vec4<bool>(true);
+        for (var k = 0.0; k < 2.0 * steps; k += 1.0) {
+            let a = half_ + k * PI / steps;
+            inside &= within(s, fine(c + r * turned(a)), fine(c + r * turned(a + PI / steps)));
+        }
+        all_ |= inside;
+    }
+    var before = vec2(0.0);
+    for (var k = 1u; k < count; k++) {
+        let a = (point(at, k - 1u) - t) / one;
+        let b = (point(at, k) - t) / one;
+        let long = distance(a, b);
+        if long < 1e-6 { continue; }
+        let way = (b - a) / long;
+        let n = r * vec2(-way.y, way.x);
+        let c = array(fine(a - n), fine(b - n), fine(b + n), fine(a + n));
+        all_ |= within(s, c[0], c[1]) & within(s, c[1], c[2]) & within(s, c[2], c[3]) & within(s, c[3], c[0]);
+        let turn = before.x * way.y - before.y * way.x;
+        if turn != 0.0 && distance(a, px) <= r + 2.0 {
+            let side = sign(turn);
+            let from_ = atan2(-side * before.x, side * before.y);
+            let angle = acos(clamp(dot(before, way), -1.0, 1.0)) * side;
+            let parts = max(ceil(abs(angle) * turns), 1.0);
+            for (var j = 0.0; j < parts; j += 1.0) {
+                // (Clockwise, whichever way the line turns.)
+                let u = fine(a + r * turned(from_ + angle * select(j + 1.0, j, side > 0.0) / parts));
+                let v = fine(a + r * turned(from_ + angle * select(j, j + 1.0, side > 0.0) / parts));
+                all_ |= within(s, u, v) & within(s, v, fine(a)) & within(s, fine(a), u);
+            }
+        }
+        before = way;
+    }
+    return dot(select(vec4(0.0), vec4(0.25), all_), vec4(1.0));
+}
+const PI: f32 = 3.14159265;
+fn turned(angle: f32) -> vec2<f32> {
+    return vec2(cos(angle), sin(angle));
+}
+fn fine(p: vec2<f32>) -> vec2<f32> {
+    return round(p * 256.0) / 256.0;
+}
+// Which of the samples are on the inside of an edge that goes round clockwise, as seen with y downwards.
+fn within(s: array<vec4<f32>, 2>, a: vec2<f32>, b: vec2<f32>) -> vec4<bool> {
+    let e = b - a;
+    return e.x * (s[1] - a.y) - e.y * (s[0] - a.x) >= vec4(0.0);
+}
+
 // What the clips and masks around a shape leave of it. Each is four vec4: matrix; shift, kind, the next one; box;
 // corners. A path (1) has where its points stand and how many in place of the box. A mask (2) has the numbers of its
 // paint in place of the corners, and a fifth: the kind of paint, where its stops stand, how many.
@@ -267,7 +326,8 @@ fn fs(q: Quad) -> @location(0) vec4<f32> {
             if more.y > 0.5 { return color * (c.a * here); }
             return c * (color.a * here);
         }
-        // A line through points, round at its ends and corners.
+        // A line through points, round at its ends and corners. more.y: it is painted on a canvas, with so many edges to a
+        // radian.
         case 5u: {
             let at = u32(extra.x);
             let count = u32(more.w);
@@ -283,6 +343,7 @@ fn fs(q: Quad) -> @location(0) vec4<f32> {
             let far = sqrt(least);
             let one = along(m, select(vec2(1.0, 0.0), out / max(far, 1e-9), far > 1e-9));
             if more.x < one { return color * (min(clamp(0.5 - (far - more.x * 0.5) / one, 0.0, 1.0), more.x / one) * keep); }
+            if more.y > 0.0 { return color * (lined(m, t.xy, px, at, count, more.x * 0.5 / m.x, more.y) * keep); }
             let s = spots(m, p);
             var all_ = vec4(1e12);
             for (var i = 1u; i < max(count, 2u); i++) {

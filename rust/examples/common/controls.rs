@@ -354,6 +354,7 @@ pub fn replay<C: Component>(
     for (k, entry) in log.iter().enumerate() {
         let t = n(&entry[0]) / 1000.0;
         let kind = entry[1].as_str().unwrap_or("");
+        before(parts, entry);
         if t > now + 1e-9 && matches!(kind, "tick" | "draw" | "paint" | "state") {
             now = t;
             let moving = frame(&mut e, parts, now);
@@ -424,7 +425,6 @@ pub fn replay<C: Component>(
             }
             "shot" => {}
             _ => {
-                before(parts, entry);
                 e.clock = t;
                 if let Some(event) = event(entry) {
                     for part in parts.iter_mut() {

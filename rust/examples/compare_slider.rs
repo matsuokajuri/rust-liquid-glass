@@ -96,23 +96,18 @@ fn main() {
             })
             .collect();
         let log = told["log"].as_array().expect("log");
+        let solid = |l: &&Value| l[1] == "state" && l[2][0]["style"]["outlineStyle"] == "solid";
+        let mut ringed = log.iter().find(solid).map(|l| n(&l[0]));
         off += controls::replay(
             &path,
             &told,
             &mut sliders,
             RangeSlider::canvas,
             |sliders, entry| {
-                // Only the first is reached with the Tab key here, and it is one that shows its focus.
-                if entry[1] == "keydown" && entry[5] == "Tab" {
+                // Only the first is given the keyboard here, and it is one that shows its focus.
+                if ringed.is_some_and(|at| n(&entry[0]) >= at) {
+                    ringed = None;
                     sliders[0].focus(true);
-                }
-                // The page scrolls under its keys, and what is on it goes along.
-                if entry[1] == "scroll" {
-                    let t = n(&entry[0]);
-                    let next = log.iter().find(|l| l[1] == "state" && n(&l[0]) >= t);
-                    for (i, s) in sliders.iter_mut().enumerate() {
-                        s.at[1] = next.map_or(s.at[1], |l| controls::px(&l[2][i]["at"][1]));
-                    }
                 }
             },
             |seen, ms, el, s| {

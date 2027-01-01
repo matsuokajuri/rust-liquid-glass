@@ -369,6 +369,13 @@ fn canvas_chords(corners: [f64; 4], m: &Matrix) -> f32 {
     n.log2().ceil().clamp(0.0, 5.0).exp2() as f32
 }
 
+/// Into how many straight edges it cuts a radian of the round ends and corners of a line, for the same quarter
+/// (`CalcNumRadialSegmentsPerRadian`).
+fn canvas_turns(width: f64, m: &Matrix) -> f32 {
+    let radius = (width / 2.0 * grown(m)).max(1e-3);
+    (0.5 / (1.0 - 0.25 / radius).max(-1.0).acos()).min(32.0) as f32
+}
+
 /// What a list is being painted for.
 #[derive(Clone, Copy)]
 struct Walk<'a> {
@@ -1358,7 +1365,12 @@ impl Painter {
                         .fold(NOWHERE, |r, p| join(r, [p[0], p[1], p[0], p[1]]));
                     let r = Rect::new(all[0], all[1], all[2] - all[0], all[3] - all[1])
                         .grown(width / 2.0);
-                    let more = [*width as f32, 0.0, 0.0, points.len() as f32];
+                    let turns = if w.page {
+                        0.0
+                    } else {
+                        canvas_turns(*width, &place.matrix)
+                    };
+                    let more = [*width as f32, turns, 0.0, points.len() as f32];
                     let it = self.shape(
                         5,
                         &r,
