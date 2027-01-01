@@ -323,7 +323,10 @@ pub fn run<P: Part>(
     let views = told["views"].as_array().expect("views");
     let log = trace.log();
     let start = log.iter().position(|l| l[1] == "tick").unwrap_or(0);
-    let first = log.get(start).map_or(0.0, |l| n(&l[0])) / 1000.0;
+    // (Counted from shortly before the recording: a hold of three frames lasts 50 ms only to the last bits, and there are
+    // enough of them for small numbers alone.)
+    let zero = log.get(start).map_or(0.0, |l| n(&l[0])) - 8192.0;
+    let first = 8.192;
     let flows = flowing(log.get(start + 1..).unwrap_or(&[]));
     let mut parts = Vec::new();
     let mut ids = BTreeMap::new();
@@ -393,7 +396,7 @@ pub fn run<P: Part>(
                 }
             }
             "tick" => {
-                let (moving, scene) = frame(&mut engine, &mut parts, ms / 1000.0);
+                let (moving, scene) = frame(&mut engine, &mut parts, (ms - zero) / 1000.0);
                 // (The state is there when it has changed: else it is still the one before.)
                 let mut rest = log[i + 1..].iter().take_while(|l| l[1] != "tick");
                 if let Some(l) = rest.find(|l| l[1] == "state") {
@@ -411,7 +414,7 @@ pub fn run<P: Part>(
                 if let Some(shots) = &mut shots {
                     let rest = log[i + 1..].iter().take_while(|l| l[1] != "tick");
                     let shot = rest.filter(|l| l[1] == "shot").find_map(|l| l[2].as_str());
-                    shots.frame(scene, &engine, ms / 1000.0, moving, shot);
+                    shots.frame(scene, &engine, (ms - zero) / 1000.0, moving, shot);
                 }
             }
             "draw" => {
