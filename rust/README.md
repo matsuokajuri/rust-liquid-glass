@@ -64,7 +64,7 @@ The code of every component is here. A component without numbers has not been me
 
 ## Where the original takes things from
 
-The original says in its source what it owes to others, all of it MIT. The same goes for this port: [unzoid/liquid-glass](https://github.com/unzoid/liquid-glass) (the frosted material, the motion of the Tab Bar), [Glass-HQ/liquid-glass](https://github.com/Glass-HQ/liquid-glass), [Liquid Glass Studio](https://github.com/iyinchao/liquid-glass-studio) (the fusion of two glasses), [Glisse](https://github.com/0kzh/glisse) (the bend at the rim), glimm by Noman Ijaz (the lean of the page, the band of Sweep), Distortion Waves by Jakub Antalik (the wave of Sweep), Arc UI (the look of Carousel and Date Reel), Chánh Đại's Apple Carousel and Apple Accordion, the spinning counter of Transitions.dev, Hugeicons (play and pause), and UI SDK (behaviour, placement, sums).
+The original says in its source what it owes to others. The same goes for this port, which keeps the notices it found there: [unzoid/liquid-glass](https://github.com/unzoid/liquid-glass) (the frosted material, the motion of the Tab Bar), [Glass-HQ/liquid-glass](https://github.com/Glass-HQ/liquid-glass), [Liquid Glass Studio](https://github.com/iyinchao/liquid-glass-studio) (the fusion of two glasses), [Glisse](https://github.com/0kzh/glisse) (the bend at the rim), glimm by Noman Ijaz (the lean of the page, the band of Sweep), Distortion Waves by Jakub Antalik (the wave of Sweep), Arc UI (the look of Carousel and Date Reel), Chánh Đại's Apple Carousel and Apple Accordion, HorizonX's Glass Edge Slider (the bend at the ends of Carousel), the spinning counter of Transitions.dev, Hugeicons (play and pause), and UI SDK (behaviour, placement, sums).
 
 ## Licence
 
