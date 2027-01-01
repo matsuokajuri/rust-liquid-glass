@@ -2765,10 +2765,10 @@ fn borne(r: &Rect, b: &Borne, grid: f64, dpr: f64, size: [u32; 2]) -> (Rect, [f6
         let y = r.y + off(r.y, b.to[1]) * b.by[1];
         return (Rect::new(x, y, r.w, r.h), [0.0; 4]);
     }
-    // Chrome keeps a canvas of fewer px than this in memory, not on the GPU, and paints it with the rest of its host.
+    // Chrome paints a canvas of fewer px than this with the rest of its host; a larger one is a layer by itself.
     // What is scaled is painted half as large again as the page, so as not to be painted anew at every step, and as
     // large as the page once it is smaller than that.
-    if b.by == [1.0; 2] || u64::from(size[0]) * u64::from(size[1]) >= 257 * 256 {
+    if b.by == [1.0; 2] || u64::from(size[0]) * u64::from(size[1]) >= 40_000 {
         return (*r, [0.0; 4]);
     }
     let [x, y] = b.by.map(|k| k / (dpr * if k > 1.0 { 1.5 } else { 1.0 }));
@@ -3083,6 +3083,24 @@ mod tests {
         assert_eq!(snapped(&r, 2.0), Rect::new(160.5, 20.5, 120.5, 80.0));
         assert_eq!(border(1.0, 1.5), 1.0 / 1.5);
         assert_eq!(border(0.2, 2.0), 0.5);
+    }
+
+    #[test]
+    fn a_canvas_in_a_host_that_is_scaled_lies_where_a_browser_has_it() {
+        // (A fraction of a px that undoes the host's is cut off at 64ths.)
+        assert_eq!((laid(3.3, 0.0), laid(3.0, 0.01)), (3.3, 192.0 / 64.0));
+        let r = Rect::new(10.0, 20.0, 81.0, 120.0);
+        let by = |k: f64| Borne {
+            to: [0.0; 2],
+            by: [k; 2],
+            at: [26.0, 56.0],
+        };
+        let small = |k: f64| borne(&r, &by(k), 2.0, 2.0, [162, 240]);
+        assert_eq!(small(1.0), (r, [0.0; 4]));
+        assert_eq!(small(1.02), (r, [0.34, 0.34, 26.0, 56.0]));
+        assert_eq!(small(0.98), (r, [0.49, 0.49, 26.0, 56.0]));
+        // A large one is a layer by itself.
+        assert_eq!(borne(&r, &by(1.02), 2.0, 2.0, [354, 266]), (r, [0.0; 4]));
     }
 
     #[test]

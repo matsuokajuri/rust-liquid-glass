@@ -83,3 +83,52 @@ impl Component for GlassDropdownMenu {
         self.menu.paint(engine, scene);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::Words;
+
+    fn rows() -> Vec<Row> {
+        let words = |says: &str| Words::whole(0, [60.0, 22.5], says);
+        vec![Row::item(words("Copy")), Row::item(words("Paste"))]
+    }
+
+    /// The surface's box once it is open and at rest.
+    fn opened(mut m: GlassDropdownMenu, on: [f64; 2]) -> Rect {
+        let mut e = Engine::default();
+        (e.dpr, e.window) = (1.0, [900.0, 700.0]);
+        for event in [Event::Move(on), Event::Down(on), Event::Up(on)] {
+            e.frame_with(0.0, &mut [&mut m]);
+            m.event(&event, &mut e);
+        }
+        for i in 1..=300 {
+            e.frame_with(f64::from(i) * 0.01, &mut [&mut m]);
+        }
+        assert!(m.menu.is_open());
+        m.menu.opener.sheet(&e).unwrap()
+    }
+
+    #[test]
+    fn it_hangs_below_its_button_or_lies_over_it() {
+        let face = || vec![Piece::Icon(0, 1.0)];
+        let menu = || GlassDropdownMenu::new(1, 2, [300.0, 200.0], face(), rows());
+        let button = menu().menu.opener.at;
+        let below = opened(menu(), button.middle());
+        assert_eq!(below.y, button.bottom() + OFF);
+        assert!((below.middle()[0] - button.middle()[0]).abs() < 1.0);
+        let over = opened(menu().over(Over::Center), button.middle());
+        assert!((over.middle()[1] - button.middle()[1]).abs() < 1.0);
+        assert_eq!((over.w, over.h), (below.w, below.h));
+    }
+
+    #[test]
+    fn it_opens_out_of_a_whole_group_by_one_of_its_items() {
+        let group = Rect::new(300.0, 200.0, 200.0, 40.0);
+        let mut opener = Opener::new(1, 2, group, Opening::Stretch);
+        opener.button = Some(Rect::new(400.0, 200.0, 50.0, 40.0));
+        let m = GlassDropdownMenu::out_of(opener, Vec::new(), rows());
+        let sheet = opened(m, [425.0, 220.0]);
+        assert_eq!(sheet.y, group.bottom() + OFF);
+    }
+}
