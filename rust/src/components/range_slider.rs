@@ -521,12 +521,14 @@ pub(super) fn inside(at: &Rect, radius: f64, p: [f64; 2]) -> bool {
 
 /// `:focus-visible`: an outline of 2 px, this far from the box.
 pub(super) fn ring(at: &Rect, radius: f64, off: f64, scene: &mut Scene) {
-    scene.line(
-        at.grown(off + 2.0),
-        radius + off + 2.0,
-        2.0,
-        with_alpha(RING, 1.0),
-    );
+    let around = at.grown(off + 2.0);
+    // (That of a pill is one too, also where the box put on whole px is a little taller.)
+    let radius = if radius < at.w.min(at.h) / 2.0 {
+        radius + off + 2.0
+    } else {
+        around.w.min(around.h)
+    };
+    scene.line(around, radius, 2.0, with_alpha(RING, 1.0));
 }
 
 pub(super) const fn ink(dark: bool) -> [f64; 4] {

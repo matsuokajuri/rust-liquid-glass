@@ -1,6 +1,7 @@
 //! What a component paints on one frame: a list from back to front, in the page's CSS px.
 //! It says what CSS would paint, and no more; [`crate::painter`] draws it.
 
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use crate::engine::Id;
@@ -175,6 +176,15 @@ pub struct Group {
     pub path: Option<Outline>,
     /// `mask-image` over these boxes: only their alpha counts, multiplied where there are several (`mask-composite: intersect`).
     pub mask: Vec<(Rect, Paint)>,
+    /// It is an `<svg>`, and this is its box in the group's own px: as a browser does, it is put on whole px of the page,
+    /// and all that is in it with it.
+    pub svg: Option<Rect>,
+    /// The browser keeps a layer for it, as it does for what moves over a canvas: it is painted on whole px, and that
+    /// picture is laid where the matrix has it, smoothed.
+    pub layer: bool,
+    /// `clip` is a CSS `clip-path`: the browser leaves it between the px, where it puts the clip of a box
+    /// (`overflow: hidden`) on whole ones.
+    pub loose: bool,
 }
 
 impl Default for Group {
@@ -189,6 +199,9 @@ impl Default for Group {
             clip: None,
             path: None,
             mask: Vec::new(),
+            svg: None,
+            layer: false,
+            loose: false,
         }
     }
 }
@@ -217,6 +230,16 @@ pub enum Item {
     /// An open line through these points, with round caps and joins (an SVG or Canvas2D stroke).
     Stroke {
         points: Vec<[f64; 2]>,
+        width: f64,
+        color: Rgba,
+    },
+    /// An SVG path (its `d`) drawn as a line with round caps and joins. Its curves are cut as the browser cuts them for
+    /// the screen it is on, so every px of their edges is the browser's.
+    Drawn {
+        d: Cow<'static, str>,
+        /// Where the path's origin is, and how large its unit.
+        at: [f64; 2],
+        scale: f64,
         width: f64,
         color: Rgba,
     },

@@ -39,7 +39,10 @@ fn main() {
             .zip(given.as_array().expect("props"))
             .map(|(el, p)| {
                 let at = &el["at"];
-                let mut s = Switch::new([n(&at[0]), n(&at[1])], p["checked"] == true);
+                let mut s = Switch::new(
+                    [controls::px(&at[0]), controls::px(&at[1])],
+                    p["checked"] == true,
+                );
                 s.size = match p["size"].as_str() {
                     Some("sm") => Size::Sm,
                     Some("lg") => Size::Lg,

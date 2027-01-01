@@ -236,6 +236,11 @@ pub fn color(text: &str) -> [f64; 4] {
         .unwrap_or([0.0; 4])
 }
 
+/// A place in the page: the browser lays out in 64ths of a px, and a recording keeps four digits of them.
+pub fn px(v: &Value) -> f64 {
+    (n(v) * 64.0).round() / 64.0
+}
+
 /// What was painted beneath the glass: the calls of the original against our list.
 fn beneath(table: &mut Table, ms: f64, theirs: &Value, ours: &[Item]) {
     let calls: Vec<&Value> = theirs.as_array().into_iter().flatten().collect();
@@ -349,6 +354,7 @@ pub fn replay<C: Component>(
     for (k, entry) in log.iter().enumerate() {
         let t = n(&entry[0]) / 1000.0;
         let kind = entry[1].as_str().unwrap_or("");
+        before(parts, entry);
         if t > now + 1e-9 && matches!(kind, "tick" | "draw" | "paint" | "state") {
             now = t;
             let moving = frame(&mut e, parts, now);
@@ -419,7 +425,6 @@ pub fn replay<C: Component>(
             }
             "shot" => {}
             _ => {
-                before(parts, entry);
                 e.clock = t;
                 if let Some(event) = event(entry) {
                     for part in parts.iter_mut() {

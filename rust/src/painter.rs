@@ -14,6 +14,7 @@ use std::rc::Rc;
 use wgpu::{TextureFormat, TextureView};
 
 use crate::engine::{Engine, Id};
+use crate::path::{Cut, Path, per_radian};
 use crate::scene::{
     Group, Item, Matrix, Own, Owner, Paint, PictureId, Rect, Rgba, Scene, Sheet, Small,
 };
@@ -346,6 +347,69 @@ fn undone(m: &Matrix) -> Option<Matrix> {
 fn grown(m: &Matrix) -> f64 {
     let [a, b, c, d, ..] = m.0;
     (a * d - b * c).abs().sqrt()
+}
+
+/// Whether the one box lies in the other.
+fn holds(of: &Rect, on: &Rect) -> bool {
+    on.x >= of.x - 1e-6
+        && on.y >= of.y - 1e-6
+        && on.right() <= of.right() + 1e-6
+        && on.bottom() <= of.bottom() + 1e-6
+}
+
+/// Into how many chords Skia cuts each round corner of a box on a canvas: Wang's formula for the conic that a quarter
+/// of a circle is, to a quarter of a px, and then the next power of two. 0: it has none.
+fn canvas_chords(corners: [f64; 4], m: &Matrix) -> f32 {
+    let radius = corners.into_iter().fold(0.0, f64::max) * grown(m);
+    if radius <= 0.0 {
+        return 0.0;
+    }
+    let apart = std::f64::consts::SQRT_2;
+    let far = (4.0 * radius / apart - 1.0).max(0.0) * (2.0 - apart);
+    let n = ((4.0 * radius + far) / (2.0 * apart)).sqrt();
+    n.log2().ceil().clamp(0.0, 5.0).exp2() as f32
+}
+
+/// Into how many straight edges it cuts a radian of the round ends and corners of a line, for the same quarter
+/// (`CalcNumRadialSegmentsPerRadian`).
+fn turns(width: f64, m: &Matrix) -> f32 {
+    per_radian(width / 2.0 * grown(m)) as f32
+}
+
+/// The points of straight lines, and the ways between them (see [`Path::bends`]).
+fn straight(points: &[[f64; 2]]) -> Vec<[f64; 4]> {
+    let mut all: Vec<[f64; 4]> = Vec::with_capacity(points.len());
+    for p in points {
+        let Some(last) = all.last_mut() else {
+            all.push([p[0], p[1], 0.0, 0.0]);
+            continue;
+        };
+        let (x, y) = (p[0] - last[0], p[1] - last[1]);
+        if x.hypot(y) < 1e-9 {
+            continue;
+        }
+        let way = y.atan2(x);
+        last[3] = way;
+        all.push([p[0], p[1], way, way]);
+    }
+    all
+}
+
+/// A whole circle: Skia knows it for one and smooths its line by the distance, not by samples.
+fn circular(points: &[[f64; 4]]) -> bool {
+    let (Some(first), Some(last)) = (points.first(), points.last()) else {
+        return false;
+    };
+    let n = points.len() as f64 - 1.0;
+    if n < 16.0 || (first[0] - last[0]).hypot(first[1] - last[1]) > 1e-9 {
+        return false;
+    }
+    let sum = points[1..]
+        .iter()
+        .fold([0.0; 2], |s, p| [s[0] + p[0], s[1] + p[1]]);
+    let far = |p: &[f64; 4]| (p[0] - sum[0] / n).hypot(p[1] - sum[1] / n);
+    let radius = far(first);
+    radius > 0.0 && points.iter().all(|p| (far(p) / radius - 1.0).abs() < 1e-6)
 }
 
 /// What a list is being painted for.
@@ -1148,15 +1212,10 @@ impl Painter {
             .collect();
         self.small.truncate(all.len());
         for (i, s) in all.into_iter().enumerate() {
-            let size = [s.at.w, s.at.h].map(|v| (v * f.dpr).round().max(1.0) as u32);
-            let to = Matrix([
-                f64::from(size[0]) / s.at.w,
-                0.0,
-                0.0,
-                f64::from(size[1]) / s.at.h,
-                0.0,
-                0.0,
-            ]);
+            // (Its canvas has whole px and no more than 2 to a CSS px; what is painted on it keeps to the scale.)
+            let size = s.uniforms.uSize.map(|v| v.clamp(1.0, 8192.0) as u32);
+            let scale = f.dpr.min(2.0);
+            let to = Matrix([scale, 0.0, 0.0, scale, 0.0, 0.0]);
             let mark = self.book.mark();
             self.seen = Default::default();
             let mut sides = [self.blank.view.clone(), self.blank.view.clone()];
@@ -1261,7 +1320,36 @@ impl Painter {
                         i += 1;
                         continue;
                     }
-                    self.fill(&of, *corners, paint, &place, layer);
+                    // On a canvas, one right on top of another.
+                    if let (
+                        false,
+                        Paint::Flat(under),
+                        Some(Item::Fill(on, round, Paint::Flat(over))),
+                    ) = (w.page, paint, items.get(i))
+                        && *corners != [0.0; 4]
+                        && *round != [0.0; 4]
+                        && holds(&of, on)
+                    {
+                        let at = self.note(&[
+                            small([on.x, on.y, on.w, on.h]),
+                            small(fitted(on, *round)),
+                            premultiplied(*over, 1.0),
+                        ]);
+                        let corners = fitted(&of, *corners);
+                        let cut = canvas_chords(corners, &place.matrix);
+                        let it = self.shape(
+                            0,
+                            &of,
+                            corners,
+                            premultiplied(*under, 1.0),
+                            [cut, at, 0.0, 0.0],
+                            [0.0, place.opacity as f32],
+                        );
+                        self.put(it, &around(&place.matrix, &of), &place, layer, None);
+                        i += 1;
+                        continue;
+                    }
+                    self.fill(&of, *corners, paint, &place, layer, !w.page);
                 }
                 Item::Line(r, corners, width, color) => {
                     let r = snap(r);
@@ -1296,7 +1384,7 @@ impl Painter {
                     let cast = Rect::new(of.x + by[0], of.y + by[1], of.w, of.h).grown(grow);
                     if cast.w <= 0.0 || cast.h <= 0.0 {
                         if *inset {
-                            self.fill(&of, corners, &Paint::Flat(*color), &place, layer);
+                            self.fill(&of, corners, &Paint::Flat(*color), &place, layer, !w.page);
                         }
                         continue;
                     }
@@ -1325,25 +1413,20 @@ impl Painter {
                     width,
                     color,
                 } => {
-                    if points.is_empty() {
-                        continue;
+                    self.line(&straight(points), *width, *color, &place, layer);
+                }
+                Item::Drawn {
+                    d,
+                    at,
+                    scale,
+                    width,
+                    color,
+                } => {
+                    let by = grown(&place.matrix);
+                    let cut = Cut::Drawn(scale * by, width * by);
+                    for bends in Path::parse_as(d, cut).placed(*scale, *at).bends() {
+                        self.line(&bends, *width, *color, &place, layer);
                     }
-                    let at = self.points(points);
-                    let all = points
-                        .iter()
-                        .fold(NOWHERE, |r, p| join(r, [p[0], p[1], p[0], p[1]]));
-                    let r = Rect::new(all[0], all[1], all[2] - all[0], all[3] - all[1])
-                        .grown(width / 2.0);
-                    let more = [*width as f32, 0.0, 0.0, points.len() as f32];
-                    let it = self.shape(
-                        5,
-                        &r,
-                        [0.0; 4],
-                        premultiplied(*color, place.opacity),
-                        more,
-                        [at, 0.0],
-                    );
-                    self.put(it, &around(&place.matrix, &r), &place, layer, None);
                 }
                 Item::Glass(id) => {
                     let Some(m) = f_lens(w.f.engine, *id) else {
@@ -1528,14 +1611,24 @@ impl Painter {
         if g.opacity * place.opacity < if w.page { 1e-4 } else { 0.01 } {
             return;
         }
-        let matrix = place.matrix.then(&g.matrix);
+        let mut matrix = place.matrix.then(&g.matrix);
+        if let Some(r) = g.svg.filter(|r| w.page && r.w > 0.0 && r.h > 0.0) {
+            let to = snapped(&r, w.f.grid);
+            let [x, y] = [to.w / r.w, to.h / r.h];
+            matrix = matrix.then(&Matrix([x, 0.0, 0.0, y, to.x - r.x * x, to.y - r.y * y]));
+        }
         if undone(&matrix).is_none() {
             return;
         }
         let mut clipped = Place { matrix, ..place };
         if let Some((r, corners)) = &g.clip {
-            let r = if w.page { snapped(r, w.f.grid) } else { *r };
+            let whole = w.page && !g.loose;
+            let r = if whole { snapped(r, w.f.grid) } else { *r };
+            let before = clipped.clip;
             self.clip(&r, *corners, &mut clipped);
+            if w.page && g.loose && clipped.clip != before {
+                self.book.numbers[clipped.clip as usize + 1][2] = -1.0;
+            }
         }
         if let Some(path) = &g.path {
             self.clip_path(path, &mut clipped);
@@ -1547,16 +1640,32 @@ impl Painter {
         if empty(clipped.room) {
             return;
         }
-        if !stands_alone(g, w.page) {
+        // By how much of a px a layer of the browser's lies beside where it was painted.
+        let Matrix([.., left, top]) = matrix;
+        let beside = if g.layer && w.page {
+            [left - left.round(), top - top.round()].map(|v| if v.abs() < 1e-3 { 0.0 } else { v })
+        } else {
+            [0.0; 2]
+        };
+        if !stands_alone(g, w.page) && beside == [0.0; 2] {
             clipped.opacity *= g.opacity;
             return self.walk(inside, w, clipped, layer);
         }
+        // A layer that turns was painted upright, once.
+        let [_, b, c, ..] = matrix.0;
+        let upright = (g.layer && w.page && b.hypot(c) > 1e-9).then(|| {
+            let k = grown(&matrix);
+            Matrix([k, 0.0, 0.0, k, 0.0, 0.0])
+        });
+        let lies = matrix;
+        let matrix =
+            upright.unwrap_or_else(|| Matrix::shift(-beside[0], -beside[1]).then(&matrix));
         // Painted by itself, as large as what is in it shows.
         let sigma = if w.page { g.blur * grown(&matrix) } else { 0.0 };
         let bloom = g.bloom.filter(|b| w.page && b[0] > 0.0 && b[1] > 0.0);
         let glow = bloom.map_or(0.0, |b| b[0] * grown(&matrix));
         let spill = (3.0 * (sigma + glow)).ceil() + 1.0;
-        let wide = clipped.room;
+        let wide = upright.map_or(clipped.room, |_| [-4096.0, -4096.0, 4096.0, 4096.0]);
         let wide = [
             wide[0] - spill,
             wide[1] - spill,
@@ -1597,7 +1706,8 @@ impl Painter {
             ];
             let glow = (glow * glow + sigma * sigma).sqrt();
             let (soft, at) = self.soften(tex.clone(), origin, middle, glow, false);
-            let r = Rect::new(at[0], at[1], at[2] - at[0], at[3] - at[1]);
+            let [x, y] = [at[0] + beside[0], at[1] + beside[1]];
+            let r = Rect::new(x, y, at[2] - at[0], at[3] - at[1]);
             let at = Place {
                 matrix: Matrix::ONE,
                 ..clipped
@@ -1613,6 +1723,25 @@ impl Painter {
                 (room[1] + room[3]) / 2.0 - origin[1],
             ];
             (tex, covers) = self.soften(tex, origin, middle, sigma, false);
+        }
+        if let Some(back) = upright.and_then(|m| undone(&m)) {
+            let r = Rect::new(
+                covers[0],
+                covers[1],
+                covers[2] - covers[0],
+                covers[3] - covers[1],
+            );
+            let at = Place {
+                matrix: lies.then(&back),
+                ..clipped
+            };
+            let color = premultiplied([1.0, 1.0, 1.0, g.opacity], place.opacity);
+            let it = self.shape(4, &r, [0.0; 4], color, [0.0; 4], [0.0; 2]);
+            self.put(it, &around(&at.matrix, &r), &at, layer, Some(&tex.view));
+            return;
+        }
+        for (i, v) in covers.iter_mut().enumerate() {
+            *v += beside[i % 2];
         }
         let how = if w.page { g.clone() } else { Group::default() };
         self.laid(
@@ -1657,14 +1786,21 @@ impl Painter {
         paint: &Paint,
         place: &Place,
         layer: &mut Layer,
+        canvas: bool,
     ) {
         let (kind, color, at, count) = self.stops(paint, r, 1.0);
+        let corners = fitted(r, corners);
+        let cut = if canvas {
+            canvas_chords(corners, &place.matrix)
+        } else {
+            0.0
+        };
         let it = self.shape(
             0,
             r,
-            fitted(r, corners),
+            corners,
             color,
-            [0.0, 0.0, kind, count],
+            [cut, 0.0, kind, count],
             [at, place.opacity as f32],
         );
         self.put(it, &around(&place.matrix, r), place, layer, None);
@@ -1902,6 +2038,27 @@ impl Painter {
                         &Rect::new(r[0], r[1], r[2] - r[0], r[3] - r[1]).grown(width / 2.0),
                     )
                 }
+                Item::Drawn {
+                    d,
+                    at,
+                    scale,
+                    width,
+                    ..
+                } => {
+                    let path = Path::parse(d).placed(*scale, *at);
+                    let r = path
+                        .runs
+                        .iter()
+                        .flatten()
+                        .fold(NOWHERE, |r, p| join(r, [p[0], p[1], p[0], p[1]]));
+                    if empty([r[0] - 1.0, r[1] - 1.0, r[2], r[3]]) {
+                        continue;
+                    }
+                    around(
+                        matrix,
+                        &Rect::new(r[0], r[1], r[2] - r[0], r[3] - r[1]).grown(width / 2.0),
+                    )
+                }
                 Item::Glass(id) => match f_lens(w.f.engine, *id) {
                     Some(m) => around(&w.glass_to, &w.stands(m)),
                     None => continue,
@@ -2039,6 +2196,41 @@ impl Painter {
             s.take(all.as_flattened());
         }
         at as f32
+    }
+
+    /// A line with round ends and corners, or none at its ends where it is closed.
+    fn line(
+        &mut self,
+        bends: &[[f64; 4]],
+        width: f64,
+        color: Rgba,
+        place: &Place,
+        layer: &mut Layer,
+    ) {
+        let [Some(first), Some(last)] = [bends.first(), bends.last()] else {
+            return;
+        };
+        let closed = bends.len() > 2 && (first[0] - last[0]).hypot(first[1] - last[1]) < 1e-6;
+        let all: Vec<[f32; 4]> = bends.iter().map(|b| small(*b)).collect();
+        let at = self.note(&all);
+        let all = bends
+            .iter()
+            .fold(NOWHERE, |r, p| join(r, [p[0], p[1], p[0], p[1]]));
+        let r = Rect::new(all[0], all[1], all[2] - all[0], all[3] - all[1]).grown(width / 2.0);
+        let turns = if circular(bends) {
+            0.0
+        } else {
+            turns(width, &place.matrix)
+        };
+        let more = [
+            width as f32,
+            turns,
+            f32::from(u8::from(closed)),
+            bends.len() as f32,
+        ];
+        let color = premultiplied(color, place.opacity);
+        let it = self.shape(5, &r, [0.0; 4], color, more, [at, 0.0]);
+        self.put(it, &around(&place.matrix, &r), place, layer, None);
     }
 
     fn points(&mut self, points: &[[f64; 2]]) -> f32 {

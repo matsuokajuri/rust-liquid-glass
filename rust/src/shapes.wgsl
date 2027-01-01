@@ -24,6 +24,10 @@ fn vs(@builtin(vertex_index) i: u32, @builtin(instance_index) n: u32) -> Quad {
 fn own(m: vec4<f32>, t: vec2<f32>, p: vec2<f32>) -> vec2<f32> {
     return vec2(m.x * p.x + m.z * p.y, m.y * p.x + m.w * p.y) + t;
 }
+// From the shape's own px back to the screen's.
+fn undone(m: vec4<f32>) -> mat2x2<f32> {
+    return mat2x2(vec2(m.w, -m.y), vec2(-m.z, m.x)) * (1.0 / (m.x * m.w - m.y * m.z));
+}
 // How many of the shape's own px a device px is, along `n` (a direction in the shape's own px).
 fn along(m: vec4<f32>, n: vec2<f32>) -> f32 {
     return max(length(vec2(m.x * n.x + m.y * n.y, m.z * n.x + m.w * n.y)), 1e-6);
@@ -68,17 +72,55 @@ fn cut(m: vec4<f32>, p: vec2<f32>, box_: vec4<f32>, round: vec4<f32>) -> f32 {
     return clamp(0.5 - e.far / max(wide, 1e-6), 0.0, 1.0);
 }
 
+// The same as a canvas cuts it (`roundRect`, then `fill`): four samples a pixel (1 where one is inside), and each
+// corner `n` chords.
+fn cut(m: vec4<f32>, p: vec2<f32>, box_: vec4<f32>, round: vec4<f32>, n: f32) -> vec4<f32> {
+    let e = edge(p, box_, round);
+    let far = e.far / along(m, e.out);
+    if far > 1.5 { return vec4(0.0); }
+    if far < -1.5 { return vec4(1.0); }
+    let s = spots(m, p);
+    var all_ = vec4(0.0);
+    for (var i = 0; i < 4; i++) {
+        let lo = vec2(s[0][i], s[1][i]) - box_.xy;
+        let hi = box_.zw - lo;
+        if any(lo < vec2(0.0)) || any(hi <= vec2(0.0)) { continue; }
+        let r = array(round.x, round.y, round.z, round.w);
+        let c = array(r[0] - lo, r[1] - vec2(hi.x, lo.y), r[2] - hi, r[3] - vec2(lo.x, hi.y));
+        var inside = 1.0;
+        for (var k = 0; k < 4; k++) {
+            if any(c[k] <= vec2(0.0)) { continue; }
+            let q = c[k] / r[k];
+            var a = vec2(1.0, 0.0);
+            for (var j = 1.0; j <= n; j += 1.0) {
+                let b = quarter(j / n);
+                if (b.x - a.x) * (q.y - a.y) < (b.y - a.y) * (q.x - a.x) { inside = 0.0; }
+                a = b;
+            }
+        }
+        all_[i] = inside;
+    }
+    return all_;
+}
+// A quarter of a circle as Skia has it: a conic.
+fn quarter(t: f32) -> vec2<f32> {
+    let u = 1.0 - t;
+    let w = 1.41421356 * t * u;
+    return vec2(u * u + w, t * t + w) / (u * u + w + t * t);
+}
+
 // A closed outline, non-zero: `at` its first point, two to a vec4.
 fn point(at: u32, i: u32) -> vec2<f32> {
     let v = d[at + i / 2u];
     return select(v.xy, v.zw, (i & 1u) == 1u);
 }
-fn outlined(m: vec4<f32>, p: vec2<f32>, at: u32, count: u32) -> f32 {
+fn outlined(m: vec4<f32>, t: vec2<f32>, px: vec2<f32>, at: u32, count: u32) -> f32 {
     var wind = vec4(0);
-    let s = spots(m, p);
-    var a = point(at, count - 1u);
+    let s = spots(vec4(1.0, 0.0, 0.0, 1.0), px);
+    let back = undone(m);
+    var a = fine(back * (point(at, count - 1u) - t));
     for (var i = 0u; i < count; i++) {
-        let b = point(at, i);
+        let b = fine(back * (point(at, i) - t));
         let e = b - a;
         let turn = e.x * (s[1] - a.y) - e.y * (s[0] - a.x);
         let from_ = vec4(a.y) <= s[1];
@@ -96,8 +138,105 @@ fn spots(m: vec4<f32>, p: vec2<f32>) -> array<vec4<f32>, 2> {
     return array(p.x + m.x * x + m.z * y, p.y + m.y * x + m.w * y);
 }
 
+// How much of a pixel a line covers as Skia draws it, by four samples: two triangles between every two points, square to
+// the way the line goes at each, a fan of straight edges on the outside of each corner, and a whole turn of them around
+// either end, which begins straight above and below. All in device px; the GPU has the corners of its triangles on a grid
+// of 256 to the px.
+fn lined(m: vec4<f32>, t: vec2<f32>, px: vec2<f32>, at: u32, count: u32, r: f32, turns: f32, closed: bool) -> f32 {
+    let s = spots(vec4(1.0, 0.0, 0.0, 1.0), px);
+    let back = undone(m);
+    var all_ = vec4<bool>(false);
+    let first = d[at];
+    let last = d[at + count - 1u];
+    if closed {
+        all_ |= joined(s, back * (last.xy - t), normalize(back * turned(last.z)), normalize(back * turned(first.w)), r, turns);
+    } else {
+        let steps = max(ceil(PI * turns), 1.0);
+        for (var end = 0; end < 2; end++) {
+            let c = back * (select(first.xy, last.xy, end == 1) - t);
+            if distance(c, px) > r + 2.0 { continue; }
+            var inside = vec4<bool>(true);
+            for (var k = 0.0; k < 2.0 * steps; k += 1.0) {
+                let a = PI * 0.5 + k * PI / steps;
+                inside &= within(s, fine(c + r * turned(a)), fine(c + r * turned(a + PI / steps)));
+            }
+            all_ |= inside;
+        }
+    }
+    for (var k = 1u; k < count; k++) {
+        let from_ = d[at + k - 1u];
+        let to = d[at + k];
+        let a = back * (from_.xy - t);
+        let b = back * (to.xy - t);
+        let long = distance(a, b);
+        if long < 1e-6 { continue; }
+        // (What is not near is not looked at.)
+        if distance(px, a + (b - a) * clamp(dot(px - a, b - a) / (long * long), 0.0, 1.0)) > r + 2.0 { continue; }
+        let u = normalize(back * turned(from_.w));
+        let v = normalize(back * turned(to.z));
+        let n = r * vec2(-u.y, u.x);
+        let o = r * vec2(-v.y, v.x);
+        let c = array(fine(a + n), fine(a - n), fine(b + o), fine(b - o));
+        all_ |= three(s, c[0], c[1], c[2]) | three(s, c[1], c[2], c[3]);
+        if k + 1u < count { all_ |= joined(s, b, v, normalize(back * turned(to.w)), r, turns); }
+    }
+    return dot(select(vec4(0.0), vec4(0.25), all_), vec4(1.0));
+}
+// The round corner between two ways: a fan on its outer side.
+fn joined(s: array<vec4<f32>, 2>, at: vec2<f32>, u: vec2<f32>, v: vec2<f32>, r: f32, turns: f32) -> vec4<bool> {
+    let angle = atan2(u.x * v.y - u.y * v.x, dot(u, v));
+    var all_ = vec4<bool>(false);
+    if abs(angle) < 1e-4 { return all_; }
+    let side = -sign(angle);
+    let from_ = atan2(side * u.x, -side * u.y);
+    let parts = max(ceil(abs(angle) * turns), 1.0);
+    for (var j = 0.0; j < parts; j += 1.0) {
+        let a = fine(at + r * turned(from_ + angle * j / parts));
+        let b = fine(at + r * turned(from_ + angle * (j + 1.0) / parts));
+        all_ |= three(s, fine(at), a, b);
+    }
+    return all_;
+}
+const PI: f32 = 3.14159265;
+fn turned(angle: f32) -> vec2<f32> {
+    return vec2(cos(angle), sin(angle));
+}
+fn fine(p: vec2<f32>) -> vec2<f32> {
+    return round(p * 256.0) / 256.0;
+}
+// Which of the samples are on the inside of an edge that goes round clockwise, as seen with y downwards.
+fn within(s: array<vec4<f32>, 2>, a: vec2<f32>, b: vec2<f32>) -> vec4<bool> {
+    let e = b - a;
+    return e.x * (s[1] - a.y) - e.y * (s[0] - a.x) >= vec4(0.0);
+}
+
+fn three(s: array<vec4<f32>, 2>, a: vec2<f32>, b: vec2<f32>, c: vec2<f32>) -> vec4<bool> {
+    let way = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    if way == 0.0 { return vec4<bool>(false); }
+    let p = select(c, b, way > 0.0);
+    let q = select(b, c, way > 0.0);
+    return within(s, a, p) & within(s, p, q) & within(s, q, a);
+}
+
+// How much of a pixel a rounded `clip-path: inset()` leaves. Skia measures the distance from an arc by `fwidth` of x² + y²
+// there (FillRRectOp), which is softer where the arc is not upright. And as measured, in the quarter of each corner,
+// going round clockwise, the straight edge its arc ends at counts once more (nothing, where that lies between two px).
+fn loosely(m: vec4<f32>, p: vec2<f32>, box_: vec4<f32>, round: vec4<f32>) -> f32 {
+    let e = edge(p, box_, round);
+    let n = abs(e.out) / max(length(e.out), 1e-6);
+    let here = clamp(0.5 - e.far / (along(m, e.out) * max(n.x + n.y, 1.0)), 0.0, 1.0);
+    let lo = p - box_.xy;
+    let hi = box_.zw - lo;
+    var far = 1e6;
+    if lo.x < round.x && lo.y < round.x { far = lo.y / abs(m.w); }
+    else if hi.x < round.y && lo.y < round.y { far = hi.x / abs(m.x); }
+    else if hi.x < round.z && hi.y < round.z { far = hi.y / abs(m.w); }
+    else if lo.x < round.w && hi.y < round.w { far = lo.x / abs(m.x); }
+    return here * clamp(0.5 + far, 0.0, 1.0);
+}
+
 // What the clips and masks around a shape leave of it. Each is four vec4: matrix; shift, kind, the next one; box;
-// corners. A path (1) has where its points stand and how many in place of the box. A mask (2) has the numbers of its
+// corners; kind -1 is a `clip-path`. A path (1) has where its points stand and how many in place of the box. A mask (2) has the numbers of its
 // paint in place of the corners, and a fifth: the kind of paint, where its stops stand, how many.
 fn clipped(first: f32, px: vec2<f32>) -> f32 {
     var left = 1.0;
@@ -110,7 +249,8 @@ fn clipped(first: f32, px: vec2<f32>) -> f32 {
         if t.z > 1.5 {
             let more = d[at + 4u];
             left *= covered(m, p, d[at + 2u], vec4(0.0)) * painted(more.x, p, d[at + 2u], d[at + 3u], u32(more.y), u32(more.z)).a;
-        } else if t.z > 0.5 { left *= outlined(m, p, u32(d[at + 2u].x), u32(d[at + 2u].y)); }
+        } else if t.z > 0.5 { left *= outlined(m, t.xy, px, u32(d[at + 2u].x), u32(d[at + 2u].y)); }
+        else if t.z < -0.5 { left *= loosely(m, p, d[at + 2u], d[at + 3u]); }
         else { left *= covered(m, p, d[at + 2u], d[at + 3u]); }
         next = t.w;
     }
@@ -187,8 +327,22 @@ fn fs(q: Quad) -> @location(0) vec4<f32> {
     let kind = u32(t.z);
     switch kind {
         // A box, in one colour or a gradient. extra.x: the stops, more.w: how many, more.z: the kind of paint.
+        // more.x: it is painted on a canvas, its corners in so many chords. more.y: then there is another on it (`d`: its
+        // box, corners and colour), and the two are blended sample by sample before the pixel is made of them.
         case 0u: {
-            return painted(more.z, p, box_, color, u32(extra.x), u32(more.w)) * (covered(m, p, box_, round) * extra.y * keep);
+            var here: f32;
+            if more.x > 0.0 {
+                let lower = cut(m, p, box_, round, more.x);
+                here = dot(lower, vec4(0.25));
+                if more.y > 0.0 {
+                    let at = u32(more.y);
+                    let over = d[at + 2u];
+                    let upper = cut(m, p, d[at], d[at + 1u], more.x);
+                    let left = here - dot(lower * upper, vec4(0.25)) * over.a;
+                    return (color * left + over * dot(upper, vec4(0.25))) * (extra.y * keep);
+                }
+            } else { here = covered(m, p, box_, round); }
+            return painted(more.z, p, box_, color, u32(extra.x), u32(more.w)) * (here * extra.y * keep);
         }
         // A border: the box without what lies `more.x` inside it.
         case 1u: {
@@ -227,15 +381,16 @@ fn fs(q: Quad) -> @location(0) vec4<f32> {
             if more.y > 0.5 { return color * (c.a * here); }
             return c * (color.a * here);
         }
-        // A line through points, round at its ends and corners.
+        // A line through points, round at its ends and corners; each with the angles by which the line comes there and
+        // goes on. more.y: so many edges to a radian, or 0 where it is a circle; more.z: it is closed.
         case 5u: {
             let at = u32(extra.x);
             let count = u32(more.w);
             var least = 1e12;
             var out = vec2(1.0, 0.0);
             for (var i = 1u; i < max(count, 2u); i++) {
-                let a = point(at, i - 1u);
-                let e = point(at, min(i, count - 1u)) - a;
+                let a = d[at + i - 1u].xy;
+                let e = d[at + min(i, count - 1u)].xy - a;
                 let v = p - a;
                 let w = v - e * clamp(dot(v, e) / max(dot(e, e), 1e-12), 0.0, 1.0);
                 if dot(w, w) < least { least = dot(w, w); out = w; }
@@ -243,19 +398,9 @@ fn fs(q: Quad) -> @location(0) vec4<f32> {
             let far = sqrt(least);
             let one = along(m, select(vec2(1.0, 0.0), out / max(far, 1e-9), far > 1e-9));
             if more.x < one { return color * (min(clamp(0.5 - (far - more.x * 0.5) / one, 0.0, 1.0), more.x / one) * keep); }
-            let s = spots(m, p);
-            var all_ = vec4(1e12);
-            for (var i = 1u; i < max(count, 2u); i++) {
-                let a = point(at, i - 1u);
-                let e = point(at, min(i, count - 1u)) - a;
-                let x = s[0] - a.x;
-                let y = s[1] - a.y;
-                let k = clamp((x * e.x + y * e.y) / max(dot(e, e), 1e-12), vec4(0.0), vec4(1.0));
-                let u = x - k * e.x;
-                let v = y - k * e.y;
-                all_ = min(all_, u * u + v * v);
-            }
-            return color * (dot(select(vec4(0.0), vec4(0.25), all_ <= vec4(more.x * more.x * 0.25)), vec4(1.0)) * keep);
+            if more.y > 0.0 { return color * (lined(m, t.xy, px, at, count, more.x * 0.5 / sqrt(abs(m.x * m.w - m.y * m.z)), more.y, more.z > 0.5) * keep); }
+            // (A circle.)
+            return color * (clamp(0.5 - (far - more.x * 0.5) / one, 0.0, 1.0) * keep);
         }
         // A box in one colour with a border in another (`d[extra.x]`), `more.x` wide. Its edge is that of both together:
         // Chrome cuts them out as one, or the box would show through the smoothed edge of its border.

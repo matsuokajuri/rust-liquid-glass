@@ -14,7 +14,7 @@ use super::{Component, Event, Key, Tick};
 use crate::css::{self, Ease, Transition, played};
 use crate::engine::{Alight, Engine, Id, View};
 use crate::layer::{Host, Make, fixed};
-use crate::path::Path;
+use crate::path::{Cut, Path};
 use crate::scene::{
     Group, Item, Matrix, Outline, Owner, Paint, PictureId, Rect, Rgba, Scene, Words, hex,
     with_alpha,
@@ -307,6 +307,9 @@ pub struct SlideToConfirm {
     /// The last thing written beside the spinner or the check, and since when. It stays while the track opens again.
     status: Option<(Words, f64)>,
     done_at: f64,
+    at_once: bool,
+    /// The frame before.
+    drawn: f64,
     value: f64,
     focused: bool,
     ring: bool,
@@ -404,6 +407,8 @@ impl SlideToConfirm {
             confirm: false,
             status: None,
             done_at: 0.0,
+            at_once: false,
+            drawn: 0.0,
             value: 0.0,
             focused: false,
             ring: false,
@@ -469,6 +474,8 @@ impl SlideToConfirm {
 
     pub fn succeed(&mut self) {
         if self.state() == State::Pending {
+            // (Answered at once, it is done on the frame that reached the end.)
+            self.at_once = matches!(self.next, Some((State::Pending, _)));
             self.next = Some((State::Success, false));
         }
     }
@@ -553,6 +560,10 @@ impl SlideToConfirm {
 
     /// The words beside the spinner or the check: how far they have come in, 0 to 1.
     pub fn said(&self) -> Option<(&Words, f64)> {
+        // (Confirmed on this frame: React has the new word in the page already, not come in yet.)
+        if let (Some((State::Pending, _)), Some(words)) = (self.next, &self.pending_label) {
+            return Some((words, 0.0));
+        }
         let (words, since) = self.status.as_ref()?;
         let (time, ease) = if self.still {
             (0.15, css::EASE_OUT)
@@ -662,7 +673,11 @@ impl SlideToConfirm {
             return;
         };
         if state == State::Success && self.state != State::Success {
-            self.done_at = now;
+            self.done_at = if std::mem::take(&mut self.at_once) {
+                self.drawn
+            } else {
+                now
+            };
         }
         (self.state, self.failed) = (state, failed);
         let says = match state {
@@ -1277,8 +1292,8 @@ fn to2(v: f64) -> String {
     format!("{:.2}", fixed(v, 2))
 }
 
-fn outline(d: &str) -> Outline {
-    Rc::from(Path::parse(d).runs.concat())
+fn outline(d: &str, dpr: f64) -> Outline {
+    Rc::from(Path::parse_as(d, Cut::Filled(dpr)).runs.concat())
 }
 
 /// A transition between two colours, one of which is written in `oklch()`: it runs through Oklab.
@@ -1381,63 +1396,58 @@ impl SlideToConfirm {
         [room.x + (room.w - w) / 2.0, room.y + (room.h - h) / 2.0]
     }
 
-    /// The track, the label and the fill, with the slide's top left at the origin.
-    fn paint_track(&self, to: To, scene: &mut Scene) {
+    /// The track, the label and the fill, with the slide's top left at `x` and `y`. (On the page it is given where it
+    /// is and not moved there by a group: the browser puts each box on whole px by where it lies on the page.)
+    fn paint_track(&self, to: To, [x, y]: [f64; 2], dpr: f64, scene: &mut Scene) {
         let (w, h, d) = (self.wide(), self.height(), self.thumb());
         let look = &self.look;
-        let [left, right] = look.track;
+        // (The original writes its styles with two decimals, and a layout is in 64ths of a px.)
+        let cents = |v: f64| (v * 100.0).round() / 100.0;
+        let laid = |v: f64| (cents(v) * 64.0).trunc() / 64.0;
+        let [left, right] = look.track.map(laid);
         let long = (w - left - right).max(0.0);
         let shift = |x: f64, y: f64| Group {
-            matrix: Matrix::shift(x, y),
+            matrix: Matrix::shift(cents(x), y),
             ..Group::default()
         };
-        scene.group(shift(left, 0.0), |scene| {
-            let bed = if self.dark {
-                with_alpha(WHITE, 0.1)
-            } else {
-                with_alpha([0.0; 3], 0.06)
-            };
-            faded(to, look.bed, scene, |a, scene| {
-                let cut = match &look.bed_path {
-                    Some(d) => Group {
-                        path: Some(outline(d)),
-                        ..shift(0.0, -ROOM)
-                    },
-                    None => Group {
-                        clip: Some((Rect::new(0.0, ROOM, long, h), [long.min(h) / 2.0; 4])),
-                        ..shift(0.0, -ROOM)
-                    },
-                };
-                scene.group(cut, |scene| {
-                    let all = Rect::new(0.0, 0.0, long, h + 2.0 * ROOM);
-                    scene.fill(all, all.w.min(all.h) / 2.0, dimmed(bed, a));
-                });
-            });
-            faded(to, look.done, scene, |a, scene| {
-                let all = Rect::new(0.0, 0.0, long, h);
-                scene.fill(all, long.min(h) / 2.0, with_alpha(self.fill_color, a));
-            });
-            faded(to, look.status, scene, |a, scene| {
-                let Some((words, come)) = self.said() else {
-                    return;
-                };
-                let [tw, th] = words.size;
-                // `pr-3`, against the track's left edge.
-                let at = [-12.0 - tw, (h - th) / 2.0];
-                let ink = with_alpha(if self.dark { WHITE } else { INK }, a);
-                let (down, blur) = if self.still { (0.0, 0.0) } else { (4.0, 3.0) };
-                let away = 1.0 - come;
-                let how = Group {
-                    matrix: Matrix::shift(0.0, down * away),
-                    blur: if to == To::Page { blur * away } else { 0.0 },
-                    ..Group::default()
-                };
-                faded(to, come, scene, |b, scene| {
-                    scene.group(how, |scene| words.paint(at, dimmed(ink, b), scene));
-                });
+        // The corner of the track, whose ends move by themselves.
+        let on = [x + left, y];
+        let bed = if self.dark {
+            with_alpha(WHITE, 0.1)
+        } else {
+            with_alpha([0.0; 3], 0.06)
+        };
+        faded(to, look.bed, scene, |a, scene| {
+            let all = Rect::new(on[0], on[1] - ROOM, long, h + 2.0 * ROOM);
+            let clip = Rect::new(on[0], on[1], long, h);
+            cut_by(look.bed_path.as_deref(), &all, clip, dpr, scene, |scene| {
+                scene.fill(all, all.w.min(all.h) / 2.0, dimmed(bed, a));
             });
         });
-        let room = Rect::new(h, 0.0, (w - h).max(0.0), h);
+        faded(to, look.done, scene, |a, scene| {
+            let all = Rect::new(on[0], on[1], long, h);
+            scene.fill(all, long.min(h) / 2.0, with_alpha(self.fill_color, a));
+        });
+        faded(to, look.status, scene, |a, scene| {
+            let Some((words, come)) = self.said() else {
+                return;
+            };
+            let [tw, th] = words.size;
+            // `pr-3`, against the track's left edge.
+            let at = [on[0] - 12.0 - tw, on[1] + (h - th) / 2.0];
+            let ink = with_alpha(if self.dark { WHITE } else { INK }, a);
+            let (down, blur) = if self.still { (0.0, 0.0) } else { (4.0, 3.0) };
+            let away = 1.0 - come;
+            let how = Group {
+                matrix: Matrix::shift(0.0, down * away),
+                blur: if to == To::Page { blur * away } else { 0.0 },
+                ..Group::default()
+            };
+            faded(to, come, scene, |b, scene| {
+                scene.group(how, |scene| words.paint(at, dimmed(ink, b), scene));
+            });
+        });
+        let room = Rect::new(x + h, y, (w - h).max(0.0), h);
         let boxed = |x: f64, y: f64, room: Rect| Group {
             clip: Some((room, [0.0; 4])),
             ..shift(x, y)
@@ -1453,18 +1463,11 @@ impl SlideToConfirm {
         });
         // The fill the thumb pulls behind it, with its own copy of the label.
         faded(to, look.veil, scene, |a, scene| {
-            let [x, wide] = look.fill;
-            let all = Rect::new(0.0, 0.0, wide, d + 2.0 * ROOM);
+            let (along, wide) = (look.fill[0], laid(look.fill[1]));
+            let all = Rect::new(x + PAD, y + PAD - ROOM, wide, d + 2.0 * ROOM);
             let corner = all.w.min(all.h) / 2.0;
-            let mut cut = shift(PAD + x, PAD - ROOM);
-            match &look.fill_path {
-                Some(d) => cut.path = Some(outline(d)),
-                None => {
-                    let at = Rect::new(0.0, ROOM, wide, d);
-                    cut.clip = Some((at, [wide.min(d) / 2.0; 4]));
-                }
-            }
-            scene.group(cut, |scene| {
+            let clip = Rect::new(all.x, y + PAD, wide, d);
+            let inside = |scene: &mut Scene| {
                 scene.fill(all, corner, with_alpha(self.fill_color, a));
                 let rounded = Group {
                     clip: Some((all, [corner; 4])),
@@ -1474,12 +1477,15 @@ impl SlideToConfirm {
                     faded(to, look.fade, scene, |b, scene| {
                         let ink = with_alpha(self.fill_ink, a * b);
                         // (Over the label: 4 px less to the left and 4 px further down in a box that is 4 px further up.)
-                        let copy = Rect::new(h - PAD, ROOM - PAD, room.w, h);
+                        let copy = Rect::new(x + h, y, room.w, h);
                         scene.group(boxed(look.copy, 0.0, copy), |scene| {
                             self.words().paint(self.centred(&copy), ink, scene);
                         });
                     });
                 });
+            };
+            scene.group(shift(along, 0.0), |scene| {
+                cut_by(look.fill_path.as_deref(), &all, clip, dpr, scene, inside);
             });
         });
     }
@@ -1557,10 +1563,41 @@ impl SlideToConfirm {
         }
     }
 
-    /// The thumb's flat disc and what is on it, with the slide's top left at the origin.
-    fn paint_thumb(&self, scene: &mut Scene) {
+    /// The thumb's flat disc and what is on it. As a browser does with what has a `translate`, its box is put on whole
+    /// px where it is at rest, and then moved by any part of one.
+    fn paint_thumb(&self, root: &Rect, scene: &mut Scene) {
         let (d, look) = (self.thumb(), &self.look);
-        let at = Rect::new(PAD + look.thumb, PAD, d, d);
+        let rest = Rect::new(root.x + PAD, root.y + PAD, d, d);
+        let whole = Group {
+            svg: Some(rest),
+            ..Group::default()
+        };
+        let own = Group {
+            matrix: Matrix::shift(rest.x, rest.y),
+            ..Group::default()
+        };
+        // (A mark is a layer of its own, and lies straight on the page, not in the thumb's.)
+        for (layer, paint) in [
+            (true, Self::paint_disc as fn(&Self, &mut Scene)),
+            (false, Self::paint_marks),
+        ] {
+            let moved = Group {
+                matrix: Matrix::shift(look.thumb, 0.0),
+                layer,
+                ..Group::default()
+            };
+            scene.group(moved, |scene| {
+                scene.group(whole.clone(), |scene| {
+                    scene.group(own.clone(), |scene| paint(self, scene));
+                });
+            });
+        }
+    }
+
+    /// The lit disc, with the thumb's own top left at the origin.
+    fn paint_disc(&self, scene: &mut Scene) {
+        let (d, look) = (self.thumb(), &self.look);
+        let at = Rect::new(0.0, 0.0, d, d);
         if !self.moving && look.disc > 0.0 {
             let how = Group {
                 matrix: Matrix::about(at.middle(), look.disc_scale, [0.0; 2]),
@@ -1582,12 +1619,19 @@ impl SlideToConfirm {
                 scene.fill(at, d / 2.0, with_alpha(WHITE, 1.0));
             });
         }
+    }
+
+    /// What is on it: the mark, what turns while it is being sent, and the check; from the same origin.
+    fn paint_marks(&self, scene: &mut Scene) {
+        let (d, look) = (self.thumb(), &self.look);
+        let at = Rect::new(0.0, 0.0, d, d);
         let (color, glow) = self.mark_color();
         let middle = at.middle();
         let icon = self.size.icon();
         let swap = |[scale, blur]: [f64; 2]| Group {
             matrix: Matrix::about(middle, [scale; 2], [0.0; 2]),
             blur,
+            layer: true,
             ..Group::default()
         };
         let faint = |opacity: f64| Group {
@@ -1632,11 +1676,24 @@ impl SlideToConfirm {
                 how.opacity *= lerp(1.0, 0.35, if t > 1.0 { 1.0 - k } else { k });
             } else {
                 how.matrix = Matrix::turned(middle, self.spun() * std::f64::consts::TAU);
+                how.layer = true;
             }
+            let half = icon / 2.0;
+            let at = [middle[0] - half, middle[1] - half];
+            let svg = Group {
+                svg: Some(Rect::new(at[0], at[1], icon, icon)),
+                ..Group::default()
+            };
             scene.group(how, |scene| {
-                for run in Path::parse(SPINNER).runs {
-                    stroke(&run, middle, icon, 2.5, with_alpha(color, 1.0), scene);
-                }
+                scene.group(svg, |scene| {
+                    scene.items.push(Item::Drawn {
+                        d: SPINNER.into(),
+                        at,
+                        scale: icon / 24.0,
+                        width: 2.5 * icon / 24.0,
+                        color: with_alpha(color, 1.0),
+                    });
+                });
             });
         }
         if look.check > 0.0 {
@@ -1649,6 +1706,35 @@ impl SlideToConfirm {
             });
         }
     }
+}
+
+/// Paints under a `clip-path`: a path with `all`'s top left at its origin, or a pill where there is none.
+fn cut_by(
+    path: Option<&str>,
+    all: &Rect,
+    pill: Rect,
+    dpr: f64,
+    scene: &mut Scene,
+    paint: impl FnOnce(&mut Scene),
+) {
+    let Some(d) = path else {
+        let cut = Group {
+            clip: Some((pill, [pill.w.min(pill.h) / 2.0; 4])),
+            loose: true,
+            ..Group::default()
+        };
+        return scene.group(cut, paint);
+    };
+    let cut = Group {
+        matrix: Matrix::shift(all.x, all.y),
+        path: Some(outline(d, dpr)),
+        ..Group::default()
+    };
+    let back = Group {
+        matrix: Matrix::shift(-all.x, -all.y),
+        ..Group::default()
+    };
+    scene.group(cut, |scene| scene.group(back, paint));
 }
 
 fn dimmed([r, g, b, a]: Rgba, by: f64) -> Rgba {
@@ -1669,13 +1755,20 @@ fn stroke(
     scene: &mut Scene,
 ) {
     let k = size / 24.0;
-    scene.items.push(Item::Stroke {
-        points: points
-            .iter()
-            .map(|p| [0, 1].map(|i| middle[i] + (p[i] - 12.0) * k))
-            .collect(),
-        width: width * k,
-        color,
+    let half = size / 2.0;
+    let svg = Group {
+        svg: Some(Rect::new(middle[0] - half, middle[1] - half, size, size)),
+        ..Group::default()
+    };
+    scene.group(svg, |scene| {
+        scene.items.push(Item::Stroke {
+            points: points
+                .iter()
+                .map(|p| [0, 1].map(|i| middle[i] + (p[i] - 12.0) * k))
+                .collect(),
+            width: width * k,
+            color,
+        });
     });
 }
 
@@ -1718,7 +1811,8 @@ impl Component for SlideToConfirm {
     }
 
     fn step(&mut self, Tick { now, dt, still }: Tick, engine: &mut Engine) -> bool {
-        (self.now, self.still) = (now, still);
+        (self.drawn, self.still) = (self.now, still);
+        self.now = now;
         self.render(now);
         if self.state == State::Success
             && self.reset_after > 0.0
@@ -1826,10 +1920,6 @@ impl Component for SlideToConfirm {
             opacity: if self.disabled { 0.4 } else { 1.0 },
             ..Group::default()
         };
-        let placed = Group {
-            matrix: Matrix::shift(root.x, root.y),
-            ..Group::default()
-        };
         if self.lens_on {
             let [side, top, _] = self.margins();
             let mut back = Scene::default();
@@ -1838,18 +1928,18 @@ impl Component for SlideToConfirm {
                 ..Group::default()
             };
             back.group(inside, |scene| {
-                self.paint_track(To::Picture, scene);
+                self.paint_track(To::Picture, [0.0; 2], engine.dpr.min(2.0), scene);
                 self.paint_glint(engine.dpr, scene);
             });
             scene.backs.insert(self.id, back.items);
         }
         scene.group(how, |scene| {
-            scene.group(placed.clone(), |scene| self.paint_track(To::Page, scene));
+            self.paint_track(To::Page, [root.x, root.y], engine.dpr, scene);
             scene.within(Owner::Host(self.id), |scene| {
                 if self.lens_on {
                     scene.glass(self.id);
                 }
-                scene.group(placed, |scene| self.paint_thumb(scene));
+                self.paint_thumb(&root, scene);
             });
             if self.ring && self.focused {
                 ring(&root, root.h / 2.0, 2.0, scene);
