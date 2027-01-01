@@ -1083,6 +1083,7 @@ impl Painter {
                     fits: [fx, fy],
                     fill: m.surface,
                 };
+                let here = Taken::told(&c.taken, here, v.coarse && !drawn);
                 let why = [near != c.near, drawn];
                 origin = Taken::read(&mut c.taken, here, slack, why, f.now, &mut self.turns);
                 again = c.taken.is_some_and(|t| t.waits());

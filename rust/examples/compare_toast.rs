@@ -35,6 +35,8 @@ struct Theirs {
     first: Said,
     /// Ours.
     id: ToastId,
+    /// The same toast once more: it had to make room for others, and is shown again when one of them has gone.
+    again: Vec<Theirs>,
 }
 
 fn kind(name: &str) -> Kind {
@@ -50,7 +52,11 @@ fn kind(name: &str) -> Kind {
 
 /// Every toast of a recording, in the order they come up.
 fn toasts(log: &[Value]) -> Vec<Theirs> {
-    let (mut all, mut said) = (Vec::new(), Said::new());
+    let (mut all, mut said): (Vec<Theirs>, _) = (Vec::new(), Said::new());
+    let asked = |to: usize| {
+        let all = log[..to].iter().filter(|l| l[1] == "told");
+        all.filter(|l| l[3] == "show").count()
+    };
     for (i, _) in log.iter().enumerate().filter(|(_, l)| l[1] == "tick") {
         let new = news(&log[i..], &said);
         if let Some((k, _)) = new.iter().find(|(k, _)| k.starts_with("toast#")) {
@@ -59,6 +65,7 @@ fn toasts(log: &[Value]) -> Vec<Theirs> {
                 parts: BTreeMap::new(),
                 first: Said::new(),
                 id: 0,
+                again: Vec::new(),
             };
             for (k, v) in &new {
                 of.first.insert((*k).into(), (*v).clone());
@@ -66,7 +73,14 @@ fn toasts(log: &[Value]) -> Vec<Theirs> {
                     of.parts.entry(name.into()).or_insert((*k).into());
                 }
             }
-            all.push(of);
+            let title = |t: &Theirs| t.parts.get("title").map(|k| t.first[k]["s"].clone());
+            let text = |t: &Theirs| t.parts.get("text").map(|k| t.first[k]["s"].clone());
+            let same = |t: &&mut Theirs| (title(t), text(t)) == (title(&of), text(&of));
+            if asked(i) > all.len() {
+                all.push(of);
+            } else if let Some(was) = all.iter_mut().find(same) {
+                was.again.push(of);
+            }
         }
         for (k, v) in new {
             said.insert(k.into(), v.clone());
@@ -151,19 +165,20 @@ fn stage(trace: &Trace) -> Stage {
         let wide = first("hpart", nth).map_or(0.0, |v| rect(v).w);
         [if wide > 0.0 { wide } else { or }, 19.5]
     };
+    let props = extra["parts"][0]["props"].as_str().unwrap_or("");
+    let has = |what: &str| props.contains(what);
+    let expanded = has("expanded:true");
     let window = [n(&extra["view"][0]), n(&extra["view"][1])];
     let mut it = Toaster::new(
         FIRST,
         window,
         page(trace),
         words(LESS, word(0, 63.4375)),
-        words(CLEAR, word(2, 33.5)),
+        words(CLEAR, word(if expanded { 0 } else { 2 }, 33.5)),
     );
     if let Some(r) = first("name", 0).map(rect) {
         it.title = (r.h > 0.0).then(|| words(NAME, [r.w, r.h]));
     }
-    let props = extra["parts"][0]["props"].as_str().unwrap_or("");
-    let has = |what: &str| props.contains(what);
     if has("side:'bottom'") {
         it.side = Side::Bottom;
     }
@@ -172,7 +187,7 @@ fn stage(trace: &Trace) -> Stage {
         () if has("align:'start'") => Align::Start,
         () => Align::End,
     };
-    it.expanded = has("expanded:true");
+    it.expanded = expanded;
     // (Without WebGL2 for it the page does not lean, and toasts come the other way: a browser short of memory does that.)
     let leans = log
         .iter()
@@ -213,6 +228,10 @@ impl Part for Stage {
                 let mut of = self.coming.remove(0);
                 self.asked += 1;
                 of.id = self.it.show(content(&of, &of.first, entry, self.asked));
+                for mut again in std::mem::take(&mut of.again) {
+                    again.id = of.id;
+                    self.here.push(again);
+                }
                 self.here.push(of);
             }
             "update" => {
@@ -251,7 +270,7 @@ impl Part for Stage {
         }
         // (The header's: Show less is the first of the two.)
         let nth = self.buttons.iter().position(|b| b == name)?;
-        Some(FIRST + nth as Id % 2)
+        Some(FIRST + if self.it.expanded { 1 } else { nth as Id % 2 })
     }
 
     fn gone(&mut self, name: &str) {
@@ -298,7 +317,7 @@ fn compare(
         ms,
         "toasts",
         "how many",
-        toasts.len() as f64,
+        toasts.iter().filter(|t| said.contains_key(&t.key)).count() as f64,
         places.len() as f64,
     );
     if let Some(r) = said
@@ -312,7 +331,9 @@ fn compare(
         let Some((_, place)) = places.iter().find(|(id, _)| *id == of.id) else {
             continue;
         };
-        let host = &said[&of.key];
+        let Some(host) = said.get(&of.key) else {
+            continue;
+        };
         let what = format!("toast {}", of.id);
         let o = n(&host["o"]);
         styles.rect(ms, &what, "toast", rect(host), *place);
@@ -398,7 +419,9 @@ fn compare(
         styles.same(ms, "the list's name", "header fades", o, clear);
     }
     for (i, word) in [LESS, CLEAR].into_iter().enumerate() {
-        let (Some(part), Some((r, clear, _))) = (nth("hpart", 2 * i), ink(all, word)) else {
+        // (What is always a list has no Show less.)
+        let at = if it.expanded { 0 } else { 2 * i };
+        let (Some(part), Some((r, clear, _))) = (nth("hpart", at), ink(all, word)) else {
             continue;
         };
         let what = ["Show less", "Clear"][i];

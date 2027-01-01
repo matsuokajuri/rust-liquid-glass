@@ -79,6 +79,27 @@ impl Taken {
         self.due.is_some()
     }
 
+    /// Where the glass is, as far as it knows: if it is `coarse`, a move that does not show in the hundredths of a px is none.
+    pub fn told(this: &Option<Self>, here: Spot, coarse: bool) -> Spot {
+        let hundredths = |s: &Spot| {
+            let [[x, y], [w, h]] = [s.at, s.size];
+            [x, y, w, h].map(|v| (v * 100.0).round())
+        };
+        match this {
+            Some(t)
+                if coarse
+                    && t.last.fits == here.fits
+                    && hundredths(&t.last) == hundredths(&here) =>
+            {
+                Spot {
+                    fill: here.fill,
+                    ..t.last
+                }
+            }
+            _ => here,
+        }
+    }
+
     /// From where on the page the picture is to be painted. `again`: the page behind it is another one now. `drawn`: the
     /// glass is drawn again, moved or not: for a light as well, which then finds it away from where its picture was
     /// taken and has it wait anew.
@@ -159,6 +180,18 @@ mod tests {
         assert!(t.unwrap().waits());
         assert_eq!(go(&mut t, &mut q, 20.5, 0.15), 20.5);
         assert!(!t.unwrap().waits());
+    }
+
+    #[test]
+    fn a_hair_is_no_move_to_coarse_glass() {
+        for (coarse, rests) in [(true, 0.15), (false, 0.17)] {
+            let (mut t, mut q) = (None, Turns::default());
+            for (now, y) in [(0.0, 20.0), (0.01, 25.2), (0.03, 25.25), (0.05, 25.252)] {
+                let here = Taken::told(&t, at(y), coarse);
+                Taken::read(&mut t, here, [0.0, 40.0], [false; 2], now, &mut q);
+            }
+            assert!((t.unwrap().due.unwrap() - rests).abs() < 1e-9);
+        }
     }
 
     #[test]
