@@ -64,6 +64,19 @@ fn covered(m: vec4<f32>, p: vec2<f32>, box_: vec4<f32>, round: vec4<f32>) -> f32
     let e = edge(p, box_, round);
     return clamp(0.5 - e.far / along(m, e.out), 0.0, 1.0);
 }
+// The same for a straight line that is drawn among others: four samples a pixel then, and Skia's box is made of two
+// parts, which meet along its very edge. Both smooth it by the distance from the pixel's middle, but the outer one never
+// covers more than half, and each of the samples is in one of them.
+fn by_four(m: vec4<f32>, p: vec2<f32>, box_: vec4<f32>, round: vec4<f32>) -> f32 {
+    let here = covered(m, p, box_, round);
+    let s = spots(m, p);
+    var sum = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let inside = edge(vec2(s[0][i], s[1][i]), box_, round).far < 0.0;
+        sum += select(min(here, 0.5), here, inside);
+    }
+    return sum * 0.25;
+}
 // The same for a box that is cut out of what is drawn: Skia cuts with a mask, and smooths the edge of that by `fwidth`, which
 // makes it wider where it runs aslant.
 fn holed(m: vec4<f32>, p: vec2<f32>, box_: vec4<f32>, round: vec4<f32>) -> f32 {
@@ -339,7 +352,7 @@ fn fs(q: Quad) -> @location(0) vec4<f32> {
     let kind = u32(t.z);
     switch kind {
         // A box, in one colour or a gradient. extra.x: the stops, more.w: how many, more.z: the kind of paint.
-        // more.x: it is painted on a canvas, its corners in so many chords. more.y: then there is another on it (`d`: its
+        // more.x: it is painted on a canvas, its corners in so many chords (less than 0: it is a straight line). more.y: then there is another on it (`d`: its
         // box, corners and colour), and the two are blended sample by sample before the pixel is made of them.
         case 0u: {
             var here: f32;
@@ -353,6 +366,7 @@ fn fs(q: Quad) -> @location(0) vec4<f32> {
                     let left = here - dot(lower * upper, vec4(0.25)) * over.a;
                     return (color * left + over * dot(upper, vec4(0.25))) * (extra.y * keep);
                 }
+            } else if more.x < 0.0 { here = by_four(m, p, box_, round);
             } else { here = covered(m, p, box_, round); }
             return painted(more.z, p, box_, color, u32(extra.x), u32(more.w)) * (here * extra.y * keep);
         }

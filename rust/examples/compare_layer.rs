@@ -281,7 +281,13 @@ impl Component for Glass {
                 matrix: v.carry(),
                 ..Group::default()
             };
-            s.group(how, |s| s.items.push(Item::Picture(self.dot, dot)));
+            let svg = Group {
+                svg: Some(dot),
+                ..Group::default()
+            };
+            s.group(how, |s| {
+                s.group(svg, |s| s.items.push(Item::Picture(self.dot, dot)));
+            });
             // (Not places on the page: what the styles say.)
             for (ride, id) in v.layer.rides().iter().zip(self.rides) {
                 let at = Rect::new(ride.x, 0.0, ride.size, ride.out);

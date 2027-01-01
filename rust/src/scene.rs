@@ -426,6 +426,15 @@ impl Words {
         }
     }
 
+    /// An icon: as the `<svg>` it is on the original's page ([`Group::svg`]), in one colour, its top left at `at`.
+    pub fn paint_icon(&self, at: [f64; 2], color: Rgba, scene: &mut Scene) {
+        let svg = Group {
+            svg: Some(Rect::new(at[0], at[1], self.size[0], self.size[1])),
+            ..Group::default()
+        };
+        scene.group(svg, |s| self.paint(at, color, s));
+    }
+
     /// In one colour, its top left at `at`.
     pub fn paint(&self, [x, y]: [f64; 2], color: Rgba, scene: &mut Scene) {
         for (picture, r) in &self.letters {

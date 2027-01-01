@@ -426,12 +426,19 @@ pub fn run(
         }
         parts.iter().for_each(|p| p.bare(scene));
     };
+    // While something moves, a picture of the surroundings is kept for 2 s (AROUND_WAIT). So the first one in the log says
+    // how long before it the last one was taken at the latest, and ours is taken then: 37 frames (AROUND_EVERY) after the
+    // first frame that is painted. (Early enough for its fade to be over when the log begins.)
+    let pictured = log.iter().find(|l| l[1] == "read" && l[2] == -1);
+    let pictured = pictured.map_or(0.0, |l| n(&l[0]) - first * 1000.0);
+    let painted_from = 463 - ((2002.0 - pictured).clamp(700.0, 2013.0) / 11.0) as i32;
     for i in 0..500 {
         let now = first - f64::from(500 - i) * 0.011;
         let moving = frame(&mut engine, &mut parts, now);
-        // (Longer than a picture of the surroundings is kept at most while something moves, AROUND_WAIT: when the last one
-        // was taken then no longer matters.)
-        if let Some(shots) = shots.as_mut().filter(|_| i >= 280) {
+        if i == painted_from + 37 {
+            engine.views.values_mut().for_each(|v| v.again());
+        }
+        if let Some(shots) = shots.as_mut().filter(|_| i >= painted_from) {
             let mut scene = painted(&parts, &engine);
             bare(&parts, &mut scene);
             shots.frame(scene, &engine, now, moving, None);

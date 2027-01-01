@@ -337,7 +337,7 @@ impl Engine {
     }
 
     pub fn pointer_gone(&mut self) {
-        self.active = false;
+        (self.active, self.moved) = (false, true);
     }
 
     /// Whether `at` is inside this glass at its rest.
@@ -437,6 +437,8 @@ impl Engine {
     }
 
     pub fn up(&mut self) {
+        // (The light it held is another one now, as if it had moved: `lift`.)
+        self.moved |= self.beam.is_some();
         (self.beam, self.around) = (None, None);
         for (p, _) in self.popups.values_mut() {
             p.pressed = false;
@@ -946,5 +948,32 @@ impl Melt {
             rest: super::view::DESIGN_HEIGHT * m.unit * g,
             du: m.unit * g,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn letting_go_moves_the_light() {
+        let mut engine = Engine::default();
+        engine.pointer([5.0; 2]);
+        let relit = |engine: &mut Engine, now: f64| {
+            engine.frame(now);
+            engine.relit()
+        };
+        // (It leans in first, for as long as that takes.)
+        for i in 0..200 {
+            relit(&mut engine, f64::from(i) / 60.0);
+        }
+        assert!(!relit(&mut engine, 4.0));
+        engine.miss([5.0; 2]);
+        assert!(relit(&mut engine, 4.1) && !relit(&mut engine, 4.2));
+        engine.up();
+        assert!(relit(&mut engine, 4.3) && !relit(&mut engine, 4.4));
+        // (Nothing was held: nothing changes.)
+        engine.up();
+        assert!(!relit(&mut engine, 4.5));
     }
 }

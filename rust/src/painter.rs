@@ -221,6 +221,8 @@ struct Canvas {
     pointed: f64,
     /// Some glass that is in the picture had not been drawn yet when it was taken.
     lacks: bool,
+    /// An icon was not in it yet: see [`Painter::arrives`].
+    late: bool,
     /// Goes up with every drawing.
     times: u64,
 }
@@ -266,6 +268,21 @@ pub struct Painter {
     seen: [Sum; 2],
     /// A walk has come to glass that is still to be drawn for the first time.
     lacks: bool,
+    /// The icons that pictures of the page have shown, by their host and place in it.
+    icons: HashMap<(Id, u32), Icon>,
+    /// Whose icons a walk has come to, and how many of them it has passed.
+    owner: (Id, u32),
+    /// A walk has come to an icon that arrives with the next frame.
+    late: bool,
+    /// A walk that only looks whether anything has changed: the original does not take a picture there.
+    looks: bool,
+}
+
+/// An icon as a picture of the page shows it: how large, in what colour, and since when.
+struct Icon {
+    size: [i64; 2],
+    color: [u8; 4],
+    since: f64,
 }
 
 /// Numbers hashed as they come (FxHash).
@@ -608,6 +625,10 @@ impl Painter {
             moved: false,
             seen: Default::default(),
             lacks: false,
+            icons: HashMap::new(),
+            owner: (0, 0),
+            late: false,
+            looks: false,
         }
     }
 
@@ -805,9 +826,34 @@ impl Painter {
                 near: Vec::new(),
                 pointed: f64::NEG_INFINITY,
                 lacks: false,
+                late: false,
                 times: 0,
             },
         };
+        // (An icon has arrived that the last pictures had to do without: both are taken again.)
+        let late = std::mem::take(&mut c.late);
+        // Glass is drawn when it moves, its host changes or the light does, and only then looks whether a picture is due.
+        let mut was = u;
+        if let Ok(sent) = bytemuck::try_from_bytes::<Uniforms>(&c.sent) {
+            // (Where its picture of the surroundings was taken says nothing of the glass.)
+            was.uAroundBox = sent.uAroundBox;
+            (was.uAroundScale, was.uReach) = (sent.uAroundScale, sent.uReach);
+        }
+        // (Nor does the last step of a spring, onto the spot it was going to: the original does not draw that one.)
+        let apart = bytemuck::try_from_bytes::<Uniforms>(&c.sent).map_or(f32::MAX, |sent| {
+            let all = |u| bytemuck::cast_slice::<u8, f32>(bytemuck::bytes_of(u)).iter();
+            let most = |most: f32, (a, b): (&f32, &f32)| most.max((a - b).abs());
+            all(sent).zip(all(&was)).fold(0.0, most)
+        });
+        let other = apart > if v.stirs { 0.0 } else { 0.01 };
+        let asked = f.engine.relit()
+            || v.stirs
+            || other
+            || (c.around.as_mut()).is_some_and(|a| {
+                let read = late || a.lacks || a.read != v.read;
+                a.due |= late;
+                read || a.since.is_some()
+            });
         let mut stale = false;
         if c.out.size != size {
             c.out = texture(&self.gpu, size, 1);
@@ -841,7 +887,7 @@ impl Painter {
             // (The picture of what surrounds it has waited and is taken on this frame: this one is taken again with it.)
             let due = c.around.as_ref().is_some_and(|a| {
                 a.due
-                    && !(busy && f.now - a.at < AROUND_WAIT)
+                    && !(busy && (f.now - a.at < AROUND_WAIT || !asked))
                     && f.now - a.at >= AROUND_EVERY - 1e-9
             });
             // Where only the pointer's light has moved, the page is read again near the pointer alone: there it may
@@ -852,7 +898,6 @@ impl Painter {
             if f.engine.points() && reach(0, m.width) && reach(1, m.height) {
                 c.pointed = f.now;
             }
-            let mut was = u;
             if let Ok(sent) = bytemuck::try_from_bytes::<Uniforms>(&c.sent) {
                 was.uLightDir = sent.uLightDir;
             }
@@ -861,14 +906,14 @@ impl Painter {
                 || if light && c.sent == bytemuck::bytes_of(&was) {
                     f.now - c.pointed <= NEAR_AFTER
                 } else {
-                    c.sent != bytemuck::bytes_of(&u)
+                    other
                 };
             let every = if f.scene.live.contains(&id) {
                 PAGE_LIVE
             } else {
                 PAGE_EVERY
             };
-            let moved = sized || key != c.key || near != c.near || c.lacks;
+            let moved = sized || key != c.key || near != c.near || c.lacks || late;
             if moved || own.is_some() || f.now - c.at >= every - 1e-9 {
                 let skip: Vec<Id> = self
                     .left_out(f, id)
@@ -884,6 +929,7 @@ impl Painter {
                 }
                 self.seen = Default::default();
                 self.lacks = false;
+                self.looks = !(drawn || moved || own.is_some());
                 // A point of the canvas, seen from the page: where the glass really is for a layer of its own, and as if it
                 // were not scaled for the page's picture (glass-layer.tsx measures it at its own size, about its middle).
                 let [sx, sy] = if own.is_some() {
@@ -936,6 +982,8 @@ impl Painter {
                 } else {
                     self.book.back_to(mark);
                 }
+                self.looks = false;
+                c.late = std::mem::take(&mut self.late);
                 if new || drawn || moved {
                     (c.at, c.key, c.near, c.lacks) = (f.now, key, near, self.lacks);
                 }
@@ -983,7 +1031,7 @@ impl Painter {
         // What its rim mirrors.
         let mut again = false;
         if let Some(reach) = m.around() {
-            let (fading, waits) = self.mirror(id, m, reach, &mut c, f, busy);
+            let (fading, waits) = self.mirror(id, m, reach, &mut c, f, [busy, asked]);
             stale |= fading;
             again = waits;
             if let Some(a) = &c.around {
@@ -1000,6 +1048,7 @@ impl Painter {
             }
         }
 
+        again |= c.late;
         let cut = cut_out(v.cut, m, dpr, size);
         if !stale && c.sent == bytemuck::bytes_of(&u) && c.cut == cut {
             self.glass.insert(id, c);
@@ -1070,7 +1119,7 @@ impl Painter {
         reach: f64,
         c: &mut Canvas,
         f: &Frame<'_>,
-        busy: bool,
+        [busy, asked]: [bool; 2],
     ) -> (bool, bool) {
         let size =
             [m.width, m.height].map(|v| ((v + 2.0 * reach) * AROUND_SCALE).ceil().max(2.0) as u32);
@@ -1132,14 +1181,16 @@ impl Painter {
                 opacity: 1.0,
                 room: layer.room(),
             };
+            self.looks = true;
             self.walk(&f.scene.items, &walk, place, &mut layer);
+            self.looks = false;
             self.book.back_to(mark);
             a.due = self.seen[1].0 | 1 != a.seen && a.seen != 0 || live;
         }
         let mut waits = false;
         let mut stale = false;
         let since = f.now - a.at;
-        if a.due && !first && busy && !live && since < AROUND_WAIT {
+        if a.due && !first && busy && !live && (since < AROUND_WAIT || !asked) {
             a.busy = true;
         } else if a.due && !first && since < AROUND_EVERY - 1e-9 {
             waits = true;
@@ -1164,7 +1215,7 @@ impl Painter {
             self.flush(&mut layer, true);
             self.levels(&fresh, levels);
             a.seen = self.seen[1].0 | 1;
-            a.lacks = self.lacks;
+            a.lacks = self.lacks | std::mem::take(&mut self.late);
             a.looked = f.now;
             if same {
                 // What the glass read until now is where the fade starts from.
@@ -1462,7 +1513,7 @@ impl Painter {
                     let by = (w.f.engine.views.get(id))
                         .filter(|v| w.page && v.wordless)
                         .map(|v| v.carried())
-                        .filter(|by| by.sx == by.sy && by.sx != 1.0)
+                        .filter(|by| by.x == 0.0 && by.y == 0.0 && by.sx != 1.0)
                         .map_or(0.0, |by| {
                             f64::from(if by.sx > 1.0 { FINER } else { 1.0 }) * w.f.dpr / by.sx
                         });
@@ -1509,6 +1560,9 @@ impl Painter {
                 }
                 Item::Close | Item::Leave => {}
                 Item::Enter(owner) => {
+                    if let Owner::Host(id) = owner {
+                        self.owner = (*id, 0);
+                    }
                     let out = !w.page
                         && match owner {
                             Owner::Skip => w.page_to.is_none() || !w.skip.is_empty(),
@@ -1528,6 +1582,15 @@ impl Painter {
                             ..place
                         };
                         self.walk(&items[i..end], &Walk { beside: by, ..*w }, place, layer);
+                        i = end + 1;
+                    } else if let (false, Owner::Host(id)) = (w.page, owner)
+                        && w.f.engine.views.get(id).is_some_and(|v| v.make.swell)
+                    {
+                        // (What another button holds goes with that one's glass: nothing of the page itself.)
+                        let end = end_of(items, i, false);
+                        let still = self.seen[1];
+                        self.walk(&items[i..end], w, place, layer);
+                        self.seen[1] = still;
                         i = end + 1;
                     }
                 }
@@ -1619,7 +1682,49 @@ impl Painter {
         self.laid(&tex, room, None, &Group::default(), &place, layer);
     }
 
+    /// Whether an icon is in a picture of the page yet. The original makes an image of each `<svg>` it pictures (`drawSvg` of
+    /// dom-snapshot.ts), and another one when its colour or its size in whole px is another: that is there from the next
+    /// frame on, and then the glass is read again as if its host had changed.
+    fn arrives(&mut self, inside: &[Item], lies: &Room, w: &Walk<'_>) -> bool {
+        let who = self.owner;
+        let to = w.glass_to.0;
+        let size =
+            [(lies[2] - lies[0]) / to[0], (lies[3] - lies[1]) / to[3]].map(|v| v.round() as i64);
+        let color = inside.iter().find_map(|i| match i {
+            Item::Ink(_, _, c) | Item::Stroke { color: c, .. } | Item::Drawn { color: c, .. } => {
+                Some(*c)
+            }
+            _ => None,
+        });
+        let color = color.map_or([0; 4], |c| c.map(|v| (v * 255.0).round() as u8));
+        let now = w.f.now;
+        let known = self
+            .icons
+            .get(&who)
+            .filter(|i| (i.size, i.color) == (size, color))
+            .map(|i| i.since);
+        if known.is_some_and(|since| since < now) {
+            return true;
+        }
+        if !self.looks {
+            if known.is_none() {
+                let icon = Icon {
+                    size,
+                    color,
+                    since: now,
+                };
+                self.icons.insert(who, icon);
+            }
+            self.late = true;
+        }
+        false
+    }
+
     fn group(&mut self, inside: &[Item], g: &Group, w: &Walk<'_>, place: Place, layer: &mut Layer) {
+        let icon = g.svg.filter(|_| !w.page && w.page_to.is_none());
+        if icon.is_some() {
+            self.owner.1 += 1;
+        }
         if g.opacity * place.opacity < if w.page { 1e-4 } else { 0.01 } {
             return;
         }
@@ -1649,6 +1754,12 @@ impl Painter {
         }
         for (r, paint) in &g.mask {
             self.mask(&w.snapped(r), paint, &mut clipped);
+        }
+        if let Some(r) = icon {
+            let lies = around(&matrix, &r);
+            if !empty(meet(lies, clipped.room)) && !self.arrives(inside, &lies, w) {
+                return;
+            }
         }
         if empty(clipped.room) {
             return;
@@ -2235,14 +2346,11 @@ impl Painter {
         let r = Rect::new(all[0], all[1], all[2] - all[0], all[3] - all[1]).grown(width / 2.0);
         // One straight way along an axis is a rounded box to Skia (GrStyledShape), smoothed by the distance.
         if bends.len() == 2 && (all[0] == all[2] || all[1] == all[3]) {
-            return self.fill(
-                &r,
-                [width / 2.0; 4],
-                &Paint::Flat(color),
-                place,
-                layer,
-                false,
-            );
+            let round = [width / 2.0; 4];
+            let color = premultiplied(color, place.opacity);
+            let it = self.shape(0, &r, round, color, [-1.0, 0.0, 0.0, 0.0], [0.0, 1.0]);
+            self.put(it, &around(&place.matrix, &r), place, layer, None);
+            return;
         }
         let turns = if circular(bends) {
             0.0

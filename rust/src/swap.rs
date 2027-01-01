@@ -190,7 +190,7 @@ impl Swap {
     pub fn paint(&self, at: [f64; 2], color: Rgba, scene: &mut Scene) {
         match &self.shown {
             Shown::Nothing => {}
-            Shown::Piece(w) => scene.group(self.coming(0).group(), |s| w.paint(at, color, s)),
+            Shown::Piece(w) => scene.group(self.coming(0).group(), |s| w.paint_icon(at, color, s)),
             Shown::Text(w) if self.since.is_none() => w.paint(at, color, scene),
             Shown::Text(w) => {
                 for (i, letter) in w.letters.iter().enumerate() {
@@ -280,7 +280,7 @@ impl Reveal {
             ..Group::default()
         };
         if self.keep {
-            self.icon.paint([x, middle(&self.icon)], color, scene);
+            self.icon.paint_icon([x, middle(&self.icon)], color, scene);
             let left = x + self.icon.size[0];
             let clip = Rect::new(
                 left,
@@ -300,7 +300,7 @@ impl Reveal {
                 self.word.paint([x, middle(&self.word)], color, s)
             });
             s.group(fade(1.0 - t, None), |s| {
-                self.icon.paint([x, middle(&self.icon)], color, s)
+                self.icon.paint_icon([x, middle(&self.icon)], color, s)
             });
         });
     }
