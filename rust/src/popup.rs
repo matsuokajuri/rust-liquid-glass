@@ -258,7 +258,16 @@ pub struct Popup {
     nodded: Option<[f64; 3]>,
     /// `data-glass-label=in`: seconds since the letters of a morphing control's label began to come back.
     spelt: Option<f64>,
+    /// How many choices were made in the list.
+    picks: u32,
+    told: Told,
 }
+
+/// What has the original read its two glasses again (`dirty`) as it changes: a press or a hover begins or ends, the
+/// surface opens, shuts, lands, comes, goes, is another size or on another side, a choice is made in it, the control is
+/// made of something else.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Told([bool; 5], Option<[f64; 2]>, Side, Surface, u32);
 
 /// How the control's label and the surface's list move with the glass.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -471,6 +480,7 @@ impl Popup {
 
     /// A press on an item in the list, at this place on the page.
     pub fn pick_at(&mut self, at: [f64; 2]) {
+        self.picks = self.picks.wrapping_add(1);
         let Some([x, y]) = self.host.map(|h| h.middle()) else {
             return;
         };
@@ -876,6 +886,20 @@ impl Popup {
         }
         let morphing = self.advance(dt, snap);
         self.step_swell(dt, snap) || morphing
+    }
+
+    /// Whether the two glasses are to be read again on this frame ([`Told`]).
+    pub fn rereads(&mut self) -> bool {
+        let states = [
+            self.wanted,
+            self.gone,
+            self.hovered,
+            self.pressed,
+            self.panel_drawn,
+        ];
+        let size = self.panel.map(|p| [p.at.w, p.at.h]);
+        let now = Told(states, size, self.side, self.kind, self.picks);
+        std::mem::replace(&mut self.told, now) != now
     }
 
     /// The control as it stands on the page: swollen, pulled.

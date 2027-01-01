@@ -505,6 +505,11 @@ impl Engine {
             waiting |= part.waits();
         }
         running |= self.gather.step(now, self.window);
+        let all = self.popups.iter_mut();
+        let changed = all.filter_map(|(id, (p, _))| p.rereads().then_some(*id));
+        for id in changed.collect::<Vec<_>>() {
+            self.reread(id);
+        }
         for (id, (p, _)) in &mut self.popups {
             let Some(v) = self.views.get_mut(id) else {
                 continue;
@@ -597,6 +602,16 @@ impl Engine {
         running || waiting
     }
 
+    /// The glass of a control and its surface is read again.
+    fn reread(&mut self, id: Id) {
+        let panel = self.popups.get(&id).map(|(_, panel)| *panel);
+        for id in [Some(id), panel].into_iter().flatten() {
+            if let Some(v) = self.views.get_mut(&id) {
+                v.read = v.read.wrapping_add(1);
+            }
+        }
+    }
+
     /// The shape of a control and its surface now. Called again when their place changes.
     pub fn remeasure(&mut self, id: Id) {
         let Some((p, panel)) = self.popups.get_mut(&id) else {
@@ -630,7 +645,8 @@ impl Engine {
         v.cut = drawn.as_ref().and_then(|(_, cut)| cut.map(|c| (c, false)));
         v.light_of = shape.is_some_and(|s| s.together()).then_some(id);
         v.lens = drawn.map(|(m, _)| m);
-        v.slip = p.slip;
+        // (The lag of `--anchor-height` is a fraction of a px, and the browser lays the canvas on whole ones without it.)
+        v.slip = if p.item.is_some() { p.slip } else { [0.0; 2] };
     }
 
     /// Buttons near each other run together as two drops do (COHESION).
