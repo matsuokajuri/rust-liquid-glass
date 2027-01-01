@@ -247,6 +247,9 @@ fn build(name: &str, first: &Value, stage: [f64; 3]) -> GlassCarousel {
     if name.contains("fade") {
         o = o.fading();
     }
+    if name.contains("flat") {
+        o.bend = None;
+    }
     if name.contains("edge") {
         o.fade = Some(Fade {
             edge: Rc::new(|_| 90.0),
@@ -356,12 +359,16 @@ fn hold(s: &mut Styles, ms: f64, o: &Value, c: &GlassCarousel, engine: &Engine) 
         let c0 = view.carried();
         let (w, hh) = (rest.w * c0.sx, rest.h * c0.sy);
         let now = Rect::new(m[0] + c0.x - w / 2.0, m[1] + c0.y - hh / 2.0, w, hh);
+        // (The twin's box is written at the end of a frame: its glass is a frame behind it.)
+        let twin = c.twin().filter(|_| i == 4);
+        let now = twin.unwrap_or(now);
+        let whole = twin.map_or([host.w, host.h], |t| [t.w.round(), t.h.round()]);
         s.boxes(ms, "box", &of, &h["at"], now);
         s.same(
             ms,
             "size in whole px",
             [n(&h["size"][0]), n(&h["size"][1])],
-            [host.w, host.h],
+            whole,
         );
         s.hold(
             ms,

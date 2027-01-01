@@ -143,6 +143,17 @@ impl View {
         })
     }
 
+    /// The middle of the host where it rests, as the original finds it (`restOf`): where it shows, less how far it is
+    /// pulled. It shows where its style says, which has three digits.
+    fn home(&self, host: &Host) -> [f64; 2] {
+        let [x, y] = host.middle();
+        if self.stretched.is_some() {
+            return [x, y];
+        }
+        let (shown, is) = (self.stretch, [self.pulled.x.x, self.pulled.y.x]);
+        [x + fixed(shown.x, 3) - is[0], y + fixed(shown.y, 3) - is[1]]
+    }
+
     /// The host's size as it is laid out.
     fn laid(&self, host: &Host) -> [f64; 2] {
         [self.wide.unwrap_or(host.w), self.tall.unwrap_or(host.h)]
@@ -290,7 +301,7 @@ impl Engine {
             v.layer.pressed = true;
         }
         if v.pull && !still && choice.is_none() {
-            v.pulled.hold(at, host.middle(), [host.w, host.h]);
+            v.pulled.hold(at, v.home(&host), [host.w, host.h]);
             v.layer.held = true;
         }
         // (The bar of a Tab Bar takes its share of a press anywhere on it, whatever lies there.)
@@ -462,7 +473,7 @@ impl Engine {
                 running |= v.layer.step(&v.make, &host, dt, still, v.visible);
                 waiting |= v.layer.waits();
             }
-            let (stretch, moving) = v.pulled.step(dt, still, host.middle(), [host.w, host.h]);
+            let (stretch, moving) = v.pulled.step(dt, still, v.home(&host), [host.w, host.h]);
             v.stretch = v.stretched.unwrap_or(stretch);
             running |= moving | v.light.step(dt, still) | v.flash.step(dt, still);
         }
@@ -490,6 +501,9 @@ impl Engine {
         for part in parts.iter_mut() {
             part.shape(self);
         }
+        // (Neighbours are handed each other's light before a press on this frame lights a glass: the original finds that
+        // out as it draws it.)
+        self.cohere();
         for (id, v) in &mut self.views {
             let Some(m) = &v.lens else { continue };
             v.light.home = m.screen;
@@ -506,7 +520,6 @@ impl Engine {
                 running |= v.light.press_at(at, m);
             }
         }
-        self.cohere();
         if !running {
             self.last = None;
         }

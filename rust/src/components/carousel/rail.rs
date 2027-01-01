@@ -65,13 +65,15 @@ impl Lie {
         self.size + self.gap
     }
     /// `scrollWidth - clientWidth`, both whole. `past`: how far the last slide's face is shown past the slide's own end,
-    /// which makes the row longer where that is more than the room behind it.
-    fn most(&self, past: f64) -> f64 {
+    /// which makes the row longer where that is more than the room behind it; `pull`: how far all of it is shifted.
+    fn most(&self, past: f64, pull: f64) -> f64 {
         if self.count == 0 {
             return 0.0;
         }
         let all = 2.0 * self.room + self.count as f64 * self.step() - self.gap;
-        let all = all.max(all - self.room + past);
+        // (What is shifted or scaled reaches as far as the next 64th of a px.)
+        let reach = ((all - self.room + past) * 64.0 - 1e-3).ceil() / 64.0;
+        let all = all.max(reach) + pull;
         (all.round() - self.view).max(0.0)
     }
     /// How far a slide in the middle stands from the window's start.
@@ -448,7 +450,7 @@ impl Rail {
 
     fn measure(&mut self) {
         let n = self.lie.count;
-        self.most = self.lie.most(self.past);
+        self.most = self.lie.most(self.past, self.pull);
         let wants = self.rules.loops && n > 1 && !self.round.blocked;
         // (A row goes round only where two whole steps fit in what there is to scroll.)
         self.round.on = wants && self.most >= 2.0 * self.lie.step() - 1.0;
@@ -594,7 +596,14 @@ impl Rail {
 
     fn recentre(&mut self) {
         if self.round.on && !self.is_moving() {
+            let first = self.first();
             self.rotate(None, false);
+            // (A row that rests at a slide is kept there by the browser when its slides take turns.)
+            if first != self.first() && self.snapping {
+                let at = self.pages.get(self.page - 1).map_or(self.scroll, |p| p.at);
+                self.scroll = (at.clamp(0.0, self.most) / self.grain).round() * self.grain;
+                self.note();
+            }
         }
     }
 
@@ -624,7 +633,7 @@ impl Rail {
     fn put(&mut self, to: f64) {
         let within = to.clamp(0.0, self.most);
         self.scroll = (within / self.grain).round() * self.grain;
-        let pull = -((to - within) * 100.0).round() / 100.0;
+        let pull = ((within - to) * 100.0 + 0.5).floor() / 100.0;
         if pull != self.pull {
             // (No -0.)
             self.pull = pull + 0.0;
@@ -1160,7 +1169,7 @@ impl Rail {
 
     /// The most it scrolls.
     pub fn most(&self) -> f64 {
-        self.lie.most(self.past)
+        self.lie.most(self.past, self.pull)
     }
 }
 

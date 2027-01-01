@@ -1110,13 +1110,13 @@ impl GlassCarousel {
             return None;
         }
         let w = self.places.window;
-        cut(
-            self.ways([w.w, w.h]),
-            self.places.slide,
-            o.bend,
-            soft,
-            self.dpr,
-        )
+        // (The first slide's length is measured where it is on the screen, in numbers of 24 binary digits. While the row
+        // is pulled past its end that may be a hair more than it is, and there is a px less room for the glass.)
+        let [base, _] = self.ways([w.x, w.y]);
+        let (base, from) = (base as f32, self.rail.slide(0));
+        let to = base + (from + self.places.slide) as f32;
+        let long = f64::from(to - (base + from as f32));
+        cut(self.ways([w.w, w.h]), long, o.bend, soft, self.dpr)
     }
 
     /// The room the frame keeps above and below the window for the glass and the blur (beside it in a column).
@@ -1638,9 +1638,9 @@ impl GlassCarousel {
         }
     }
 
-    /// What is written as the page is laid out anew, on the frame after the droplet has begun to part. The buttons are
-    /// read where the last frame left them, swollen if the pointer is on them.
-    fn part_ways(&mut self, engine: &Engine) {
+    /// What is written as the page is laid out anew, at the end of the frame on which the droplet begins to part. The
+    /// buttons are read where that frame has put them, swollen if the pointer is on them.
+    fn part_ways(&mut self, engine: &mut Engine) {
         for i in 0..2 {
             let a = &self.arrivals[i];
             if a.stage != Stage::Coming || a.told || !a.parted {
@@ -1670,7 +1670,15 @@ impl GlassCarousel {
             };
             let body = its.map_or(body, |k| now(body, k));
             let stand = Stand::of([group.x, group.y], body, now(drop, k));
+            let was = self.stands(i);
             self.arrivals[i].stand = Some(stand);
+            // (The glass of this frame was drawn for the old box, and lies in the new one as it lay in that.)
+            let view = engine.views.get_mut(&(self.id + TWIN)).filter(|_| i == 1);
+            if let (Some([a, _]), Some([b, _]), Some(m)) =
+                (was, self.stands(i), view.and_then(|v| v.lens.as_mut()))
+            {
+                m.aside = [m.aside[0] + b.x - a.x, m.aside[1] + b.y - a.y];
+            }
         }
     }
 
@@ -1703,6 +1711,12 @@ impl GlassCarousel {
         let body = Rect::new(body.x + x, body.y + y, body.w, body.h);
         let d = s.drop;
         Some([body, Rect::new(body.x + d.x, body.y + d.y, d.w, d.h)])
+    }
+
+    /// The box of the glass that the last two arrive in.
+    #[doc(hidden)]
+    pub fn twin(&self) -> Option<Rect> {
+        self.stands(1).map(|[body, _]| body)
     }
 
     // ── The pointer and the keys ────────────────────────────────────────────
@@ -2008,7 +2022,6 @@ impl Component for GlassCarousel {
         (self.screen, self.dpr) = (engine.window, engine.dpr);
         self.rail.still = tick.still;
         self.rail.rules = self.options.rules();
-        self.part_ways(engine);
         self.lay_slides(now);
         if !self.begun {
             self.begun = true;
@@ -2090,6 +2103,10 @@ impl Component for GlassCarousel {
 
     fn waits(&self) -> bool {
         self.moves
+    }
+
+    fn shape(&mut self, engine: &mut Engine) {
+        self.part_ways(engine);
     }
 
     fn paint(&self, engine: &Engine, scene: &mut Scene) {
