@@ -289,23 +289,12 @@ impl Tabs {
         }
     }
 
-    /// The option under a point. An option is a pill, and its corners are not the option.
-    pub fn slot_at(&self, [x, y]: [f64; 2]) -> Option<usize> {
-        self.slots.iter().position(|o| {
-            let r = o.w.min(o.h) / 2.0;
-            let (dx, dy) = (
-                (x - o.x).abs() - o.w / 2.0 + r,
-                (y - o.y).abs() - o.h / 2.0 + r,
-            );
-            dx <= r && dy <= r && (dx <= 0.0 || dy <= 0.0 || dx.hypot(dy) <= r)
-        })
-    }
-
-    /// Pressed on an option, at `at` (from the corner of the whole control).
-    pub fn down(&mut self, at: [f64; 2], now: f64) {
-        let Some(over) = self.slot_at(at).filter(|_| self.target.is_some()) else {
+    /// Pressed on the option `over`, at `at` (from the corner of the whole control).
+    pub fn down(&mut self, over: usize, at: [f64; 2], now: f64) {
+        let (Some(pressed), Some(_)) = (self.slots.get(over), self.target) else {
             return;
         };
+        let off = pressed.off;
         (self.hold_at, self.grace_at) = (None, None);
         // A new press ends glass that was on its way out.
         if self.leaving {
@@ -314,7 +303,7 @@ impl Tabs {
         (self.pressed, self.moved, self.down) = (true, false, at);
         // On the chosen option the lens opens in place, at once. On another a quick click sends it travelling;
         // held or dragged, the press has glass come up under it.
-        if !self.active && self.selected != Some(over) && !self.slots[over].off {
+        if !self.active && self.selected != Some(over) && !off {
             self.hold_at = Some(now + HOLD);
         } else {
             self.start();

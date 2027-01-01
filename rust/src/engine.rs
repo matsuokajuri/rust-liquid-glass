@@ -37,9 +37,23 @@ pub struct View {
     pub near_of: Vec<Id>,
     /// It moved or its light changed on this frame by itself, and not because of its neighbours or the pointer.
     pub stirs: bool,
+    /// The moving part of [`View::stirs`]: what it shows moved, and not only its light.
+    pub moves: bool,
     /// How often its sizes and colours have been read again (`dirty` of the original): the pointer came or went, or its
     /// host became another one. What its rim mirrors is then pictured again.
     pub read: u32,
+    /// Its host's size as it was laid out on the last frame, and whether that was another one than before.
+    was: Option<[f64; 2]>,
+    resized: bool,
+    /// Nobody but the browser tells this glass that its host has been resized (a label that changes, a `transition`), and
+    /// that is a frame late: a ResizeObserver speaks once the frame has been laid out. Until then it is drawn as large
+    /// as it was. False: its owner resizes the host frame by frame and says so each time (`glass-measure`, `followGlass`).
+    pub late: bool,
+    /// The host's size (`offsetWidth`) as it was last read, and the [`View::read`] of that time.
+    measured: Option<(u32, [f64; 2])>,
+    /// Nobody watches what surrounds it: its rim goes on mirroring an older picture of the page until it is read again
+    /// (the original has no observer on this one).
+    pub blind: bool,
     /// Only this part is drawn (`true`), or all but this part (`false`): the seam between a control
     /// and the surface it opens.
     pub cut: Option<(Rect, bool)>,
@@ -47,6 +61,14 @@ pub struct View {
     pub light_of: Option<Id>,
     /// Its host takes no presses (`:disabled`): it neither swells nor lights up, and is not pulled.
     pub disabled: bool,
+    /// Its host is disabled in words of its own (`data-disabled`: a whole toolbar), not as a button is: it swells under
+    /// the pointer and a press as ever, but it is neither lit nor pulled.
+    pub dull: bool,
+    /// A box of what the host holds that sticks out of it, where it lies at rest: the pointer on that is on the host too.
+    pub reach: Option<Rect>,
+    /// The host holds pictures and no text at all (a button with nothing but an icon): a browser then draws its canvas a
+    /// little softer while it is swollen.
+    pub wordless: bool,
     /// How much of a press's flash it takes. `None`: all of it, or [`Make::flash`] for a surface that works out its own lens.
     pub share: Option<f64>,
     /// A choice pressed in it (a row of a list) lights it up around the choice. False: its owner brings that light itself.
@@ -102,10 +124,19 @@ impl View {
             near: Vec::new(),
             near_of: Vec::new(),
             stirs: false,
+            moves: false,
             read: 0,
+            was: None,
+            resized: false,
+            late: false,
+            measured: None,
+            blind: false,
             cut: None,
             light_of: None,
             disabled: false,
+            dull: false,
+            reach: None,
+            wordless: false,
             share: None,
             choices: true,
             stretched: None,
@@ -117,6 +148,12 @@ impl View {
             tall: None,
             size: 1.0,
         }
+    }
+
+    /// Its host has changed: another class, state or child (`dirty`). See [`View::read`]. A host that is resized, or that
+    /// the pointer comes onto or leaves, says so by itself.
+    pub fn again(&mut self) {
+        self.read = self.read.wrapping_add(1);
     }
 
     /// What the host as a whole is moved and scaled by (its label and icon ride along): the `translate` and `scale` the
@@ -140,12 +177,28 @@ impl View {
         Matrix::about(middle, [c.sx, c.sy], [c.x, c.y])
     }
 
+    /// By how much the host stands beside where it is laid out, in CSS px, with all that is in it. A browser puts the corner
+    /// of an element it scales on whole px and forgets what was left over (`PaintOffsetTranslation`), so a host that
+    /// stands at a fraction of a px moves over as soon as it swells. `grid`: px for each CSS px. `None`: it is not scaled.
+    pub fn beside(&self, grid: f64) -> Option<[f64; 2]> {
+        let (host, c) = (self.host?, self.carried());
+        if c.sx == 1.0 && c.sy == 1.0 {
+            return None;
+        }
+        let (middle, size) = (host.middle(), self.laid(&host));
+        Some([0, 1].map(|i| {
+            let at = middle[i] - size[i] / 2.0;
+            (at * grid + 0.5 + 1e-6).floor() / grid - at
+        }))
+    }
+
     /// Whether `at` (on the page) is on the host as it is now: swollen and pulled, its corners cut.
     pub fn hit(&self, at: [f64; 2]) -> bool {
         self.host.is_some_and(|host| {
             let ([w, h], [x, y]) = (self.laid(&host).map(|v| v * self.size), host.middle());
             let at_rest = super::scene::Rect::new(x - w / 2.0, y - h / 2.0, w, h);
             at_rest.hit(&host.corners, &self.carry(), at)
+                || (self.reach).is_some_and(|r| r.hit(&[0.0; 4], &self.carry(), at))
         })
     }
 
@@ -173,6 +226,23 @@ impl View {
         [self.wide.unwrap_or(host.w), self.tall.unwrap_or(host.h)]
     }
 
+    /// The host as the glass has it: as large as when it was last measured, about where the host's middle is now.
+    fn measure(&mut self, host: &Host) -> Host {
+        let size = match self.measured {
+            Some((read, size)) if self.late && read == self.read => size,
+            _ => [host.w, host.h],
+        };
+        self.measured = Some((self.read, size));
+        let [x, y] = host.middle();
+        Host {
+            x: x - size[0] / 2.0,
+            y: y - size[1] / 2.0,
+            w: size[0],
+            h: size[1],
+            ..*host
+        }
+    }
+
     /// Puts the lens where the host's rounded style puts the canvas, which is as large as the host in whole px and
     /// begins where the host does.
     fn settle(&self, m: &mut Lens, host: &Host) {
@@ -181,7 +251,8 @@ impl View {
         m.screen = [middle[0] + c.x, middle[1] + c.y];
         let [wide, tall] = self.laid(host);
         m.scale = self.size * c.sx / self.stretch.sx.max(1e-3);
-        m.aside = [(wide - host.w) / 2.0, (tall - host.h) / 2.0];
+        m.aside[0] += (wide - host.w) / 2.0;
+        m.aside[1] += (tall - host.h) / 2.0;
     }
 }
 
@@ -206,6 +277,11 @@ pub struct Engine {
     /// A press on what has no glass of its own lights the glass around it (a dialog, a card).
     pub around: Option<([f64; 2], Id)>,
     pub last: Option<f64>,
+    /// The last frame's time, also where all has been still since.
+    rested: Option<f64>,
+    /// Nothing of the last frame moved: the next one is only asked for because a colour still changes or a timer runs,
+    /// which in the original are the browser's affair and not its engine's.
+    pub waits: bool,
     /// The time of what the user does, for a component that counts from it (a press that is held): set it before
     /// [`Component::event`], in the seconds of [`Engine::frame`]. Left alone, it is the last frame's.
     pub clock: f64,
@@ -273,7 +349,7 @@ impl Engine {
     }
 
     pub fn pointer_gone(&mut self) {
-        self.active = false;
+        (self.active, self.moved) = (false, true);
     }
 
     /// Whether `at` is inside this glass at its rest.
@@ -292,7 +368,7 @@ impl Engine {
             .filter(|v| v.make.swell && !v.disabled)
         {
             v.layer.hovered = true;
-            v.read = v.read.wrapping_add(1);
+            v.again();
         }
         // A held pointer that comes onto other glass lights that too.
         if let Some((_, over)) = &mut self.beam {
@@ -305,7 +381,8 @@ impl Engine {
             (p.hovered, p.pressed) = (false, false);
         }
         if let Some(v) = self.views.get_mut(&id) {
-            v.read = v.read.wrapping_add(u32::from(v.make.swell));
+            // (Also glass that holds still: `onLeave` asks for it to be read again whatever it is.)
+            v.again();
             v.layer.hovered = false;
             v.layer.pressed = false;
             if let Some((_, over)) = &mut self.beam
@@ -354,6 +431,9 @@ impl Engine {
         if v.make.swell {
             v.layer.pressed = true;
         }
+        if v.dull {
+            return;
+        }
         if v.pull && !still && choice.is_none() {
             v.pulled.hold(at, v.home(&host), [host.w, host.h]);
             v.layer.held = true;
@@ -368,6 +448,8 @@ impl Engine {
     }
 
     pub fn up(&mut self) {
+        // (The light it held is another one now, as if it had moved: `lift`.)
+        self.moved |= self.beam.is_some();
         (self.beam, self.around) = (None, None);
         for (p, _) in self.popups.values_mut() {
             p.pressed = false;
@@ -416,6 +498,9 @@ impl Engine {
         let Some(v) = self.views.get_mut(&id) else {
             return;
         };
+        if v.own {
+            v.again();
+        }
         let button = v.make.swell;
         if button || how.press {
             v.strike_on(None, None, how.on, how.press && !button, how.brief);
@@ -456,19 +541,21 @@ impl Engine {
         v.flash.key = down && v.choices && !v.disabled;
     }
 
-    /// Space or Enter on the focused control, down or up.
+    /// Space or Enter on the focused control, down or up. One that only says that it is disabled (`aria-disabled`, as
+    /// an action button that is not idle) still has the focus: it is lit, but does not flash.
     pub fn key(&mut self, id: Id, down: bool) {
-        let Some(v) = self.views.get_mut(&id).filter(|v| !v.disabled || !down) else {
+        let Some(v) = self.views.get_mut(&id) else {
             return;
         };
         if down && !v.light.press && !v.light.key {
             v.light.at = [v.lens.as_ref().map_or(0.0, |m| m.body_x), 0.0];
         }
         v.light.key = down;
-        if down && v.make.swell {
+        let flashes = down && !v.disabled && !v.dull;
+        if flashes && v.make.swell {
             v.strike(None, None, false, false);
         }
-        v.flash.key = down;
+        v.flash.key = flashes;
     }
 
     /// Goes on by one frame, at `now` seconds; true while anything still moves.
@@ -478,9 +565,17 @@ impl Engine {
 
     /// The same, with the components whose glass is in this engine.
     pub fn frame_with(&mut self, now: f64, parts: &mut [&mut dyn Component]) -> bool {
+        // (In ms, as the page's clock has them: what waits for a sum of frames is otherwise a last digit short of it.)
+        let since = |last: f64| (now * 1000.0 - last * 1000.0) / 1000.0;
+        // (Glass that read something new as it was drawn on the last frame asked for this one before that was over: the
+        // loop has not stopped in between.)
+        let answers = self.views.values().any(|v| v.layer.answers());
+        let rested = self.rested.filter(|at| answers && since(*at) <= 1.0 / 30.0);
         let dt = self
             .last
-            .map_or(1.0 / 60.0, |last| (now - last).min(1.0 / 30.0));
+            .or(rested)
+            .map_or(1.0 / 60.0, |last| since(last).min(1.0 / 30.0));
+        self.rested = Some(now);
         self.last = Some(now);
         self.clock = now;
         let still = self.still;
@@ -525,14 +620,25 @@ impl Engine {
         }
         for v in self.views.values_mut() {
             let Some(host) = v.host else { continue };
-            v.stirs = false;
+            (v.stirs, v.moves) = (false, false);
             if v.own {
+                // (A ResizeObserver says so once the frame that resized it has been laid out.)
+                if std::mem::take(&mut v.resized) {
+                    v.again();
+                }
+                let size = v.laid(&host);
+                v.resized = v.was.replace(size).is_some_and(|was| was != size);
+                running |= v.resized;
                 v.layer.at(now);
                 v.stirs = v.layer.step(&v.make, &host, dt, still, v.visible);
+                if std::mem::take(&mut v.layer.poked) {
+                    v.again();
+                }
                 waiting |= v.layer.waits();
             }
             let (stretch, moving) = v.pulled.step(dt, still, v.home(&host), [host.w, host.h]);
             v.stretch = v.stretched.unwrap_or(stretch);
+            v.moves = v.stirs | moving;
             v.stirs |= moving | v.light.step(dt, still) | v.flash.step(dt, still);
             running |= v.stirs;
         }
@@ -541,7 +647,9 @@ impl Engine {
                 v.lens = None;
                 continue;
             };
+            let host = v.measure(&host);
             v.layer.look(&v.make, &host);
+            running |= v.layer.turns();
             let drawn = v.stretched.map_or(v.stretch, |_| Stretch::default());
             let mut lens = v.layer.lens(&v.make, &host, drawn);
             if let Some(m) = &mut lens {
@@ -574,6 +682,7 @@ impl Engine {
                 && (v.through || over == Some(*id))
                 && v.light_of.is_none()
                 && !v.disabled
+                && !v.dull
             {
                 running |= v.light.press_at(at, m);
             }
@@ -586,6 +695,7 @@ impl Engine {
         if !running {
             self.last = None;
         }
+        self.waits = waiting && !running;
         running || waiting
     }
 
@@ -858,5 +968,32 @@ impl Melt {
             rest: super::view::DESIGN_HEIGHT * m.unit * g,
             du: m.unit * g,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn letting_go_moves_the_light() {
+        let mut engine = Engine::default();
+        engine.pointer([5.0; 2]);
+        let relit = |engine: &mut Engine, now: f64| {
+            engine.frame(now);
+            engine.relit()
+        };
+        // (It leans in first, for as long as that takes.)
+        for i in 0..200 {
+            relit(&mut engine, f64::from(i) / 60.0);
+        }
+        assert!(!relit(&mut engine, 4.0));
+        engine.miss([5.0; 2]);
+        assert!(relit(&mut engine, 4.1) && !relit(&mut engine, 4.2));
+        engine.up();
+        assert!(relit(&mut engine, 4.3) && !relit(&mut engine, 4.4));
+        // (Nothing was held: nothing changes.)
+        engine.up();
+        assert!(!relit(&mut engine, 4.5));
     }
 }

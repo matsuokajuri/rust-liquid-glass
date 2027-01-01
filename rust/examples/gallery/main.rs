@@ -122,6 +122,12 @@ impl Kit<'_> {
     pub fn words(&mut self, text: &str, px: f32, bold: bool) -> Words {
         self.letters.words(self.painter, text, px, bold)
     }
+    /// The same line a quarter, a half and three quarters of a device px further to the right.
+    pub fn steps(&mut self, text: &str, px: f32, bold: bool) -> Vec<Words> {
+        [0.25, 0.5, 0.75]
+            .map(|from| self.letters.words_from(self.painter, text, px, bold, from))
+            .to_vec()
+    }
     /// An icon of [`icons`] as something that is shown like text, and as a picture.
     pub fn icon(&mut self, says: &str, size: f64, lines: icons::Lines) -> Words {
         self.letters.icon(self.painter, says, size, lines)

@@ -1,6 +1,7 @@
 //! What a component paints on one frame: a list from back to front, in the page's CSS px.
 //! It says what CSS would paint, and no more; [`crate::painter`] draws it.
 
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use crate::engine::Id;
@@ -51,31 +52,46 @@ impl Rect {
         x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
     }
     /// Whether the pointer at `at` is on this box, its corners cut, under `matrix` (which may move and scale it).
-    /// As in Chrome, the pointer is the whole CSS px it is in, and it is enough that the two touch.
+    /// As in Chrome, the pointer is a CSS px that begins where it points, and it is enough that the two touch. A box
+    /// with round corners is moreover where it is drawn, on whole px.
     pub fn hit(&self, corners: &Corners, matrix: &Matrix, at: [f64; 2]) -> bool {
         let Matrix([sx, _, _, sy, x, y]) = *matrix;
-        let (middle, half) = (self.middle(), [self.w / 2.0, self.h / 2.0]);
-        let back = |v: f64, i: usize| (v - [x, y][i]) / [sx, sy][i].max(1e-6) - middle[i];
-        let ends = [0, 1].map(|i| [back(at[i].floor(), i), back(at[i].floor() + 1.0, i)]);
-        let near = ends.map(|[a, b]| {
-            if a <= 0.0 && b >= 0.0 {
-                0.0
-            } else {
-                a.abs().min(b.abs())
-            }
-        });
-        if near[0] >= half[0] || near[1] >= half[1] {
+        let back = |v: f64, i: usize| (v - [x, y][i]) / [sx, sy][i].max(1e-6);
+        let px = [0, 1].map(|i| [back(at[i], i), back(at[i] + 1.0, i)]);
+        let from = [[self.x, self.right()], [self.y, self.bottom()]];
+        if (0..2).any(|i| px[i][1] <= from[i][0] || px[i][0] >= from[i][1]) {
             return false;
         }
-        let corner = match (ends[0][0] > 0.0, ends[1][0] > 0.0) {
-            (false, false) => 0,
-            (true, false) => 1,
-            (true, true) => 2,
-            (false, true) => 3,
+        if *corners == [0.0; 4] {
+            return true;
+        }
+        let drawn = from.map(|ends| ends.map(|v| (v + 0.5).floor()));
+        if (0..2).any(|i| px[i][1] < drawn[i][0] || px[i][0] > drawn[i][1]) {
+            return false;
+        }
+        let far = [0, 1].map(|i| px[i][0] > (drawn[i][0] + drawn[i][1]) / 2.0);
+        let corner = match far {
+            [false, false] => 0,
+            [true, false] => 1,
+            [true, true] => 2,
+            [false, true] => 3,
         };
-        let r = corners[corner].min(half[0]).min(half[1]);
-        let into = [0, 1].map(|i| (near[i] - half[i] + r).max(0.0));
+        let r = drawn
+            .iter()
+            .fold(corners[corner], |r, [a, b]| r.min((b - a) / 2.0));
+        let into = [0, 1].map(|i| {
+            let [a, b] = drawn[i];
+            let out = if far[i] {
+                px[i][0] - (b - r)
+            } else {
+                a + r - px[i][1]
+            };
+            out.max(0.0)
+        });
         into[0].hypot(into[1]) <= r
+    }
+    pub const fn moved(&self, x: f64, y: f64) -> Self {
+        Self::new(self.x + x, self.y + y, self.w, self.h)
     }
     /// Larger by this much on every side.
     pub fn grown(&self, by: f64) -> Self {
@@ -172,6 +188,19 @@ pub struct Group {
     pub path: Option<Outline>,
     /// `mask-image` over these boxes: only their alpha counts, multiplied where there are several (`mask-composite: intersect`).
     pub mask: Vec<(Rect, Paint)>,
+    /// It is an `<svg>`, and this is its box in the group's own px: as a browser does, it is put on whole px of the page,
+    /// and all that is in it with it. `matrix` is then its own, and goes about that place.
+    pub svg: Option<Rect>,
+    /// The browser keeps a layer for it, as it does for what moves over a canvas: it is painted on whole px, and that
+    /// picture is laid where the matrix has it, smoothed. This is the layer's top left in the group's own px: where
+    /// the group is scaled, whole px are counted from there.
+    pub layer: Option<[f64; 2]>,
+    /// It is a box with `will-change: transform`, and this is its top left in the group's own px: a browser puts that on
+    /// whole px of the page, whatever its transform is, and forgets what was left over. `matrix` goes about that place.
+    pub corner: Option<[f64; 2]>,
+    /// `clip` is a CSS `clip-path`: the browser leaves it between the px, where it puts the clip of a box
+    /// (`overflow: hidden`) on whole ones.
+    pub loose: bool,
 }
 
 impl Default for Group {
@@ -186,6 +215,10 @@ impl Default for Group {
             clip: None,
             path: None,
             mask: Vec::new(),
+            svg: None,
+            layer: None,
+            corner: None,
+            loose: false,
         }
     }
 }
@@ -214,6 +247,16 @@ pub enum Item {
     /// An open line through these points, with round caps and joins (an SVG or Canvas2D stroke).
     Stroke {
         points: Vec<[f64; 2]>,
+        width: f64,
+        color: Rgba,
+    },
+    /// An SVG path (its `d`) drawn as a line with round caps and joins. Its curves are cut as the browser cuts them for
+    /// the screen it is on, so every px of their edges is the browser's.
+    Drawn {
+        d: Cow<'static, str>,
+        /// Where the path's origin is, and how large its unit.
+        at: [f64; 2],
+        scale: f64,
         width: f64,
         color: Rgba,
     },
@@ -259,6 +302,9 @@ pub enum Owner {
     Host(Id),
     /// `data-glass-skip`: in no glass's picture of the page.
     Skip,
+    /// The other way round: only the pictures that are taken on this frame find it. What the page shows no more, once
+    /// something has been drawn that took its picture just before (the flat highlight under a lens that opens).
+    Gone,
     /// An element that some glass pictures by itself ([`Item::Part`]): the card a badge hangs on, badge and all.
     Part(Id),
 }
@@ -338,6 +384,21 @@ impl Scene {
             self.items.push(Item::Line(at, [corners; 4], width, color));
         }
     }
+    /// A ring all round a box: CSS `box-shadow: 0 0 0 width` (Tailwind's `ring`). Not the same as a line there: the box is cut
+    /// out of it, and a browser smooths that edge in another way.
+    pub fn ring(&mut self, at: Rect, corners: f64, width: f64, color: Rgba) {
+        if color[3] > 0.0 && width > 0.0 {
+            self.items.push(Item::Shadow {
+                of: at,
+                corners: [corners; 4],
+                by: [0.0; 2],
+                blur: 0.0,
+                spread: width,
+                color,
+                inset: false,
+            });
+        }
+    }
     /// The glass of a view. It stands where its lens says ([`crate::view::Lens::screen`], `scale`), whatever
     /// the matrices of the groups it is in: their opacity, filter and clip count.
     pub fn glass(&mut self, id: Id) {
@@ -381,6 +442,15 @@ impl Words {
         }
     }
 
+    /// An icon: as the `<svg>` it is on the original's page ([`Group::svg`]), in one colour, its top left at `at`.
+    pub fn paint_icon(&self, at: [f64; 2], color: Rgba, scene: &mut Scene) {
+        let svg = Group {
+            svg: Some(Rect::new(at[0], at[1], self.size[0], self.size[1])),
+            ..Group::default()
+        };
+        scene.group(svg, |s| self.paint(at, color, s));
+    }
+
     /// In one colour, its top left at `at`.
     pub fn paint(&self, [x, y]: [f64; 2], color: Rgba, scene: &mut Scene) {
         for (picture, r) in &self.letters {
@@ -389,6 +459,25 @@ impl Words {
                 Rect::new(x + r.x, y + r.y, r.w, r.h),
                 color,
             ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Where Chrome says that the pointer comes onto two buttons and leaves them, one with round ends.
+    #[test]
+    fn the_pointer_is_a_px_wide() {
+        let on = |left: f64, round: f64, x: f64| {
+            Rect::new(left, 50.390625, 40.0, 32.296875).hit(&[round; 4], &Matrix::ONE, [x, 66.4])
+        };
+        for (left, round, from, to) in
+            [(20.171875, 0.0, 19.2, 60.1), (80.71875, 999.0, 80.0, 120.7)]
+        {
+            assert!(on(left, round, from) && on(left, round, to));
+            assert!(!on(left, round, from - 0.1) && !on(left, round, to + 0.1));
         }
     }
 }

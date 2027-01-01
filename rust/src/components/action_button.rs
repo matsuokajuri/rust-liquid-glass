@@ -2,11 +2,16 @@
 //! into the button while the action runs; done, the glass swells once; and it splits off again on a reset.
 //!
 //! The action is the caller's: [`GlassActionButton::started`] says when to run it, [`GlassActionButton::finish`] says
-//! how it went. With [`GlassActionButton::sweep`] the caller turns the page (`sweepPage`) and finishes inside the turn.
+//! how it went. With [`GlassActionButton::sweep`] the success is the turn of a page: on a press the caller plays
+//! [`GlassActionButton::turning`] with a [`Sweep`](super::sweep::Sweep), tells it when the action is done, and finishes
+//! the button where the sweep asks for the new page (so that it lands behind the band and not ahead of it). After a
+//! failure the sweep lets the page go by itself, and the button is told here as always. Where no sweep can play
+//! (reduced motion) the button goes as it does without one.
 
-use super::button::{DISABLED, Glass, PILL, Placed, Pressing, ring};
+use super::button::{DISABLED, Glass, PILL, Placed, Pressing, ring_on};
+use super::sweep::{Call, Control, Place, Side, sweep_from};
 use super::{Component, Event, Tick};
-use crate::css::{Ease, LINEAR, SOFT_OUT, Transition, played};
+use crate::css::{Ease, LINEAR, SOFT_OUT, Transition, laid, played};
 use crate::engine::{Engine, Id};
 use crate::layer::Drops;
 use crate::scene::{Group, Item, Matrix, Owner, Paint, Rect, Rgba, Scene, Words};
@@ -104,7 +109,7 @@ pub struct GlassActionButton {
     pub icon: Option<Words>,
     /// Seconds after a success before the drop splits off again; 0 stays merged.
     pub reset_after: f64,
-    /// The success is the turn of a page: see `sweepPage`. Nothing of it is drawn here; the caller reads it.
+    /// The success is the turn of a page: see [`turning`](Self::turning). The caller reads it, and plays the sweep.
     pub sweep: bool,
     state: ActionState,
     failed: bool,
@@ -112,6 +117,9 @@ pub struct GlassActionButton {
     touched: bool,
     pressing: Pressing,
     started: bool,
+    /// It has gone over to another state since the last frame.
+    turned: bool,
+    run: u32,
     /// When this state's label and icon began to come in (`None`: on the next frame), and now.
     since: Option<f64>,
     /// When each letter of the label came. (A label that changes while the state stays keeps the letters it has:
@@ -151,6 +159,8 @@ impl GlassActionButton {
             touched: false,
             pressing: Pressing::default(),
             started: false,
+            turned: false,
+            run: 0,
             since: None,
             born: Vec::new(),
             now: 0.0,
@@ -177,7 +187,20 @@ impl GlassActionButton {
         std::mem::take(&mut self.started)
     }
 
-    /// The action has ended, well or not. Said of an action that a [`reset`](Self::reset) has dropped, it does nothing.
+    /// Which run of the action this is, counted from 1: every press that starts one and every reset begins another.
+    pub fn run(&self) -> u32 {
+        self.run
+    }
+
+    /// [`finish`](Self::finish), for an action that may end after a reset has dropped it and another has begun: `run` is
+    /// what [`run`](Self::run) said as it started, and a run that is no longer this one changes nothing.
+    pub fn finish_run(&mut self, run: u32, well: bool, engine: &mut Engine) {
+        if run == self.run {
+            self.finish(well, engine);
+        }
+    }
+
+    /// The action has ended, well or not. Nothing where none is running.
     pub fn finish(&mut self, well: bool, engine: &mut Engine) {
         if self.state != ActionState::Pending {
             return;
@@ -195,8 +218,35 @@ impl GlassActionButton {
 
     /// Back to idle from wherever it is: the drop splits off again (`resetKey`).
     pub fn reset(&mut self) {
+        self.run += 1;
         self.turn(ActionState::Idle);
         self.failed = false;
+    }
+
+    /// What the page is turned with, as the button stands on the press (`sweepFrom`). `above` is the bottom of what runs by
+    /// itself at the top of the page (0: nothing does). Clear glass shows the page, so the ring crosses it as it crosses the
+    /// page: kept clear of the ring, as a filled button is, it would be a hole of the page's colour in the band.
+    pub fn turning(&self, from: Side, above: f64, engine: &Engine) -> Call {
+        let rest = self.rect();
+        let at = engine.views.get(&self.id).map_or(rest, |view| {
+            let to = view.carry();
+            let [x, y] = to.map([rest.x, rest.y]);
+            let [right, bottom] = to.map([rest.right(), rest.bottom()]);
+            Rect::new(x, y, right - x, bottom - y)
+        });
+        let place = Place {
+            at,
+            radius: at.h / 2.0,
+        };
+        let control = Control {
+            place,
+            ..Control::default()
+        };
+        let mut call = sweep_from(&control, from, engine.window, above);
+        if self.glass.colors.is_none() {
+            call.under = None;
+        }
+        call
     }
 
     pub fn focus(&mut self, on: bool, ring: bool, engine: &mut Engine) {
@@ -207,6 +257,7 @@ impl GlassActionButton {
         if self.state != state {
             (self.state, self.since, self.landed) = (state, None, None);
             self.born.clear();
+            self.turned = true;
         }
     }
 
@@ -239,7 +290,7 @@ impl GlassActionButton {
 
     fn label_width(&self) -> f64 {
         self.wide
-            .map_or(self.shown().size()[0], |w| w.value(self.now))
+            .map_or(self.shown().size()[0], |w| laid(w.value(self.now)))
     }
 
     /// Its box at rest, in page px.
@@ -248,9 +299,20 @@ impl GlassActionButton {
         let wide = 2.0 * self.glass.border()
             + m.lead
             + self.label_width()
-            + self.spacer.value(self.now)
+            + laid(self.spacer.value(self.now))
             + m.merged;
         Rect::new(self.at[0], self.at[1], wide, m.tall)
+    }
+
+    /// The label's box: larger than the text on every side, and so than the button above and below.
+    fn label_box(&self) -> Rect {
+        let (at, tall) = (self.rect(), self.shown().size()[1]);
+        Rect::new(
+            at.x + self.glass.border() + self.size.measures().lead - ROOM,
+            at.y + (at.h - tall) / 2.0 - ROOM,
+            self.label_width() + 2.0 * ROOM,
+            tall + 2.0 * ROOM,
+        )
     }
 
     fn paint_label(&self, at: [f64; 2], color: Rgba, scene: &mut Scene) {
@@ -288,7 +350,15 @@ impl GlassActionButton {
     fn paint_icon(&self, middle: [f64; 2], color: Rgba, scene: &mut Scene) {
         let for_ = self.now - self.since.unwrap_or(self.now);
         let size = self.size.icon();
-        scene.group(self.rising(for_), |s| match (self.state, &self.icon) {
+        // (What has come in is a layer of the browser's own. There is no text in it, so its px are not put on the screen's.
+        // The ring has one for its turning, and this one only for as long as it comes in.)
+        let coming = self.rising(for_);
+        let turning = self.state == ActionState::Pending && !self.still;
+        let how = Group {
+            layer: (self.touched && !turning).then(|| middle.map(|v| v - size / 2.0)),
+            ..coming
+        };
+        scene.group(how, |s| match (self.state, &self.icon) {
             (ActionState::Idle, Some(icon)) => {
                 let [w, h] = icon.size;
                 icon.paint([middle[0] - w / 2.0, middle[1] - h / 2.0], color, s);
@@ -313,6 +383,7 @@ impl Component for GlassActionButton {
         let [wanted, click] = self.pressing.event(event, engine, self.id, false);
         if click && self.state == ActionState::Idle {
             (self.touched, self.failed, self.started) = (true, false, true);
+            self.run += 1;
             self.turn(ActionState::Pending);
             self.refuse(engine);
         }
@@ -320,6 +391,7 @@ impl Component for GlassActionButton {
     }
 
     fn step(&mut self, tick: Tick, engine: &mut Engine) -> bool {
+        self.pressing.look(engine, self.id);
         let m = self.size.measures();
         (self.now, self.still) = (tick.now, tick.still);
         if let Some(landed) = self.landed
@@ -363,7 +435,7 @@ impl Component for GlassActionButton {
         }
         let make = self.glass.make(self.pressing.over);
         let refuses = self.disabled || !idle;
-        Placed {
+        let placed = Placed {
             make,
             at: self.rect(),
             corners: PILL,
@@ -371,10 +443,18 @@ impl Component for GlassActionButton {
             pull: true,
             disabled: refuses,
             over_text: self.glass.over_text,
-        }
-        .put(self.id, engine);
+            late: true,
+        };
+        waiting |= self.pressing.put(placed, self.id, engine);
         if let Some(view) = engine.views.get_mut(&self.id) {
             view.layer.drops = if idle { Drops::Apart } else { Drops::Merged };
+            // The box sticks out of the button, and the pointer on it is on the button.
+            let (label, [bx, by]) = (self.label_box(), view.layer.bend());
+            let (mid, w, h) = (label.middle(), label.w * bx, label.h * by);
+            view.reach = Some(Rect::new(mid[0] - w / 2.0, mid[1] - h / 2.0, w, h));
+            if std::mem::take(&mut self.turned) {
+                view.again();
+            }
         }
         let for_ = tick.now - self.born.last().copied().unwrap_or(since);
         let coming = self.touched && for_ < self.swollen() - SUCCESS_WAIT;
@@ -412,22 +492,16 @@ impl Component for GlassActionButton {
             s.group(clear, |s| {
                 s.glass(self.id);
                 s.group(carried, |s| {
-                    let text = self.shown().size();
-                    let wide = self.label_width();
-                    let left = at.x + border + m.lead;
-                    let label = Rect::new(
-                        left - ROOM,
-                        at.y + (at.h - text[1]) / 2.0 - ROOM,
-                        wide + 2.0 * ROOM,
-                        text[1] + 2.0 * ROOM,
-                    );
+                    let label = self.label_box();
                     let faded = Group {
                         matrix: Matrix::about(label.middle(), bend, [0.0; 2]),
                         clip: Some((label, [0.0; 4])),
                         mask: vec![(label, fade(90.0, label.w)), (label, fade(180.0, label.h))],
                         ..Group::default()
                     };
-                    s.group(faded, |s| self.paint_label([left, label.y + ROOM], ink, s));
+                    s.group(faded, |s| {
+                        self.paint_label([label.x + ROOM, label.y + ROOM], ink, s)
+                    });
                     // (The drop's box hangs on the host's padding box: a border moves it in.)
                     let middle = [
                         at.x + at.w - border - m.tall / 2.0,
@@ -438,10 +512,10 @@ impl Component for GlassActionButton {
                         ..Group::default()
                     };
                     s.group(drop, |s| self.paint_icon(middle, ink, s));
-                    if self.pressing.ring {
-                        ring(at, PILL, s);
-                    }
                 });
+                if self.pressing.ring {
+                    ring_on(at, PILL, view.carry(), s);
+                }
             });
         });
     }
@@ -457,44 +531,41 @@ fn fade(angle: f64, long: f64) -> Paint {
     )
 }
 
-/// Points of a picture drawn on 24 by 24, in a box of `size` about `middle`.
-fn at24([x, y]: [f64; 2], middle: [f64; 2], size: f64) -> [f64; 2] {
-    let k = size / 24.0;
-    [middle[0] + (x - 12.0) * k, middle[1] + (y - 12.0) * k]
+/// An `<svg>` in a box of `size` about `middle`.
+fn svg(middle: [f64; 2], size: f64) -> Group {
+    let at = middle.map(|v| v - size / 2.0);
+    Group {
+        svg: Some(Rect::new(at[0], at[1], size, size)),
+        ..Group::default()
+    }
 }
 
-fn stroke(
-    points: impl IntoIterator<Item = [f64; 2]>,
-    width: f64,
-    middle: [f64; 2],
-    size: f64,
-    color: Rgba,
-    scene: &mut Scene,
-) {
-    scene.items.push(Item::Stroke {
-        points: points.into_iter().map(|p| at24(p, middle, size)).collect(),
-        width: width * size / 24.0,
-        color,
+/// Lines with round caps and joins, drawn on 24 by 24 and `width` wide there, in that `<svg>`.
+fn strokes(paths: &[&'static str], width: f64, svg: Group, color: Rgba, scene: &mut Scene) {
+    let (at, scale) = (svg.svg).map_or(([0.0; 2], 0.0), |r| ([r.x, r.y], r.w / 24.0));
+    scene.group(svg, |s| {
+        for &d in paths {
+            s.items.push(Item::Drawn {
+                d: d.into(),
+                at,
+                scale,
+                width: width * scale,
+                color,
+            });
+        }
     });
 }
 
 /// Optically centred: the head carries the weight, so the arrow sits one unit left of the box's middle.
 fn arrow(middle: [f64; 2], size: f64, color: Rgba, scene: &mut Scene) {
-    stroke([[4.0, 12.0], [18.0, 12.0]], 2.0, middle, size, color, scene);
-    stroke(
-        [[11.0, 5.0], [18.0, 12.0], [11.0, 19.0]],
-        2.0,
-        middle,
-        size,
-        color,
-        scene,
-    );
+    let paths = ["M4 12h14", "m11 5 7 7-7 7"];
+    strokes(&paths, 2.0, svg(middle, size), color, scene);
 }
 
 /// Most of a circle that turns, or under reduced motion breathes.
 fn spinner(middle: [f64; 2], size: f64, for_: f64, still: bool, color: Rgba, scene: &mut Scene) {
     let t = for_.max(0.0);
-    let mut how = Group::default();
+    let mut how = svg(middle, size);
     if still {
         let ease = crate::css::EASE_IN_OUT;
         let half = (t / BREATH).fract() * 2.0;
@@ -509,16 +580,9 @@ fn spinner(middle: [f64; 2], size: f64, for_: f64, still: bool, color: Rgba, sce
             middle,
             std::f64::consts::TAU * LINEAR.at((t / TURN).fract()),
         );
+        how.layer = how.svg.map(|r| [r.x, r.y]);
     }
-    // M21 12a9 9 0 1 1-6.22-8.56: round the middle from the right, clockwise, to the top.
-    let end = (3.44_f64 - 12.0).atan2(14.78 - 12.0) + std::f64::consts::TAU;
-    scene.group(how, |s| {
-        let points = (0..=64).map(|i| {
-            let (y, x) = (end * f64::from(i) / 64.0).sin_cos();
-            [12.0 + 9.0 * x, 12.0 + 9.0 * y]
-        });
-        stroke(points, 2.5, middle, size, color, s);
-    });
+    strokes(&["M21 12a9 9 0 1 1-6.22-8.56"], 2.5, how, color, scene);
 }
 
 /// The check, drawn this far (`stroke-dashoffset` from 25 to 0 on dashes of 25).
@@ -539,7 +603,18 @@ fn check(middle: [f64; 2], size: f64, drawn: f64, color: Rgba, scene: &mut Scene
             break;
         }
     }
-    stroke(points, 2.5, middle, size, color, scene);
+    let (how, k) = (svg(middle, size), size / 24.0);
+    let at = how.svg.map_or([0.0; 2], |r| [r.x, r.y]);
+    scene.group(how, |s| {
+        s.items.push(Item::Stroke {
+            points: points
+                .iter()
+                .map(|p| [0, 1].map(|i| at[i] + p[i] * k))
+                .collect(),
+            width: 2.5 * k,
+            color,
+        });
+    });
 }
 
 #[cfg(test)]
@@ -621,9 +696,38 @@ mod tests {
         s.button.finish(false, &mut s.engine);
         assert!(s.button.failed() && s.button.shown() == &text("Retry"));
         assert!(s.press() && !s.button.failed());
-        // What was running when it was reset says nothing any more.
+        // What was running when it was reset says nothing any more, not even to the next run.
+        let old = s.button.run();
         s.button.reset();
         s.button.finish(true, &mut s.engine);
         assert_eq!(s.button.state(), ActionState::Idle);
+        assert!(s.press());
+        s.button.finish_run(old, true, &mut s.engine);
+        assert_eq!(s.button.state(), ActionState::Pending);
+        s.button.finish_run(s.button.run(), true, &mut s.engine);
+        assert_eq!(s.button.state(), ActionState::Success);
+    }
+
+    #[test]
+    fn the_page_turns_around_the_button_as_it_stands() {
+        let mut s = Stage::new();
+        s.press();
+        s.run(0.1);
+        let rest = s.button.rect();
+        let call = s.button.turning(Side::Center, 0.0, &s.engine);
+        let keep = call.keep.unwrap();
+        assert!(
+            keep.at.w > rest.w && keep.at.h > rest.h,
+            "it is still swollen"
+        );
+        assert!((call.at[0] - (rest.x + rest.w / 2.0)).abs() < 1.0);
+        // Only what the page does not show through is left in front of the ring.
+        assert!(call.under.is_none());
+        s.button.glass = Glass::tinted(crate::components::button::Colors::new(
+            [0.0, 0.0, 0.0, 1.0],
+            [1.0; 4],
+        ));
+        let call = s.button.turning(Side::Center, 0.0, &s.engine);
+        assert_eq!(call.under, call.keep);
     }
 }

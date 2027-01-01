@@ -13,7 +13,7 @@ use common::n;
 use liquid_glass::components::tabs::{GlassTabs, TabOption, TabsSize};
 use liquid_glass::components::{Component, Event, Tick};
 use liquid_glass::engine::{Engine, Id};
-use liquid_glass::scene::{Item, Paint, Rect, Scene};
+use liquid_glass::scene::{Item, Owner, Paint, Rect, Scene};
 use liquid_glass::surface::Surface;
 use serde_json::Value;
 
@@ -37,7 +37,10 @@ fn build(g: &Given, pictures: &mut Pictures) -> One {
         })
         .collect();
     let of = |v: &Value| told.iter().position(|t| t["value"] == *v);
-    let mut tabs = GlassTabs::new(g.id, g.id + 1, options, of(&p["value"]));
+    let mut tabs = GlassTabs::new(g.id, g.id + 1, options, g.chosen.or(of(&p["value"])));
+    if let Some(ring) = g.focus {
+        tabs.focus(true, ring);
+    }
     tabs.at = [g.at.x, g.at.y];
     tabs.page = g.page;
     tabs.dark = Some(g.dark);
@@ -99,6 +102,17 @@ impl Part for One {
         let chosen = options.iter().position(|o| o[7] == 1);
         let said = |i: Option<usize>| i.map_or(-1.0, |i| i as f64);
         styles.hold(ms, "chosen", said(chosen), said(self.0.value()), 0.5);
+        // (What only the glass still sees is not on the page.)
+        if let Some(from) = scene
+            .items
+            .iter()
+            .position(|i| matches!(i, Item::Enter(Owner::Gone)))
+        {
+            let to = scene.items[from..]
+                .iter()
+                .position(|i| matches!(i, Item::Leave));
+            scene.items.drain(from..=from + to.unwrap_or(0));
+        }
         // The highlight is the last fill that is the chosen option's size.
         let theirs = &state["pill"];
         let fills = scene.items.iter().filter_map(|i| match i {
@@ -114,8 +128,11 @@ impl Part for One {
                 Some((r, [red, green, blue, a])) => {
                     styles.rect(ms, "highlight", &rect(theirs), &r, 0.04);
                     styles.hold(ms, "highlight opacity", clear, a / base[3], 2e-3);
-                    let ours = [red, green, blue, a / clear.max(1e-6)];
-                    styles.color(ms, "highlight", &theirs[5], ours, 6e-3);
+                    // (What cannot be seen has no colour here.)
+                    if clear > 1e-3 {
+                        let ours = [red, green, blue, a / clear];
+                        styles.color(ms, "highlight", &theirs[5], ours, 6e-3);
+                    }
                 }
                 None => styles.hold(ms, "highlight opacity", clear, 0.0, 2e-3),
             }
@@ -146,5 +163,5 @@ impl Part for One {
 }
 
 fn main() {
-    bench::all(build);
+    bench::all("tabs", build);
 }

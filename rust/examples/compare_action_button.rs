@@ -14,13 +14,15 @@ mod replay;
 use common::n;
 use liquid_glass::components::action_button::{ActionSize, ActionState, GlassActionButton};
 use liquid_glass::components::{Component, Event, Tick};
+use liquid_glass::css::laid;
 use liquid_glass::engine::Engine;
-use liquid_glass::scene::Scene;
+use liquid_glass::scene::{Item, Owner, PictureId, Rect, Scene};
 use liquid_glass::swap::Shown;
 use replay::{Given, Part, Pictures};
 use serde_json::Value;
 
-struct One(GlassActionButton);
+/// The button, and what stands for how its content bends (`--glass-bend`).
+struct One(GlassActionButton, PictureId);
 
 fn build(g: &Given, pictures: &mut Pictures) -> (Box<dyn Part>, usize) {
     let t = g.told;
@@ -29,10 +31,13 @@ fn build(g: &Given, pictures: &mut Pictures) -> (Box<dyn Part>, usize) {
         Some("lg") => ActionSize::Large,
         _ => ActionSize::Medium,
     };
-    // (Its letters are elements of their own from the start.)
+    // (Its letters are elements of their own from the start. Its box goes by the text in one piece, which is a hair
+    // narrower where letters are drawn together.)
     let mut text = |says: &Value| {
-        let says = says.as_str()?;
-        Some(Shown::Text(pictures.words(g.text(0, says), true)))
+        let measured = g.text(0, says.as_str()?);
+        let mut words = pictures.words(measured, true);
+        words.size[0] = n(&measured["wide"]);
+        Some(Shown::Text(words))
     };
     let label = text(&t["idle"]).expect("a label");
     let mut button = GlassActionButton::new(g.id, size, label);
@@ -40,12 +45,13 @@ fn build(g: &Given, pictures: &mut Pictures) -> (Box<dyn Part>, usize) {
     button.success_label = text(&t["done"]);
     button.error_label = text(&t["error"]);
     button.icon = t["icon"].as_str().map(|i| pictures.icon(i, size.icon()));
-    button.at = [n(&t["at"][0]), n(&t["at"][1])];
+    // (Where the browser lays it out.)
+    button.at = [0, 1].map(|i| laid(n(&t["at"][i])));
     button.page = g.page;
     button.glass = looks::glass(t);
     button.disabled = t["disabled"] == true;
     button.reset_after = n(&t["reset"]) / 1000.0;
-    (Box::new(One(button)), 1)
+    (Box::new(One(button, pictures.id("i:bend"))), 1)
 }
 
 impl Component for One {
@@ -57,6 +63,13 @@ impl Component for One {
     }
     fn paint(&self, engine: &Engine, scene: &mut Scene) {
         self.0.paint(engine, scene);
+        let bend = engine.views.get(&self.0.id).map(|v| v.layer.bend());
+        if let Some([x, y]) = bend.filter(|&b| b != [1.0; 2]) {
+            scene.within(Owner::Host(self.0.id), |s| {
+                s.items
+                    .push(Item::Picture(self.1, Rect::new(x, y, 1.0, 1.0)));
+            });
+        }
     }
 }
 
