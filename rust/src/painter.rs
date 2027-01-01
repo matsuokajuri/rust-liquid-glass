@@ -111,6 +111,8 @@ enum Pipe {
     Tool(Tool, TextureFormat),
 }
 
+/// (Few of them live at a time: a box for the larger one would cost more than it saves.)
+#[allow(clippy::large_enum_variant)]
 enum Draw {
     Shapes(TextureView, Range<u32>),
     /// With its numbers in the slots, the pictures it reads, and where it is let draw.
@@ -405,6 +407,28 @@ fn end_of(items: &[Item], i: usize, group: bool) -> usize {
     items.len()
 }
 
+/// What is inside [`Owner::Part`], and the matrix of the groups it is in. All of it, where no part is asked for.
+fn part_of(items: &[Item], part: Option<Id>) -> Option<(&[Item], Matrix)> {
+    let Some(id) = part else {
+        return Some((items, Matrix::ONE));
+    };
+    let mut lies = vec![Matrix::ONE];
+    for (i, it) in items.iter().enumerate() {
+        let last = lies.last().copied().unwrap_or_default();
+        match it {
+            Item::Open(g) => lies.push(last.then(&g.matrix)),
+            Item::Close => {
+                lies.pop();
+            }
+            Item::Enter(Owner::Part(of)) if *of == id => {
+                return Some((&items[i + 1..end_of(items, i + 1, false)], last));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn premultiplied([r, g, b, a]: Rgba, by: f64) -> [f32; 4] {
     let a = a * by;
     [r * a, g * a, b * a, a].map(|v| v as f32)
@@ -432,7 +456,12 @@ fn fitted(r: &Rect, corners: [f64; 4]) -> [f64; 4] {
 /// A group that is painted by itself first, and then put on the page.
 fn stands_alone(g: &Group, page: bool) -> bool {
     !g.mask.is_empty()
-        || page && (g.opacity < 1.0 || g.blur > 0.0 || g.brightness != 1.0 || g.saturate != 1.0)
+        || page
+            && (g.opacity < 1.0
+                || g.blur > 0.0
+                || g.brightness != 1.0
+                || g.saturate != 1.0
+                || g.bloom.is_some())
 }
 
 /// Where a glass's canvas is on the page, in the page's CSS px.
@@ -477,7 +506,9 @@ impl Painter {
     /// Gives the painter a picture: its size, and red, green, blue and alpha of every pixel (not premultiplied).
     pub fn picture(&mut self, size: [u32; 2], rgba: &[u8]) -> PictureId {
         let ready: Vec<u8> = rgba
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|p| {
                 let a = u32::from(p[3]);
                 let by = |v: u8| ((u32::from(v) * a + 127) / 255) as u8;
@@ -706,6 +737,8 @@ impl Painter {
                     .left_out(f, id)
                     .into_iter()
                     .chain(near.iter().copied())
+                    // (A lens over a track lies in the track's host, and its own back layer puts the track's glass in by itself.)
+                    .chain(v.inside.filter(|_| own.is_some()))
                     .collect();
                 let mark = self.book.mark();
                 let levels = sides[0].max(sides[1]).ilog2() + 1;
@@ -1289,6 +1322,7 @@ impl Painter {
                         && match owner {
                             Owner::Skip => w.page_to.is_none() || !w.skip.is_empty(),
                             Owner::Host(id) => w.skip.contains(id),
+                            Owner::Part(_) => false,
                         };
                     if out {
                         // (What is left out may open and close groups, all of them its own.)
@@ -1313,7 +1347,8 @@ impl Painter {
                         layer,
                     );
                 }
-                Item::Page(smaller) => self.page_in(*smaller, w, place, layer),
+                Item::Page(smaller) => self.page_in(None, *smaller, w, place, layer),
+                Item::Part(id, smaller) => self.page_in(Some(*id), *smaller, w, place, layer),
                 Item::Own(own) => {
                     if w.page {
                         self.own(own, w, &place, layer);
@@ -1323,9 +1358,20 @@ impl Painter {
         }
     }
 
-    /// The page in a glass's own back layer, or in a sheet.
-    fn page_in(&mut self, smaller: f64, w: &Walk<'_>, place: Place, layer: &mut Layer) {
+    /// The page in a glass's own back layer, or in a sheet; or one part of it.
+    fn page_in(
+        &mut self,
+        part: Option<Id>,
+        smaller: f64,
+        w: &Walk<'_>,
+        place: Place,
+        layer: &mut Layer,
+    ) {
         let to = w.page_to.unwrap_or(place.matrix);
+        let Some((items, lies)) = part_of(&w.f.scene.items, part) else {
+            return;
+        };
+        let to = to.then(&lies);
         let walk = Walk {
             page_to: None,
             glass_to: to,
@@ -1333,7 +1379,7 @@ impl Painter {
         };
         if smaller <= 1.0 {
             return self.walk(
-                &w.f.scene.items,
+                items,
                 &walk,
                 Place {
                     matrix: to,
@@ -1342,22 +1388,14 @@ impl Painter {
                 layer,
             );
         }
+        // (As glass-badge.tsx does it: so many times smaller to the last digit, on a canvas of whole px, which is then
+        // stretched over all of this one.)
         let room = layer.room();
         let size =
-            [room[2] - room[0], room[3] - room[1]].map(|v| (v / smaller).ceil().max(1.0) as u32);
+            [room[2] - room[0], room[3] - room[1]].map(|v| (v / smaller).round().max(1.0) as u32);
         let tex = self.lend_exact(size);
-        let fits = [
-            f64::from(size[0]) / (room[2] - room[0]),
-            f64::from(size[1]) / (room[3] - room[1]),
-        ];
-        let down = Matrix([
-            fits[0],
-            0.0,
-            0.0,
-            fits[1],
-            -room[0] * fits[0],
-            -room[1] * fits[1],
-        ]);
+        let k = 1.0 / smaller;
+        let down = Matrix([k, 0.0, 0.0, k, -room[0] * k, -room[1] * k]);
         let mut less = Layer::new(tex.clone(), [0.0; 2]);
         let matrix = down.then(&to);
         let inner = Place {
@@ -1367,7 +1405,7 @@ impl Painter {
             room: less.room(),
         };
         self.walk(
-            &w.f.scene.items,
+            items,
             &Walk {
                 glass_to: matrix,
                 ..walk
@@ -1408,7 +1446,9 @@ impl Painter {
         }
         // Painted by itself, as large as what is in it shows.
         let sigma = if w.page { g.blur * grown(&matrix) } else { 0.0 };
-        let spill = (3.0 * sigma).ceil() + 1.0;
+        let bloom = g.bloom.filter(|b| w.page && b[0] > 0.0 && b[1] > 0.0);
+        let glow = bloom.map_or(0.0, |b| b[0] * grown(&matrix));
+        let spill = (3.0 * (sigma + glow)).ceil() + 1.0;
         let wide = clipped.room;
         let wide = [
             wide[0] - spill,
@@ -1443,6 +1483,22 @@ impl Painter {
         };
         self.walk(inside, w, at, &mut inner);
         self.flush(&mut inner, true);
+        if let Some([_, alpha]) = bloom {
+            let middle = [
+                (room[0] + room[2]) / 2.0 - origin[0],
+                (room[1] + room[3]) / 2.0 - origin[1],
+            ];
+            let glow = (glow * glow + sigma * sigma).sqrt();
+            let (soft, at) = self.soften(tex.clone(), origin, middle, glow, false);
+            let r = Rect::new(at[0], at[1], at[2] - at[0], at[3] - at[1]);
+            let at = Place {
+                matrix: Matrix::ONE,
+                ..clipped
+            };
+            let color = premultiplied([1.0, 1.0, 1.0, alpha * g.opacity], place.opacity);
+            let it = self.shape(4, &r, [0.0; 4], color, [0.0, 1.0, 0.0, 0.0], [0.0; 2]);
+            self.put(it, &around(&at.matrix, &r), &at, layer, Some(&soft.view));
+        }
         let (mut tex, mut covers) = (tex, inner.room());
         if sigma > 0.0 {
             let middle = [
@@ -1750,7 +1806,7 @@ impl Painter {
                     i = end + 1;
                     let Some(mut r) = found else { continue };
                     let spill = if w.page {
-                        3.0 * g.blur * grown(&inner)
+                        3.0 * (g.blur + g.bloom.map_or(0.0, |b| b[0])) * grown(&inner)
                     } else {
                         0.0
                     };
@@ -1763,7 +1819,7 @@ impl Painter {
                     }
                     r
                 }
-                Item::Own(_) | Item::Page(_) => [
+                Item::Own(_) | Item::Page(_) | Item::Part(..) => [
                     f64::MIN / 4.0,
                     f64::MIN / 4.0,
                     f64::MAX / 4.0,
@@ -2573,5 +2629,54 @@ impl Tools {
         });
         self.made.insert(pipe, made.clone());
         made
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boxes_stand_on_the_grid() {
+        let r = Rect::new(160.3, 20.6, 120.5, 79.7);
+        assert_eq!(snapped(&r, 1.0), Rect::new(160.0, 21.0, 121.0, 79.0));
+        assert_eq!(snapped(&r, 2.0), Rect::new(160.5, 20.5, 120.5, 80.0));
+        assert_eq!(border(1.0, 1.5), 1.0 / 1.5);
+        assert_eq!(border(0.2, 2.0), 0.5);
+    }
+
+    #[test]
+    fn radii_shrink_together() {
+        let r = Rect::new(0.0, 0.0, 100.0, 40.0);
+        assert_eq!(fitted(&r, [30.0; 4]), [20.0; 4]);
+        assert_eq!(fitted(&r, [10.0, 20.0, 5.0, 0.0]), [10.0, 20.0, 5.0, 0.0]);
+        assert_eq!(fitted(&r, [-3.0; 4]), [0.0; 4]);
+    }
+
+    #[test]
+    fn a_matrix_is_undone() {
+        let m = Matrix([1.5, 0.3, -0.2, 0.8, 12.0, -7.0]);
+        let back = undone(&m).expect("it can be undone");
+        let p = back.map(m.map([3.0, 4.0]));
+        assert!((p[0] - 3.0).abs() < 1e-9 && (p[1] - 4.0).abs() < 1e-9);
+        assert!(undone(&Matrix([0.0; 6])).is_none());
+        assert!(undone(&Matrix([f64::NAN; 6])).is_none());
+    }
+
+    #[test]
+    fn groups_end_where_they_close() {
+        let open = || Item::Open(Box::default());
+        let items = [
+            open(),
+            Item::Close,
+            Item::Enter(Owner::Skip),
+            Item::Close,
+            Item::Leave,
+        ];
+        assert_eq!(end_of(&items, 0, true), 3);
+        assert_eq!(end_of(&items, 2, true), 3);
+        assert_eq!(end_of(&items, 3, false), 4);
+        // (One that is never closed goes to the end.)
+        assert_eq!(end_of(&items[..3], 1, false), 3);
     }
 }

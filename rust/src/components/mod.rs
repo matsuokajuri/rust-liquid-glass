@@ -7,10 +7,17 @@
 
 pub mod accordion;
 pub mod action_button;
+pub mod badge;
 pub mod button;
 pub mod button_group;
 pub mod counter;
 pub mod date_reel;
+pub mod menu;
+pub mod opener;
+pub mod rows;
+pub mod tab_bar;
+pub mod tab_bar_motion;
+pub mod tabs;
 
 use crate::engine::Engine;
 use crate::scene::Scene;

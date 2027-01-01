@@ -89,9 +89,11 @@ pub fn save(path: &str, [w, h]: [u32; 2], rgba: &[u8]) {
 
 /// A PNG as four bytes a pixel, not premultiplied.
 pub fn load(path: &str) -> ([u32; 2], Vec<u8>) {
-    let mut reader = png::Decoder::new(std::io::BufReader::new(
-        std::fs::File::open(path).expect(path),
-    ));
+    decode(&std::fs::read(path).expect(path))
+}
+
+pub fn decode(file: &[u8]) -> ([u32; 2], Vec<u8>) {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(file));
     reader.set_transformations(
         png::Transformations::EXPAND | png::Transformations::STRIP_16 | png::Transformations::ALPHA,
     );

@@ -1186,23 +1186,24 @@ impl Accordion {
         let knob = self
             .knobs
             .iter()
-            .find(|k| self.shown() && k.place().grown(REACH).has(at));
+            .find(|k| self.shown() && k.place().grown(REACH).hit(&[0.0; 4], &Matrix::ONE, at));
         if let Some(k) = knob {
             return Some(Focus::Control(k.what));
         }
         let looks = self.looks();
         let on = looks.iter().zip(&self.entries).zip(&self.states);
         on.rev().find_map(|((l, e), s)| {
-            if !inside(at, l.at, l.corners) {
+            if !l.at.hit(&l.corners, &Matrix::ONE, at) {
                 return None;
             }
             // An open card lies over its pill's label, and one on its way out lets the pointer through.
             match (self.setup.variant, s.open) {
                 (Variant::Pills, true) => Some(Focus::Card(e.id)),
                 (Variant::Pills, false) => {
-                    inside(at, l.label, [ROUND; 4]).then_some(Focus::Label(e.id))
+                    let label = l.label.hit(&[ROUND; 4], &Matrix::ONE, at);
+                    label.then_some(Focus::Label(e.id))
                 }
-                _ if l.label.has(at) => Some(Focus::Label(e.id)),
+                _ if l.label.hit(&[0.0; 4], &Matrix::ONE, at) => Some(Focus::Label(e.id)),
                 _ => Some(Focus::Card(e.id)),
             }
         })
@@ -1308,25 +1309,6 @@ impl Accordion {
             order[at + 1..].iter().find_map(free)
         }
     }
-}
-
-/// Whether a point is in a box with round corners.
-fn inside([x, y]: [f64; 2], at: Rect, corners: Corners) -> bool {
-    if !at.has([x, y]) {
-        return false;
-    }
-    let (left, top) = (x - at.x < at.w / 2.0, y - at.y < at.h / 2.0);
-    let r = match (top, left) {
-        (true, true) => corners[0],
-        (true, false) => corners[1],
-        (false, false) => corners[2],
-        (false, true) => corners[3],
-    }
-    .min(at.w / 2.0)
-    .min(at.h / 2.0);
-    let dx = r - (x - at.x).min(at.x + at.w - x);
-    let dy = r - (y - at.y).min(at.y + at.h - y);
-    dx <= 0.0 || dy <= 0.0 || dx.hypot(dy) <= r
 }
 
 impl Component for Accordion {
