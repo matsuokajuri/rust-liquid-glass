@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use super::button::{Colors, DISABLED, Glass, PILL, Placed, RING};
 use super::{Component, Event, Key, Tick};
-use crate::css::Transition;
+use crate::css::{Transition, laid};
 use crate::engine::{Engine, Id, View};
 use crate::scene::{Group, Matrix, Owner, Rect, Rgba, Scene, Words, hex, with_alpha};
 use crate::spring::Tempo;
@@ -87,8 +87,23 @@ enum Face {
         /// Under the pointer, or with the keyboard's focus on it; and when that is to end.
         open: bool,
         closing: Option<f64>,
+        /// The word was told to come or go since the last frame.
+        turned: bool,
     },
 }
+
+/// For as long as a word opens or closes, the glass of every body is measured at the start of a frame, before it is
+/// drawn: the browser would say so one frame later (`followGlass`).
+#[derive(Default)]
+struct Follow {
+    /// For how long nothing has moved.
+    still: f64,
+    /// Where each body was last, in hundredths of a pixel.
+    placed: BTreeMap<Id, [f64; 4]>,
+}
+
+/// The measuring stops this long after the last body came to rest.
+const FOLLOWED: f64 = 0.25;
 
 /// One action: a plain button that lies in the group's glass.
 pub struct GroupItem {
@@ -116,6 +131,7 @@ impl GroupItem {
             keep,
             open: false,
             closing: None,
+            turned: false,
         })
     }
 
@@ -151,10 +167,16 @@ impl GroupItem {
 
     /// The pointer or the focus brings the word, or lets it go, `after` seconds from now.
     fn turn(&mut self, to: bool, after: Option<f64>) {
-        if let Face::Word { open, closing, .. } = &mut self.face {
+        if let Face::Word {
+            open,
+            closing,
+            turned,
+            ..
+        } = &mut self.face
+        {
             *closing = after;
             if after.is_none() {
-                *open = to;
+                (*open, *turned) = (to, true);
             }
         }
     }
@@ -170,9 +192,10 @@ impl GroupItem {
                 keep,
                 open,
                 closing,
+                turned,
             } => {
                 if closing.is_some_and(|at| tick.now >= at) {
-                    (*open, *closing) = (false, None);
+                    (*open, *closing, *turned) = (false, None, true);
                 }
                 let show = *open || *keep;
                 let time = if tick.still { 0.0 } else { REVEAL.0 };
@@ -198,7 +221,7 @@ impl GroupItem {
         let m = size.measures();
         let ends = match &self.face {
             Face::Plain(_) => self.padding.unwrap_or(m.ends),
-            Face::Word { ends, .. } => m.ends * ends.value(now),
+            Face::Word { ends, .. } => laid(m.ends * ends.value(now)),
         };
         self.width
             .unwrap_or(self.content(m.gap) + 2.0 * ends)
@@ -234,7 +257,7 @@ impl GroupItem {
                 }
             }
             if ring {
-                s.line(at.grown(2.0), at.h / 2.0 + 2.0, 2.0, RING);
+                s.within(Owner::Skip, |s| s.ring(at, at.h / 2.0, 2.0, RING));
             }
         });
     }
@@ -424,11 +447,20 @@ impl Body {
         }
     }
 
-    fn put(&self, at: Rect, now: f64, page: Rgb, over: &BTreeMap<Id, bool>, engine: &mut Engine) {
+    fn put(
+        &self,
+        at: Rect,
+        now: f64,
+        off: bool,
+        page: Rgb,
+        over: &BTreeMap<Id, bool>,
+        engine: &mut Engine,
+    ) {
+        let off = off || self.disabled;
         if self.spaces() {
             for (part, at) in self.parts.iter().zip(self.places(at, now)) {
                 if let Part::Group(b) = part {
-                    b.put(at, now, page, over, engine);
+                    b.put(at, now, off, page, over, engine);
                 }
             }
             return;
@@ -445,8 +477,20 @@ impl Body {
             pull: true,
             disabled: false,
             over_text: self.glass.over_text,
+            late: true,
         }
         .put(self.id, engine);
+        if let Some(view) = engine.views.get_mut(&self.id) {
+            view.dull = off;
+            view.wordless = self.parts.iter().all(|part| match part {
+                Part::Item(item) => match &item.face {
+                    Face::Plain(all) => all.iter().all(|one| one.shown().wordless()),
+                    Face::Word { reveal, .. } => reveal.wordless(),
+                },
+                Part::Separator => true,
+                Part::Text(_) | Part::Group(_) => false,
+            });
+        }
     }
 
     /// `ring`: which item has the focus ring, counted from this body's first. Returns how many items it holds.
@@ -552,6 +596,10 @@ pub struct GlassButtonGroup {
     focused: Option<usize>,
     ring: bool,
     pressed: Option<usize>,
+    follow: Option<Follow>,
+    /// Where its glasses were laid out on the last frame, and whether that was elsewhere than on the one before.
+    laid: Vec<(Id, Rect)>,
+    shifted: bool,
 }
 
 impl GlassButtonGroup {
@@ -572,6 +620,9 @@ impl GlassButtonGroup {
             focused: None,
             ring: false,
             pressed: None,
+            follow: None,
+            laid: Vec::new(),
+            shifted: false,
         }
     }
 
@@ -605,7 +656,7 @@ impl GlassButtonGroup {
 
     /// The focus comes to the group (the Tab key), or leaves it. `ring`: it came by the keyboard.
     pub fn focus(&mut self, on: bool, ring: bool, engine: &mut Engine) {
-        let seats = self.seats();
+        let seats = self.items();
         // The stop: what had the focus last, else the first item that can be used, else the first.
         let free = || seats.iter().position(|(_, _, off)| !off).unwrap_or(0);
         let to = self.stop.filter(|i| *i < seats.len()).unwrap_or_else(free);
@@ -633,8 +684,9 @@ impl GlassButtonGroup {
         }
     }
 
-    /// Each item's box, the glass it lies in (what is loose in a group of groups: none), and whether it is disabled.
-    fn seats(&self) -> Vec<(Rect, Option<Id>, bool)> {
+    /// Each item's box at rest, the glass it lies in (what is loose in a group of groups: none), and whether it is
+    /// disabled, in the order the arrow keys go through them.
+    pub fn items(&self) -> Vec<(Rect, Option<Id>, bool)> {
         let mut all = Vec::new();
         self.body.items(self.rect(), self.now, false, &mut all);
         let id = |b: &Body| (!b.spaces()).then_some(b.id);
@@ -643,7 +695,7 @@ impl GlassButtonGroup {
 
     /// The item at a point of the page. (A disabled one lets the pointer through.)
     fn hit(&self, at: [f64; 2], engine: &Engine) -> Option<usize> {
-        self.seats().iter().position(|(r, id, off)| {
+        self.items().iter().position(|(r, id, off)| {
             let carry = match id {
                 Some(id) => engine.views.get(id).map(View::carry),
                 None => Some(Matrix::ONE),
@@ -705,6 +757,35 @@ impl GlassButtonGroup {
     }
 }
 
+impl GlassButtonGroup {
+    fn follow(&mut self, dt: f64, engine: &mut Engine) -> bool {
+        let mut bodies = Vec::new();
+        self.body.bodies(self.rect(), self.now, &mut bodies);
+        let Some(follow) = &mut self.follow else {
+            return false;
+        };
+        let mut moved = false;
+        for (id, at) in bodies {
+            let Some(view) = engine.views.get_mut(&id) else {
+                continue;
+            };
+            let m = view.carry();
+            let (a, b) = (m.map([at.x, at.y]), m.map([at.x + at.w, at.y + at.h]));
+            let here = [a[0], a[1], b[0] - a[0], b[1] - a[1]].map(|v| (v * 100.0).round());
+            if follow.placed.insert(id, here) != Some(here) {
+                view.again();
+                moved = true;
+            }
+        }
+        follow.still = if moved { 0.0 } else { follow.still + dt };
+        let on = follow.still < FOLLOWED;
+        if !on {
+            self.follow = None;
+        }
+        on
+    }
+}
+
 impl Component for GlassButtonGroup {
     fn event(&mut self, event: &Event, engine: &mut Engine) -> bool {
         match *event {
@@ -735,7 +816,7 @@ impl Component for GlassButtonGroup {
                 engine.up();
             }
             Event::Key { key, down, .. } => {
-                let (Some(at), seats) = (self.focused, self.seats()) else {
+                let (Some(at), seats) = (self.focused, self.items()) else {
                     return false;
                 };
                 if let Some(to) = self.travel(key, seats.len()).filter(|_| down) {
@@ -761,13 +842,29 @@ impl Component for GlassButtonGroup {
     }
 
     fn step(&mut self, tick: Tick, engine: &mut Engine) -> bool {
+        // (What is laid out anew under a resting mouse: see `Pressing::look`.)
+        if std::mem::take(&mut self.shifted) && engine.points() && !self.touch {
+            self.hover(Some(engine.pointing()), engine);
+        }
         self.now = tick.now;
+        let mut turned = false;
         let (tempo, mut moving) = (engine.tempo_of(self.tempo), false);
+        self.body.each(&mut |item, size| {
+            moving |= item.step(tick, tempo, size);
+            if let Face::Word { turned: t, .. } = &mut item.face {
+                turned |= std::mem::take(t);
+            }
+        });
+        if turned {
+            self.follow.get_or_insert_default();
+        }
         self.body
-            .each(&mut |item, size| moving |= item.step(tick, tempo, size));
-        self.body
-            .put(self.rect(), self.now, self.page, &self.over, engine);
-        moving
+            .put(self.rect(), self.now, false, self.page, &self.over, engine);
+        let mut laid = Vec::new();
+        self.body.bodies(self.rect(), self.now, &mut laid);
+        self.shifted = !self.laid.is_empty() && self.laid != laid;
+        self.laid = laid;
+        moving | self.shifted | self.follow(tick.dt, engine)
     }
 
     fn paint(&self, engine: &Engine, scene: &mut Scene) {
@@ -878,7 +975,7 @@ mod tests {
         let mut scene = Scene::default();
         g.paint(&engine, &mut scene);
         assert_eq!(engine.views.len(), 2);
-        let (at, glass, off) = g.seats()[1];
+        let (at, glass, off) = g.items()[1];
         assert_eq!((at.w, at.h, glass, off), (88.0, 32.0, None, false));
         let on = at.middle();
         g.event(&Event::Down(on), &mut engine);
@@ -893,6 +990,6 @@ mod tests {
             assert_eq!(g.pressed(), presses);
         }
         g.item(1, |i| i.set(0, Shown::Text(word(80.0))));
-        assert_eq!(g.seats()[1].0.w, 108.0);
+        assert_eq!(g.items()[1].0.w, 108.0);
     }
 }

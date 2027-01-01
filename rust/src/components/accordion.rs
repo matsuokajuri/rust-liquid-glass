@@ -18,6 +18,7 @@ use crate::scene::{hex, with_alpha};
 use crate::surface::{PANEL_DARK, Surface};
 use crate::view::{Rgb, Tuning};
 
+use super::button::{RING, ring, ring_on};
 use super::{Component, Event, Key, Tick};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -161,8 +162,6 @@ const REACH: f64 = 4.0;
 /// What is disabled is this clear.
 const OFF: f64 = 0.4;
 const ICON: f64 = 20.0;
-
-const RING: Rgba = hex(0x3291ff, 1.0);
 
 /// How a property goes to its new value: `transition-duration`, `-delay` and `-timing-function`.
 #[derive(Clone, Copy)]
@@ -1473,6 +1472,16 @@ impl Component for Accordion {
     }
 }
 
+/// One of the `<svg>` icons, in one colour. `matrix` is its own transform.
+fn icon(picture: PictureId, at: Rect, color: Rgba, matrix: Matrix, scene: &mut Scene) {
+    let svg = Group {
+        svg: Some(at),
+        matrix,
+        ..Group::default()
+    };
+    scene.group(svg, |s| s.items.push(Item::Ink(picture, at, color)));
+}
+
 impl Accordion {
     fn ink(&self, a: f64) -> Rgba {
         if self.setup.dark {
@@ -1505,13 +1514,11 @@ impl Accordion {
                 };
                 scene.group(how, |scene| {
                     let plus = Rect::new(l.x + PLUS.x, l.y + PLUS.y, PLUS.w, PLUS.h);
-                    scene
-                        .items
-                        .push(Item::Ink(self.setup.icons.plus, plus, ink));
+                    icon(self.setup.icons.plus, plus, ink, Matrix::ONE, scene);
                     let at = [l.x + LABEL_AT, l.y + (l.h - e.label.size[1]) / 2.0];
                     e.label.paint(at, ink, scene);
                     if self.ringed(Focus::Label(e.id)) {
-                        scene.line(l, ROUND, 2.0, RING);
+                        scene.within(Owner::Skip, |s| s.line(l, ROUND, 2.0, RING));
                     }
                 });
             }
@@ -1529,7 +1536,7 @@ impl Accordion {
                     });
                 }
                 if s.open && self.ringed(Focus::Card(e.id)) {
-                    scene.line(p, ROUND, 2.0, RING);
+                    scene.within(Owner::Skip, |s| s.line(p, ROUND, 2.0, RING));
                 }
             }
         });
@@ -1552,20 +1559,17 @@ impl Accordion {
             };
             words.paint([l.x, l.y + OVER], self.ink(1.0), scene);
             let arrow = Rect::new(l.x + l.w - ARROW, l.y + OVER + 4.0, ARROW, ARROW);
-            let turned = Group {
-                matrix: Matrix::turned(arrow.middle(), look.turned.to_radians()),
+            let clear = Group {
                 opacity: 0.6,
                 ..Group::default()
             };
-            scene.group(turned, |scene| {
-                let ink = self.ink(1.0);
-                scene
-                    .items
-                    .push(Item::Ink(self.setup.icons.arrow, arrow, ink));
+            scene.group(clear, |scene| {
+                let turned = Matrix::turned(arrow.middle(), look.turned.to_radians());
+                icon(self.setup.icons.arrow, arrow, self.ink(1.0), turned, scene);
             });
             if self.ringed(Focus::Label(e.id)) {
-                // 2 px wide, 2 px off a box with corners of 8.
-                scene.line(l.grown(4.0), 12.0, 2.0, RING);
+                // (`rounded-lg`.)
+                ring(l, 8.0, scene);
             }
         });
         if look.there && look.panel.h > 0.0 && look.opacity > 0.0 {
@@ -1608,16 +1612,14 @@ impl Accordion {
                     ..Group::default()
                 };
                 scene.group(how, |scene| {
-                    let icon = at.grown((ICON - DISC) / 2.0);
+                    let arrow = at.grown((ICON - DISC) / 2.0);
                     let which = CONTROLS.iter().position(|c| *c == k.what).unwrap_or(0);
                     let picture = self.setup.icons.controls[which];
-                    scene.items.push(Item::Ink(picture, icon, self.ink(1.0)));
-                    if self.ringed(Focus::Control(k.what)) {
-                        // `ring-2` off the button by 2 px of white.
-                        scene.line(at.grown(2.0), DISC / 2.0 + 2.0, 2.0, hex(0xffffff, 1.0));
-                        scene.line(at.grown(4.0), DISC / 2.0 + 4.0, 2.0, RING);
-                    }
+                    icon(picture, arrow, self.ink(1.0), Matrix::ONE, scene);
                 });
+                if self.ringed(Focus::Control(k.what)) {
+                    ring_on(at, DISC / 2.0, matrix, scene);
+                }
             });
         });
     }

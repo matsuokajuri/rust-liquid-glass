@@ -16,7 +16,7 @@ use crate::components::{Component, Event, Key, Tick};
 use crate::css::{Ease, Transition};
 use crate::engine::Engine;
 use crate::layer::fixed;
-use crate::scene::{Group, Matrix, Rect, Rgba, Scene, Words, hex};
+use crate::scene::{Group, Matrix, Owner, Rect, Rgba, Scene, Words, hex};
 use crate::spring::{Spring, Tune, rubber_band, tune};
 
 // ── DATE_REEL ──
@@ -1698,6 +1698,8 @@ impl Component for DateReel {
                 let how = Group {
                     matrix: Matrix::about([x, middle], row.scale, [0.0, row.y]),
                     opacity: if band { 1.0 } else { row.opacity },
+                    // (`will-change-transform`.)
+                    corner: Some([look.at.x + PAD, middle - ROW / 2.0]),
                     ..Group::default()
                 };
                 scene.group(how, |scene| {
@@ -1727,7 +1729,7 @@ impl Component for DateReel {
             };
             scene.group(how, |scene| rows(look, true, sharp, scene));
             if self.focus == Some(look.field) && !self.pressed {
-                scene.line(look.at.grown(2.0), ROUND + 2.0, 2.0, RING);
+                scene.within(Owner::Skip, |s| s.ring(look.at, ROUND, 2.0, RING));
             }
         };
         let [w, _] = self.size();

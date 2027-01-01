@@ -236,6 +236,11 @@ pub fn color(text: &str) -> [f64; 4] {
         .unwrap_or([0.0; 4])
 }
 
+/// A place in the page: the browser lays out in 64ths of a px, and a recording keeps four digits of them.
+pub fn px(v: &Value) -> f64 {
+    (n(v) * 64.0).round() / 64.0
+}
+
 /// What was painted beneath the glass: the calls of the original against our list.
 fn beneath(table: &mut Table, ms: f64, theirs: &Value, ours: &[Item]) {
     let calls: Vec<&Value> = theirs.as_array().into_iter().flatten().collect();
@@ -346,9 +351,11 @@ pub fn replay<C: Component>(
     let (mut draws, mut bad, mut missed) = (0, 0, 0);
     let mut was: Vec<KnobUniforms> = parts.iter().map(|p| *canvas(p).uniforms()).collect();
     let mut drawn = vec![false; parts.len()];
+    let mut away = false;
     for (k, entry) in log.iter().enumerate() {
         let t = n(&entry[0]) / 1000.0;
         let kind = entry[1].as_str().unwrap_or("");
+        before(parts, entry);
         if t > now + 1e-9 && matches!(kind, "tick" | "draw" | "paint" | "state") {
             now = t;
             let moving = frame(&mut e, parts, now);
@@ -419,9 +426,17 @@ pub fn replay<C: Component>(
             }
             "shot" => {}
             _ => {
-                before(parts, entry);
                 e.clock = t;
-                if let Some(event) = event(entry) {
+                // (Only the light follows a pointer out of the window: what lies there takes no press.)
+                let out = n(&entry[2]) >= e.window[0] || n(&entry[3]) >= e.window[1];
+                if kind == "pointerdown" {
+                    away = out;
+                }
+                let event = match event(entry) {
+                    Some(Event::Down(_) | Event::Up(_)) if away => None,
+                    other => other,
+                };
+                if let Some(event) = event {
                     for part in parts.iter_mut() {
                         part.event(&event, &mut e);
                     }
