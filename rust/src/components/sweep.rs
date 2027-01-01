@@ -474,6 +474,13 @@ struct Pulled {
     haze: f64,
 }
 
+/// What the lean is given on a frame: how far in, how soft, its ripple, and what it leaves alone.
+struct Leaned {
+    pose: Pose,
+    crest: [f64; 2],
+    keep: Option<gather::Keep>,
+}
+
 struct Turn {
     n: Numbers,
     /// Of [`GATHER`], as it is when the turn begins.
@@ -495,6 +502,9 @@ struct Turn {
     done: Option<f64>,
     phase: Phase,
     pose: Pose,
+    /// For the next frame: the lean was in the engine's loop before the sweep, so it is drawn with what the sweep's last
+    /// step gave it.
+    leaned: Option<Leaned>,
     /// The old page's picture lies over the new one (a view transition is on the screen).
     up: bool,
     /// What was pressed is over the wave, and takes no press.
@@ -682,6 +692,7 @@ impl Sweep {
             done: None,
             phase: Phase::Waiting,
             pose,
+            leaned: None,
             up: false,
             held: false,
             inert: call.keep.is_some(),
@@ -740,6 +751,10 @@ impl Sweep {
         }
         if let Crossing::Wave(wave) = &mut turn.kind {
             wave.two = true;
+        }
+        // (A band's cuts are there with the page, and stand at their beginning until it moves.)
+        if let Crossing::Band(band) = &turn.kind {
+            turn.cut = band.ahead(0.0);
         }
         turn.run(now);
     }
@@ -1041,6 +1056,15 @@ impl Turn {
             };
         }
         let band = matches!(self.kind, Crossing::Band(_));
+        if let (Some(lean), Some(it)) = (self.lean, self.leaned.take()) {
+            engine.gather.lean(lean, it.pose.gather, it.pose.haze);
+            if band {
+                engine.gather.ripple(lean, it.crest[0], it.crest[1]);
+            }
+            if let Some(keep) = it.keep {
+                engine.gather.keep(lean, keep);
+            }
+        }
         // The page goes all the way in while it waits (`hold` is no less than `strike`: glimm's `anticipate`). Nothing is left
         // for a blow, so the ring softens and the band comes up to its strength with the lean itself, not with the blow.
         let whole = band && n.hold >= n.strike;
@@ -1174,23 +1198,15 @@ impl Turn {
             }
         }
         self.pose = pose;
-        if let Some(lean) = self.lean {
-            engine.gather.lean(lean, pose.gather, pose.haze);
-            if band {
-                engine.gather.ripple(lean, crest[0], crest[1]);
+        let keep = self.keep.map(|keep| {
+            let at = self.drawn_in(keep);
+            gather::Keep {
+                at: at.at,
+                radius: at.radius,
+                drawn: self.sunk().1,
             }
-            if let Some(keep) = self.keep {
-                let at = self.drawn_in(keep);
-                engine.gather.keep(
-                    lean,
-                    gather::Keep {
-                        at: at.at,
-                        radius: at.radius,
-                        drawn: self.sunk().1,
-                    },
-                );
-            }
-        }
+        });
+        self.leaned = Some(Leaned { pose, crest, keep });
         let under = self.under_now();
         if let Crossing::Band(band) = &mut self.kind {
             band.draw(&n, now, &pose, under, running);
