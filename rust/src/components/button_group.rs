@@ -954,7 +954,7 @@ mod tests {
         let mut scene = Scene::default();
         g.paint(&engine, &mut scene);
         assert_eq!(engine.views.len(), 2);
-        let (at, glass, off) = g.seats()[1];
+        let (at, glass, off) = g.items()[1];
         assert_eq!((at.w, at.h, glass, off), (88.0, 32.0, None, false));
         let on = at.middle();
         g.event(&Event::Down(on), &mut engine);
@@ -969,6 +969,6 @@ mod tests {
             assert_eq!(g.pressed(), presses);
         }
         g.item(1, |i| i.set(0, Shown::Text(word(80.0))));
-        assert_eq!(g.seats()[1].0.w, 108.0);
+        assert_eq!(g.items()[1].0.w, 108.0);
     }
 }
