@@ -3063,4 +3063,21 @@ mod tests {
         // (One that is never closed goes to the end.)
         assert_eq!(end_of(&items[..3], 1, false), 3);
     }
+
+    #[test]
+    fn what_is_smoothed_by_samples() {
+        use crate::icon::Icon;
+        let of = |icon: Icon| {
+            let mut scene = Scene::default();
+            icon.paint([0.0; 2], 24.0, 2.0, [1.0; 4], &mut scene);
+            // (Without the group around it.)
+            scene.items[1..scene.items.len() - 1].to_vec()
+        };
+        // A circle and one straight line; a circle among rays; no circle at all.
+        assert!(smooth(&of(Icon::Search)));
+        assert!(!smooth(&of(Icon::Sun)) && !smooth(&of(Icon::Plus)));
+        assert!(sampled(&of(Icon::Sun)));
+        let flat = Item::Line(Rect::new(0.0, 0.0, 9.0, 9.0), [4.0; 4], 1.0, [1.0; 4]);
+        assert!(!sampled(&[flat]) && !sampled(&[]));
+    }
 }

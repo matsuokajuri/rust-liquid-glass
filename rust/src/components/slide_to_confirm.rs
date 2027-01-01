@@ -2046,6 +2046,34 @@ mod tests {
     }
 
     #[test]
+    fn the_outline_lies_lowest_and_in_no_picture() {
+        let mut p = Page::new(|_| {});
+        p.run(0.5);
+        let lines = |p: &Page| {
+            let mut scene = Scene::default();
+            p.slide.paint(&p.engine, &mut scene);
+            let first = scene
+                .items
+                .iter()
+                .position(|it| !matches!(it, Item::Open(_)));
+            let apart = first.is_some_and(|i| matches!(scene.items[i], Item::Enter(Owner::Skip)));
+            (
+                apart,
+                scene
+                    .items
+                    .iter()
+                    .filter(|it| matches!(it, Item::Line(..)))
+                    .count(),
+            )
+        };
+        assert_eq!(lines(&p), (false, 0));
+        p.slide.focus(true);
+        assert_eq!(lines(&p), (true, 1));
+        p.slide.blur();
+        assert_eq!(lines(&p), (false, 0));
+    }
+
+    #[test]
     fn a_flick_confirms_and_the_end_needs_no_letting_go() {
         let mut p = Page::new(|_| {});
         p.drag(130.0, 0.1);
