@@ -2125,3 +2125,291 @@ fn share(r: Rect, [w, h]: [f64; 2]) -> f64 {
     }
     (x * y) / (r.w * r.h).max(1e-9)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn slides(count: usize) -> Vec<Slide> {
+        let one = || Slide {
+            paint: Rc::new(|_, _: &mut Scene| {}),
+            tall: Rc::new(|w| w + 44.09375),
+        };
+        (0..count).map(|_| one()).collect()
+    }
+
+    fn carousel(change: impl FnOnce(&mut Options), width: f64) -> (GlassCarousel, Engine) {
+        let mut o = Options::row();
+        (o.page, o.interval) = (2, Some(3.0));
+        change(&mut o);
+        let mut c = GlassCarousel::new(1, o, slides(7));
+        (c.at, c.width) = ([200.0, 64.0], width);
+        let mut e = Engine::default();
+        (e.dpr, e.window) = (1.5, [1200.0, 900.0]);
+        (c, e)
+    }
+
+    /// At rest, its controls there from the start.
+    fn ready(change: impl FnOnce(&mut Options)) -> (GlassCarousel, Engine, f64) {
+        let (mut c, mut e) = carousel(change, 736.0);
+        c.arrived();
+        let t = run(&mut c, &mut e, 0.0, 0.3);
+        (c, e, t)
+    }
+
+    fn run(c: &mut GlassCarousel, e: &mut Engine, from: f64, seconds: f64) -> f64 {
+        let frames = (seconds / 0.01).round() as usize;
+        for i in 1..=frames {
+            let now = from + i as f64 * 0.01;
+            e.frame_with(now, &mut [c]);
+            c.at_time(now);
+        }
+        from + seconds
+    }
+
+    fn press(c: &mut GlassCarousel, e: &mut Engine, at: [f64; 2]) {
+        for event in [Event::Move(at), Event::Down(at), Event::Up(at)] {
+            c.event(&event, e);
+        }
+    }
+
+    fn middle(c: &GlassCarousel, part: Part) -> [f64; 2] {
+        c.part(part).expect("a control").middle()
+    }
+
+    /// Drags the row by `by` px in steps of 10 ms, waits for `hold` seconds and lets it go.
+    fn drag(c: &mut GlassCarousel, e: &mut Engine, mut t: f64, by: f64, hold: f64) -> f64 {
+        let [x, y] = c.window().middle();
+        c.event(&Event::Move([x, y]), e);
+        c.event(&Event::Down([x, y]), e);
+        for i in 1..=10 {
+            t = run(c, e, t, 0.01);
+            c.event(&Event::Move([x + by * f64::from(i) / 10.0, y]), e);
+        }
+        t = run(c, e, t, hold);
+        c.event(&Event::Up([x + by, y]), e);
+        t
+    }
+
+    fn stands(c: &GlassCarousel, part: Part) -> [f64; 4] {
+        let r = c.part(part).expect("a control");
+        [r.x, r.y, r.w, r.h]
+    }
+
+    #[test]
+    fn it_lies_where_the_page_lays_it() {
+        // (Numbers of the original, measured in a browser.)
+        let (c, ..) = ready(|_| {});
+        assert_eq!(c.window(), Rect::new(200.0, 64.0, 736.0, 352.09375));
+        assert_eq!(c.scroll(), [324.0, 1944.0]);
+        assert_eq!(
+            c.slide(1).expect("a slide").0,
+            Rect::new(414.0, 64.0, 308.0, 352.09375)
+        );
+        assert_eq!(stands(&c, Part::Play), [379.0, 432.09375, 48.0, 48.0]);
+        assert_eq!(stands(&c, Part::Pill), [435.0, 432.09375, 210.0, 48.0]);
+        assert_eq!(stands(&c, Part::Next), [709.0, 432.09375, 48.0, 48.0]);
+        assert_eq!(stands(&c, Part::Dot(1)), [472.0, 432.09375, 40.0, 48.0]);
+        assert_eq!(
+            c.bar(1).expect("a dot").0,
+            Rect::new(480.0, 452.09375, 24.0, 8.0)
+        );
+    }
+
+    #[test]
+    fn a_narrow_one_has_small_controls() {
+        let (mut c, mut e) = carousel(|_| {}, 360.0);
+        c.held_back = true;
+        run(&mut c, &mut e, 0.0, 0.5);
+        assert_eq!(c.scroll(), [275.0, 1651.0]);
+        let part = |p| c.part(p).expect("a control");
+        assert_eq!((part(Part::Play).x, part(Part::Play).w), (242.0, 32.0));
+        assert_eq!((part(Part::Pill).x, part(Part::Pill).w), (282.0, 156.0));
+        assert_eq!((part(Part::Next).x, part(Part::Next).w), (486.0, 32.0));
+    }
+
+    #[test]
+    fn next_goes_on_by_one_and_stops_at_the_end() {
+        let (mut c, mut e, mut t) = ready(|_| {});
+        let next = middle(&c, Part::Next);
+        for page in 3..=7 {
+            press(&mut c, &mut e, next);
+            assert_eq!(c.page(), page);
+            t = run(&mut c, &mut e, t, 2.5);
+            let (r, scale, opacity, _) = c.slide(page - 1).expect("a slide");
+            assert!((r.x - 414.0).abs() <= 0.5, "{page}: {}", r.x);
+            assert!(
+                scale > 0.999 && opacity > 0.999,
+                "{page}: {scale} {opacity}"
+            );
+        }
+        press(&mut c, &mut e, next);
+        assert_eq!((c.page(), c.progress()), (7, 1.0));
+    }
+
+    #[test]
+    fn a_throw_takes_one_slide_and_a_slow_drag_what_is_nearest() {
+        let (mut c, mut e, t) = ready(|_| {});
+        let t = drag(&mut c, &mut e, t, -120.0, 0.0);
+        let t = run(&mut c, &mut e, t, 1.5);
+        assert_eq!(c.page(), 3);
+        // Held still first, it has no speed: what is nearest comes to the middle.
+        let t = drag(&mut c, &mut e, t, -120.0, 0.3);
+        let t = run(&mut c, &mut e, t, 1.5);
+        assert_eq!(c.page(), 3);
+        drag(&mut c, &mut e, t, 260.0, 0.3);
+        run(&mut c, &mut e, t, 1.5);
+        assert_eq!(c.page(), 2);
+    }
+
+    #[test]
+    fn pulled_past_its_end_it_gives_way_and_comes_back() {
+        let (mut c, mut e, t) = ready(|o| o.page = 1);
+        assert_eq!(c.slide(0).expect("a slide").0.x, 414.0);
+        let [x, y] = c.window().middle();
+        c.event(&Event::Down([x, y]), &mut e);
+        c.event(&Event::Move([x + 20.0, y]), &mut e);
+        c.event(&Event::Move([x + 300.0, y]), &mut e);
+        let t = run(&mut c, &mut e, t, 0.05);
+        let pulled = c.slide(0).expect("a slide").0.x - 414.0;
+        assert!(pulled > 20.0 && pulled < 300.0, "{pulled}");
+        c.event(&Event::Up([x + 300.0, y]), &mut e);
+        run(&mut c, &mut e, t, 2.0);
+        assert_eq!((c.page(), c.slide(0).expect("a slide").0.x), (1, 414.0));
+    }
+
+    #[test]
+    fn a_loop_goes_on_from_the_last_to_the_first() {
+        let (mut c, mut e, t) = ready(|o| (o.loops, o.page) = (true, 7));
+        assert!(c.step_by(1));
+        assert_eq!(c.page(), 1);
+        let before = c.slide(0).expect("a slide").0.x;
+        let t = run(&mut c, &mut e, t, 0.05);
+        // (It comes from the right, where the slides after it stand.)
+        assert!(c.slide(0).expect("a slide").0.x < before.max(900.0));
+        run(&mut c, &mut e, t, 1.5);
+        assert!((c.slide(0).expect("a slide").0.x - 414.0).abs() <= 0.5);
+    }
+
+    #[test]
+    fn it_turns_by_itself_unless_the_pointer_is_over_it() {
+        let (mut c, mut e, t) = ready(|o| o.playing = true);
+        let t = run(&mut c, &mut e, t, 2.5);
+        assert_eq!(c.page(), 2);
+        let t = run(&mut c, &mut e, t, 0.5);
+        assert_eq!(c.page(), 3);
+        let over = c.window().middle();
+        c.event(&Event::Move(over), &mut e);
+        assert!(c.paused() && c.playing());
+        let t = run(&mut c, &mut e, t, 5.0);
+        assert_eq!(c.page(), 3);
+        c.event(&Event::Gone, &mut e);
+        let t = run(&mut c, &mut e, t, 3.2);
+        assert_eq!(c.page(), 4);
+        // Previous stops it for good.
+        let at = middle(&c, Part::Previous);
+        press(&mut c, &mut e, at);
+        assert!(!c.playing());
+        run(&mut c, &mut e, t, 0.1);
+        assert_eq!(c.page(), 3);
+    }
+
+    #[test]
+    fn the_keys_go_through_the_slides_and_the_dots() {
+        let (mut c, mut e, t) = ready(|_| {});
+        let key = |c: &mut GlassCarousel, e: &mut Engine, key| {
+            for down in [true, false] {
+                let shift = false;
+                c.event(&Event::Key { key, down, shift }, e);
+            }
+        };
+        c.focus(Some(Part::Row), true, &mut e);
+        key(&mut c, &mut e, Key::Right);
+        assert_eq!(c.page(), 3);
+        key(&mut c, &mut e, Key::End);
+        assert_eq!(c.page(), 7);
+        // The dots take every arrow, and go round.
+        c.focus(Some(Part::Dot(6)), true, &mut e);
+        key(&mut c, &mut e, Key::Down);
+        assert_eq!((c.page(), c.focused()), (1, Some(Part::Dot(0))));
+        key(&mut c, &mut e, Key::Left);
+        assert_eq!((c.page(), c.focused()), (7, Some(Part::Dot(6))));
+        c.focus(Some(Part::Play), true, &mut e);
+        key(&mut c, &mut e, Key::Space);
+        assert!(c.playing());
+        run(&mut c, &mut e, t, 0.1);
+    }
+
+    #[test]
+    fn a_tap_on_a_neighbour_brings_it_to_the_middle() {
+        let (mut c, mut e, t) = ready(|_| {});
+        let [x, y] = c.window().middle();
+        press(&mut c, &mut e, [x + 300.0, y]);
+        assert_eq!(c.page(), 3);
+        run(&mut c, &mut e, t, 0.1);
+    }
+
+    #[test]
+    fn the_controls_come_up_once_they_are_seen() {
+        let (mut c, mut e) = carousel(|_| {}, 736.0);
+        let t = run(&mut c, &mut e, 0.0, 0.02);
+        assert!(c.clear(false) < 0.1);
+        let t = run(&mut c, &mut e, t, 0.1);
+        let low = c.part(Part::Pill).expect("the pill").y;
+        assert!(low > 432.09375 + 10.0);
+        // Play comes as one body with the pill, and buds off it.
+        assert!(c.rider(false, &e).is_some());
+        assert_eq!(c.opacity(Part::Play, false, &e), 0.0);
+        run(&mut c, &mut e, t, 2.0);
+        assert_eq!(c.part(Part::Pill).expect("the pill").y, 432.09375);
+        assert!(c.rider(false, &e).is_none());
+        assert_eq!(c.opacity(Part::Play, false, &e), 1.0);
+    }
+
+    #[test]
+    fn with_reduced_motion_nothing_glides() {
+        let (mut c, mut e) = carousel(|_| {}, 736.0);
+        e.still = true;
+        let t = run(&mut c, &mut e, 0.0, 0.1);
+        assert_eq!(c.part(Part::Pill).expect("the pill").y, 432.09375);
+        assert!(c.clear(false) < 1.0);
+        let t = run(&mut c, &mut e, t, 0.4);
+        assert_eq!(c.clear(false), 1.0);
+        assert!(c.step_by(1));
+        run(&mut c, &mut e, t, 0.03);
+        assert_eq!(c.slide(2).expect("a slide").0.x, 414.0);
+    }
+
+    #[test]
+    fn it_takes_any_number_of_slides_and_any_size() {
+        for count in 0..4 {
+            for width in [0.0, 1.0, 120.0, 4000.0] {
+                for (loops, vertical) in [(false, false), (true, false), (true, true)] {
+                    let o = if vertical {
+                        Options::column()
+                    } else {
+                        Options::row()
+                    };
+                    let o = Options {
+                        loops,
+                        interval: Some(0.2),
+                        playing: true,
+                        bend: Some(Bend::default()),
+                        ..o.fading()
+                    };
+                    let mut c = GlassCarousel::new(1, o, slides(count));
+                    c.width = width;
+                    let mut e = Engine::default();
+                    (e.dpr, e.window) = (1.0, [600.0, 600.0]);
+                    let t = run(&mut c, &mut e, 0.0, 0.5);
+                    let _ = (c.step_by(1), c.step_by(-1), c.set_page(9));
+                    let t = drag(&mut c, &mut e, t, -500.0, 0.0);
+                    run(&mut c, &mut e, t, 0.5);
+                    let mut scene = Scene::default();
+                    c.paint(&e, &mut scene);
+                    let _ = (c.ends(), c.stops(), c.cursor());
+                }
+            }
+        }
+    }
+}
