@@ -126,7 +126,7 @@ fn spots(m: vec4<f32>, p: vec2<f32>) -> array<vec4<f32>, 2> {
     return array(p.x + m.x * x + m.z * y, p.y + m.y * x + m.w * y);
 }
 
-// How much of a pixel a line covers as Skia draws it on a canvas, by four samples: a box for each piece, a fan of
+// How much of a pixel a line covers as Skia draws it, by four samples: a box for each piece, a fan of
 // straight edges on the outside of each corner, and a whole turn of them around either end, which begins straight above
 // and below. All in device px; the GPU has the corners of its triangles on a grid of 256 to the px.
 fn lined(m: vec4<f32>, t: vec2<f32>, px: vec2<f32>, at: u32, count: u32, r: f32, turns: f32) -> f32 {
@@ -326,8 +326,8 @@ fn fs(q: Quad) -> @location(0) vec4<f32> {
             if more.y > 0.5 { return color * (c.a * here); }
             return c * (color.a * here);
         }
-        // A line through points, round at its ends and corners. more.y: it is painted on a canvas, with so many edges to a
-        // radian.
+        // A line through points, round at its ends and corners. more.y: so many edges to a
+        // radian, or 0 where it is a circle.
         case 5u: {
             let at = u32(extra.x);
             let count = u32(more.w);
@@ -344,19 +344,8 @@ fn fs(q: Quad) -> @location(0) vec4<f32> {
             let one = along(m, select(vec2(1.0, 0.0), out / max(far, 1e-9), far > 1e-9));
             if more.x < one { return color * (min(clamp(0.5 - (far - more.x * 0.5) / one, 0.0, 1.0), more.x / one) * keep); }
             if more.y > 0.0 { return color * (lined(m, t.xy, px, at, count, more.x * 0.5 / m.x, more.y) * keep); }
-            let s = spots(m, p);
-            var all_ = vec4(1e12);
-            for (var i = 1u; i < max(count, 2u); i++) {
-                let a = point(at, i - 1u);
-                let e = point(at, min(i, count - 1u)) - a;
-                let x = s[0] - a.x;
-                let y = s[1] - a.y;
-                let k = clamp((x * e.x + y * e.y) / max(dot(e, e), 1e-12), vec4(0.0), vec4(1.0));
-                let u = x - k * e.x;
-                let v = y - k * e.y;
-                all_ = min(all_, u * u + v * v);
-            }
-            return color * (dot(select(vec4(0.0), vec4(0.25), all_ <= vec4(more.x * more.x * 0.25)), vec4(1.0)) * keep);
+            // (A circle.)
+            return color * (clamp(0.5 - (far - more.x * 0.5) / one, 0.0, 1.0) * keep);
         }
         // A box in one colour with a border in another (`d[extra.x]`), `more.x` wide. Its edge is that of both together:
         // Chrome cuts them out as one, or the box would show through the smoothed edge of its border.

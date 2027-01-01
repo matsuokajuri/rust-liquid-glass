@@ -202,6 +202,10 @@ pub struct Runtime {
     at: Option<f64>,
     dt: f64,
     running: bool,
+    /// Something has happened since the last frame (`wake`), and whether this frame is one of the original's: its loop
+    /// has none while nothing moves and nothing happens.
+    woken: bool,
+    awake: bool,
     pointer: [f64; 2],
     active: bool,
     moved: bool,
@@ -214,6 +218,7 @@ pub struct Runtime {
 impl Runtime {
     /// The same event may come from every control of the page.
     fn hear(&mut self, event: &Event) {
+        self.woken = true;
         match event {
             Event::Move(at) => {
                 (self.pointer, self.active, self.moved) = (*at, true, true);
@@ -238,6 +243,7 @@ impl Runtime {
             Some(at) if self.running => (tick.now - at).clamp(0.0, 1.0 / 30.0),
             _ => 1.0 / 60.0,
         };
+        self.awake = self.at.is_none() || self.running || std::mem::take(&mut self.woken);
         self.at = Some(tick.now);
         let (to, before) = (f64::from(u8::from(self.active)), self.mix);
         self.mix = if tick.still {
@@ -387,7 +393,8 @@ impl Canvas {
             (self.dpr, self.dirty) = (dpr, true);
         }
         let moving = control.step(dt, tick.still);
-        let shining = self.shine(dt, tick.still, runtime.beam.filter(|_| over));
+        let awake = runtime.awake || moving || self.dirty || self.carried;
+        let shining = awake && self.shine(dt, tick.still, runtime.beam.filter(|_| over));
         // What came to rest on this very frame is not drawn again: it is less than can be seen from where it was.
         if moving || self.dirty {
             self.dirty = false;

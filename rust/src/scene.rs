@@ -172,6 +172,9 @@ pub struct Group {
     pub path: Option<Outline>,
     /// `mask-image` over these boxes: only their alpha counts, multiplied where there are several (`mask-composite: intersect`).
     pub mask: Vec<(Rect, Paint)>,
+    /// It is an `<svg>`, and this is its box in the group's own px: as a browser does, it is put on whole px of the page,
+    /// and all that is in it with it.
+    pub svg: Option<Rect>,
 }
 
 impl Default for Group {
@@ -186,6 +189,7 @@ impl Default for Group {
             clip: None,
             path: None,
             mask: Vec::new(),
+            svg: None,
         }
     }
 }

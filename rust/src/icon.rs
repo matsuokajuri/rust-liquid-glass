@@ -1,7 +1,7 @@
 //! The icons of the controls (`controls/Icon.tsx`): strokes on a grid of 24 by 24.
 
 use crate::path::Path;
-use crate::scene::{Item, Rgba, Scene};
+use crate::scene::{Group, Item, Rect, Rgba, Scene};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Icon {
@@ -82,15 +82,21 @@ impl Icon {
             p.arc_to([r, r], false, true, [x + r, y]);
             p
         });
-        for path in circles.chain(paths.iter().map(|d| Path::parse(d))) {
-            for points in path.placed(k, at).runs {
-                scene.items.push(Item::Stroke {
-                    points,
-                    width: width * k,
-                    color,
-                });
+        let svg = Group {
+            svg: Some(Rect::new(at[0], at[1], size, size)),
+            ..Group::default()
+        };
+        scene.group(svg, |scene| {
+            for path in circles.chain(paths.iter().map(|d| Path::parse(d))) {
+                for points in path.placed(k, at).runs {
+                    scene.items.push(Item::Stroke {
+                        points,
+                        width: width * k,
+                        color,
+                    });
+                }
             }
-        }
+        });
     }
 }
 
@@ -122,7 +128,7 @@ mod tests {
             assert!(!scene.items.is_empty());
             for item in &scene.items {
                 let Item::Stroke { points, .. } = item else {
-                    panic!()
+                    continue;
                 };
                 assert!(
                     points.iter().flatten().all(|v| (0.0..=24.0).contains(v)),

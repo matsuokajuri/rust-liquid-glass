@@ -371,9 +371,26 @@ fn canvas_chords(corners: [f64; 4], m: &Matrix) -> f32 {
 
 /// Into how many straight edges it cuts a radian of the round ends and corners of a line, for the same quarter
 /// (`CalcNumRadialSegmentsPerRadian`).
-fn canvas_turns(width: f64, m: &Matrix) -> f32 {
+fn turns(width: f64, m: &Matrix) -> f32 {
     let radius = (width / 2.0 * grown(m)).max(1e-3);
     (0.5 / (1.0 - 0.25 / radius).max(-1.0).acos()).min(32.0) as f32
+}
+
+/// A whole circle: Skia knows it for one and smooths its line by the distance, not by samples.
+fn circular(points: &[[f64; 2]]) -> bool {
+    let (Some(first), Some(last)) = (points.first(), points.last()) else {
+        return false;
+    };
+    let n = points.len() as f64 - 1.0;
+    if n < 16.0 || (first[0] - last[0]).hypot(first[1] - last[1]) > 1e-9 {
+        return false;
+    }
+    let sum = points[1..]
+        .iter()
+        .fold([0.0; 2], |s, p| [s[0] + p[0], s[1] + p[1]]);
+    let far = |p: &[f64; 2]| (p[0] - sum[0] / n).hypot(p[1] - sum[1] / n);
+    let radius = far(first);
+    radius > 0.0 && points.iter().all(|p| (far(p) / radius - 1.0).abs() < 1e-6)
 }
 
 /// What a list is being painted for.
@@ -1365,10 +1382,10 @@ impl Painter {
                         .fold(NOWHERE, |r, p| join(r, [p[0], p[1], p[0], p[1]]));
                     let r = Rect::new(all[0], all[1], all[2] - all[0], all[3] - all[1])
                         .grown(width / 2.0);
-                    let turns = if w.page {
+                    let turns = if circular(points) {
                         0.0
                     } else {
-                        canvas_turns(*width, &place.matrix)
+                        turns(*width, &place.matrix)
                     };
                     let more = [*width as f32, turns, 0.0, points.len() as f32];
                     let it = self.shape(
@@ -1544,7 +1561,12 @@ impl Painter {
         if g.opacity * place.opacity < if w.page { 1e-4 } else { 0.01 } {
             return;
         }
-        let matrix = place.matrix.then(&g.matrix);
+        let mut matrix = place.matrix.then(&g.matrix);
+        if let Some(r) = g.svg.filter(|r| w.page && r.w > 0.0 && r.h > 0.0) {
+            let to = snapped(&r, w.f.grid);
+            let [x, y] = [to.w / r.w, to.h / r.h];
+            matrix = matrix.then(&Matrix([x, 0.0, 0.0, y, to.x - r.x * x, to.y - r.y * y]));
+        }
         if undone(&matrix).is_none() {
             return;
         }

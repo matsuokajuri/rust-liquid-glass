@@ -1673,13 +1673,20 @@ fn stroke(
     scene: &mut Scene,
 ) {
     let k = size / 24.0;
-    scene.items.push(Item::Stroke {
-        points: points
-            .iter()
-            .map(|p| [0, 1].map(|i| middle[i] + (p[i] - 12.0) * k))
-            .collect(),
-        width: width * k,
-        color,
+    let half = size / 2.0;
+    let svg = Group {
+        svg: Some(Rect::new(middle[0] - half, middle[1] - half, size, size)),
+        ..Group::default()
+    };
+    scene.group(svg, |scene| {
+        scene.items.push(Item::Stroke {
+            points: points
+                .iter()
+                .map(|p| [0, 1].map(|i| middle[i] + (p[i] - 12.0) * k))
+                .collect(),
+            width: width * k,
+            color,
+        });
     });
 }
 
