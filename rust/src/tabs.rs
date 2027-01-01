@@ -146,6 +146,11 @@ impl Tabs {
         self.moving() && self.traveling
     }
 
+    /// A press is held, or has just ended: something is due though nothing moves.
+    pub fn waits(&self) -> bool {
+        self.hold_at.is_some() || self.grace_at.is_some()
+    }
+
     /// The opacity of the flat highlight.
     pub fn highlight(&self) -> f64 {
         match &self.fade {

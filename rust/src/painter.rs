@@ -700,6 +700,8 @@ impl Painter {
                     .left_out(f.engine, id)
                     .into_iter()
                     .chain(near.iter().copied())
+                    // (A lens over a track lies in the track's host, and its own back layer puts the track's glass in by itself.)
+                    .chain(v.inside.filter(|_| own.is_some()))
                     .collect();
                 let mark = self.book.mark();
                 let levels = sides[0].max(sides[1]).ilog2() + 1;
