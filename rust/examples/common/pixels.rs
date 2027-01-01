@@ -23,6 +23,8 @@ pub struct Shots {
     dpr: f64,
     /// Words and icons are left out on both sides.
     pub bare: bool,
+    /// Where the two are held against each other besides around the glass, in the page's px.
+    pub also: Vec<Rect>,
     found: Vec<Found>,
 }
 
@@ -52,6 +54,7 @@ impl Shots {
             size,
             dpr,
             bare: true,
+            also: Vec::new(),
             found: Vec::new(),
         })
     }
@@ -149,17 +152,19 @@ impl Shots {
                 to(y + half[1], h),
             ])
         };
-        scene
-            .items
-            .iter()
-            .filter_map(|i| {
-                if let Item::Glass(id) = i {
-                    of(id)
-                } else {
-                    None
-                }
-            })
-            .collect()
+        let also = self.also.iter().map(|r| {
+            let to = |v: f64, most: u32| ((v * self.dpr).max(0.0) as u32).min(most);
+            let [w, h] = self.size;
+            [to(r.x, w), to(r.y, h), to(r.x + r.w, w), to(r.y + r.h, h)]
+        });
+        let glass = scene.items.iter().filter_map(|i| {
+            if let Item::Glass(id) = i {
+                of(id)
+            } else {
+                None
+            }
+        });
+        also.chain(glass).collect()
     }
 
     pub fn report(&self) {

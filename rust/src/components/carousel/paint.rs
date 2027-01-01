@@ -9,8 +9,7 @@ use super::{
 use crate::engine::{Engine, Id, View};
 use crate::layer::Drops;
 use crate::scene::{CLEAR, Group, Item, Matrix, Owner, Paint, Rect, Rgba, Scene, hex};
-use crate::spring::{Tempo, unit};
-use crate::swap::piece;
+use crate::spring::unit;
 
 const BLACK: Rgba = [0.0, 0.0, 0.0, 1.0];
 /// Text on dark glass, and on light glass (`neutral-900`).
@@ -132,12 +131,7 @@ impl GlassCarousel {
             return;
         }
         let cut = self.cut();
-        let room = self.room(cut.as_ref());
-        let frame = if upright {
-            Rect::new(w.x - room, w.y, w.w + 2.0 * room, w.h)
-        } else {
-            Rect::new(w.x, w.y - room, w.w, w.h + 2.0 * room)
-        };
+        let frame = self.frame();
         let fade = self.options.fade.as_ref();
         let edge = fade.map_or(0.0, |f| (f.edge)(self.root_size()));
         let faded = Group {
@@ -326,9 +320,7 @@ impl GlassCarousel {
         let after = part == Part::Next;
         if part == Part::Play {
             let icon = glyph(self.rail.playing);
-            let how = self.swap.flatten().map_or(Group::default(), |since| {
-                piece(self.now - since, self.tempo(engine), engine.still).group()
-            });
+            let how = self.swapping(engine);
             return scene.group(how, |s| draw(&icon, middle, ink, s));
         }
         match &self.options.icons[usize::from(after)] {
@@ -338,10 +330,6 @@ impl GlassCarousel {
             }
             None => draw(&chevron(self.options.vertical, after), middle, ink, scene),
         }
-    }
-
-    fn tempo(&self, engine: &Engine) -> Tempo {
-        engine.tempo_of(None)
     }
 
     /// The pill, its dots, and the play button's stand-in while the two arrive.
@@ -383,10 +371,8 @@ impl GlassCarousel {
                     s.line(button, button.w.min(button.h) / 2.0, 2.0, RING);
                 }
             }
-            let play = self
-                .part(Part::Play)
-                .filter(|_| view.layer.drops != Drops::None);
-            if let Some(at) = play {
+            let play = self.stands(0).filter(|_| view.layer.drops != Drops::None);
+            if let Some([_, at]) = play {
                 let icon = glyph(self.rail.playing);
                 self.paint_rider(view, at, &icon, ink, s);
             }
@@ -396,8 +382,7 @@ impl GlassCarousel {
     /// The glass of previous and next while the two arrive: over the second of them, the first its droplet.
     fn paint_twin(&self, engine: &Engine, scene: &mut Scene) {
         let id = self.id + TWIN;
-        let places = (self.part(Part::Previous), self.part(Part::Next));
-        let (Some(view), (Some(before), Some(after))) = (engine.views.get(&id), places) else {
+        let (Some(view), Some([after, before])) = (engine.views.get(&id), self.stands(1)) else {
             return;
         };
         let (ink, upright) = (Self::ink(view, &Disc::default()), self.options.vertical);

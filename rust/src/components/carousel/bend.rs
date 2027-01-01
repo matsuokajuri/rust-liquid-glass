@@ -204,6 +204,14 @@ pub struct Uniforms {
     pub look: [[f32; 4]; BENT],
 }
 
+/// The glass over one end: the top left of its canvas on the page, its size in px of its own, and what its shader is handed.
+#[derive(Clone, Copy)]
+pub struct End {
+    pub at: [f64; 2],
+    pub size: [f64; 2],
+    pub uniforms: Uniforms,
+}
+
 /// The sheet the slides' pictures lie on.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Atlas {
@@ -458,7 +466,7 @@ pub struct Ends {
     pub sheet: Rc<Sheet>,
     pub made: Made,
     /// For each end: the top left of its canvas on the page (CSS px), its size in px of its own, and its uniforms.
-    pub sides: Vec<([f64; 2], [f64; 2], Uniforms)>,
+    pub sides: Vec<End>,
     pub soft: bool,
 }
 
@@ -484,7 +492,12 @@ impl Own for Ends {
         let mut made = self.made.borrow_mut();
         let made = made.get_or_insert_with(|| Programs::new(gpu));
         let [sx, _, _, sy, ..] = matrix.0;
-        for (at, [w, h], uniforms) in &self.sides {
+        for End {
+            at,
+            size: [w, h],
+            uniforms,
+        } in &self.sides
+        {
             let mut u = *uniforms;
             let px = f64::from(u.ratio);
             let grain = [sx / px, sy / px];
