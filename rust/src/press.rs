@@ -78,7 +78,11 @@ impl Flash {
         }
         let holding = self.hold > 0.0;
         let lit = self.held || self.key || holding;
-        self.hold = (self.hold - dt).max(0.0);
+        self.hold -= dt;
+        // (Steps that add up to the hold exactly end it, whatever their sum is off by.)
+        if self.hold < 1e-9 {
+            self.hold = 0.0;
+        }
         let t = self.tune();
         let speed = if lit { t.rise_speed } else { t.fade_speed };
         let to = if lit { self.level } else { 0.0 };

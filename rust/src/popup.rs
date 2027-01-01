@@ -190,6 +190,8 @@ pub struct Popup {
     /// `data-glass-fill`: the control is painted in this colour, and the surface follows it.
     pub fill: Option<Rgb>,
     pub host: Option<Host>,
+    /// How far down the control lies in an element of its component's own (a field under its label).
+    pub down: f64,
     pub panel: Option<Panel>,
     /// `data-open`: it is open, or on its way.
     pub wanted: bool,
@@ -969,10 +971,16 @@ impl Popup {
         } else {
             [whole(host.w), whole(host.h)]
         };
-        let off = |w: f64, o: f64, k: f64| if rests { 0.0 } else { noise(w, o, sc * k) };
+        let off = |w: f64, o: f64, down: f64, k: f64| {
+            if rests {
+                0.0
+            } else {
+                noise(w, o, down, sc * k)
+            }
+        };
         let a = Rect {
-            x: host.x + stretch.x + (host.w - w) / 2.0 + off(host.w, host.x, stretch.sx),
-            y: host.y + stretch.y + (host.h - h) / 2.0 + off(host.h, host.y, stretch.sy),
+            x: host.x + stretch.x + (host.w - w) / 2.0 + off(host.w, host.x, 0.0, stretch.sx),
+            y: host.y + stretch.y + (host.h - h) / 2.0 + off(host.h, host.y, self.down, stretch.sy),
             w,
             h,
         };
@@ -1622,13 +1630,15 @@ fn whole(v: f64) -> f64 {
 
 /// How far off a browser measures the near side of a length `w` at `o` that is scaled around its middle
 /// (`getBoundingClientRect`, in single precision), once the length is taken back to its own size. A hair; but it
-/// decides on which px the control's canvas begins.
-fn noise(w: f64, o: f64, scale: f64) -> f64 {
-    let (w, o, scale) = (w as f32, o as f32, scale as f32);
-    let t = w / 2.0 - w / 2.0 * scale;
-    let near = t + o;
-    let far = w * scale + t + o;
-    f64::from(near) + (f64::from(far - near) - f64::from(w)) / 2.0 - f64::from(o)
+/// decides on which px the control's canvas begins. `inner`: the part of `o` inside an element of its own, which is
+/// added by itself.
+fn noise(w: f64, o: f64, inner: f64, scale: f64) -> f64 {
+    let outer = (o - inner) as f32;
+    let (w, inner, scale) = (w as f32, inner as f32, scale as f32);
+    let t = w / 2.0 - w / 2.0 * scale + inner;
+    let near = t + outer;
+    let far = w * scale + t + outer;
+    f64::from(near) + (f64::from(far - near) - f64::from(w)) / 2.0 - o
 }
 
 fn smallness(w: f64, h: f64) -> f64 {

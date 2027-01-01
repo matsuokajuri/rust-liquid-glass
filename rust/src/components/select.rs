@@ -124,8 +124,10 @@ impl GlassSelect {
     ) -> Self {
         let y = at[1] + label.size[1] + UNDER_LABEL;
         let host = Rect::new(at[0], y, WIDE, TALL);
+        let mut opener = Opener::new(trigger, panel, host, Opening::Stretch);
+        opener.down = y - at[1];
         Self {
-            opener: Opener::new(trigger, panel, host, Opening::Stretch),
+            opener,
             label,
             placeholder,
             chevron,

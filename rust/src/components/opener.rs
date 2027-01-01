@@ -72,6 +72,8 @@ pub struct Opener {
     pub panel: Id,
     /// The control's box on the page, at rest, and its corners. Out of a button group: the group's.
     pub at: Rect,
+    /// How far down it lies in an element of its component's own (a field under its label).
+    pub down: f64,
     pub corners: f64,
     /// What takes the press, when that is only a part of `at` (an item of a group).
     pub button: Option<Rect>,
@@ -103,6 +105,7 @@ impl Opener {
             trigger,
             panel,
             at,
+            down: 0.0,
             corners: 999.0,
             button: None,
             behind: WHITE,
@@ -188,7 +191,7 @@ impl Opener {
         p.quick = quick;
         p.kind = self.surface;
         p.fill = self.fill;
-        p.host = Some(host);
+        (p.host, p.down) = (Some(host), self.down);
         p.wanted = self.open;
         p.by_key = self.by_key;
     }

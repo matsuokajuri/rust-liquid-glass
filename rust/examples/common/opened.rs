@@ -451,6 +451,7 @@ pub fn run(
     let mut parts = Parts {
         show,
         from: from.unwrap_or(0.0),
+        unseen: 1,
         ..Parts::default()
     };
     // The control's canvas is the recording's first, the surface's the one that opens; the rest are submenus.
@@ -795,6 +796,10 @@ fn compare(
             let icon = |f: &&Flat| matches!(f.what, What::Ink(id) if name(id).starts_with("i:"));
             let icons: Vec<&Flat> = scene.iter().filter(icon).collect();
             let found = icons.iter().find(near).map(|f| f.at);
+            // (The recording does not say when a tick goes.)
+            if found.is_none() && at.x > rest.rows[*row].middle()[0] {
+                continue;
+            }
             parts.boxes(ms, "row icon", want, found.unwrap_or_default(), BOX);
         }
     }

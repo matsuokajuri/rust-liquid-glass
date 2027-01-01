@@ -85,6 +85,14 @@ fn build(g: &Given, p: &mut Pictures) -> Box<dyn Opens> {
 }
 
 impl Opens for GlassMenu {
+    fn faint(&self, says: &str) -> f64 {
+        if ["View", "Sort by"].contains(&says) {
+            0.55
+        } else {
+            1.0
+        }
+    }
+
     fn opener(&self) -> &Opener {
         &self.opener
     }
