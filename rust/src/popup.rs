@@ -353,8 +353,8 @@ pub fn lit(a: f64) -> Option<(f64, [f64; 2])> {
     })
 }
 
-/// A surface that shuts at once leaves the page this many frames later: UI SDK first has a look at whether anything in it
-/// still moves.
+/// With reduced motion a surface that shuts leaves the page this many frames later: UI SDK first has a look at whether
+/// anything in it still moves. (Else that waits for an animation of the kit's own, which ends as the glass has landed.)
 const LEAVING: u32 = 3;
 
 /// Sixty letters have come back by then.
@@ -655,7 +655,8 @@ impl Popup {
             self.rec.clear();
             self.rewind = None;
             self.leaving = if goal { 0 } else { self.leaving + 1 };
-            self.gone = self.leaving >= LEAVING && self.now >= self.busy;
+            let rested = self.leaving >= LEAVING && self.now >= self.busy;
+            self.gone = !goal && (rested || !self.still);
             self.moving = false;
             return false;
         }

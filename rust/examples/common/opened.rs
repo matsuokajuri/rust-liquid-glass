@@ -857,7 +857,8 @@ fn compare(
     };
     // (What the search leaves out stays in the page without a box. What is scrolled out of the list is not painted.)
     let boxed = |name: &str, i: usize| n(&of(name, i)["b"][2]) > 0.0;
-    let window = rect(&of("list", 1)["b"]);
+    let scrolls = usize::from(count("list") > 1);
+    let window = rect(&of("list", scrolls)["b"]);
     let seen = |r: &Rect| window.h == 0.0 || r.bottom() > window.y && r.y < window.bottom();
     let own = (0..count(row)).filter(|i| {
         let searched = row == "option" && !boxed(row, *i);
