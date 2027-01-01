@@ -88,6 +88,8 @@ pub struct Opener {
     /// `data-glass-fill`: the colour the control is painted in.
     pub fill: Option<Rgb>,
     pub disabled: bool,
+    /// Its surface is mounted once and for all, and not each time it opens (Select).
+    pub stays: bool,
     /// It has the keyboard: keys act on it. Set by [`Opener::focus`].
     pub focused: bool,
     open: bool,
@@ -119,6 +121,7 @@ impl Opener {
             surface: Surface::Hybrid,
             fill: None,
             disabled: false,
+            stays: false,
             focused: false,
             open: false,
             by_key: false,
@@ -189,6 +192,7 @@ impl Opener {
         v.disabled = self.disabled;
         let v = engine.views.entry(self.panel).or_insert_with(glass);
         v.choices = self.opening == Opening::Grow;
+        v.anew = !self.stays;
         let quick = engine.tempo_of(self.tempo) == Tempo::Quick;
         let (p, panel) = engine
             .popups
@@ -431,7 +435,16 @@ impl Opener {
                 scene.group(moved, |scene| {
                     inside(scene);
                     if self.focused && self.ring && !self.open && !self.disabled {
-                        scene.line(self.at.grown(4.0), corner + 4.0, 2.0, FOCUS);
+                        // (The browser's layer begins with the ring: between two px, its first ones are smoothed twice.)
+                        let ring = self.at.grown(4.0);
+                        let layer = Group {
+                            clip: Some((
+                                Rect::new(ring.x, ring.y, ring.w + 9.0, ring.h + 9.0),
+                                [0.0; 4],
+                            )),
+                            ..Group::default()
+                        };
+                        scene.group(layer, |scene| scene.line(ring, corner + 4.0, 2.0, FOCUS));
                     }
                 });
             });

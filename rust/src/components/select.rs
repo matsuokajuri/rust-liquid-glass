@@ -126,6 +126,7 @@ impl GlassSelect {
         let host = Rect::new(at[0], y, WIDE, TALL);
         let mut opener = Opener::new(trigger, panel, host, Opening::Stretch);
         opener.down = y - at[1];
+        opener.stays = true;
         Self {
             opener,
             label,

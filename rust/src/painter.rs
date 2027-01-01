@@ -789,7 +789,7 @@ impl Painter {
         self.shut.retain(|id, _| f.engine.views.contains_key(id));
         self.glass.retain(|id, c| {
             let view = f.engine.views.get(id);
-            if view.is_some_and(|v| v.lens.is_none()) {
+            if view.is_some_and(|v| v.lens.is_none() && !v.anew) {
                 self.shut.extend(c.around.take().map(|a| (*id, a)));
             }
             view.is_some_and(|v| v.lens.is_some())
@@ -1217,12 +1217,6 @@ impl Painter {
             waits = true;
         } else if a.due {
             a.due = false;
-            if std::env::var("LG_TRACE").is_ok() {
-                println!(
-                    "TRACE mirror {id} at {:.1} first {first} busy {busy} reach {reach}",
-                    f.now * 1000.0
-                );
-            }
             if a.since.is_some_and(|s| f.now - s >= FADE) {
                 std::mem::swap(&mut a.pic, &mut a.next);
                 a.since = None;

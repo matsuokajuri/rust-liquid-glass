@@ -43,6 +43,9 @@ pub struct View {
     /// Nobody watches what surrounds it: its rim goes on mirroring an older picture of the page until it is read again
     /// (the original has no observer on this one).
     pub blind: bool,
+    /// The original makes it anew each time it is shown (a surface that opens out of a control): its rim starts from a
+    /// new picture of the page then.
+    pub anew: bool,
     /// Only this part is drawn (`true`), or all but this part (`false`): the seam between a control
     /// and the surface it opens.
     pub cut: Option<(Rect, bool)>,
@@ -112,6 +115,7 @@ impl View {
             stirs: false,
             read: 0,
             blind: false,
+            anew: false,
             cut: None,
             light_of: None,
             disabled: false,
