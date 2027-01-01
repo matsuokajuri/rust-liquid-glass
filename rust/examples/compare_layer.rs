@@ -180,11 +180,13 @@ impl Glass {
         }
     }
 
-    /// The choice under the pointer, where the scene has one in this glass.
+    /// The mark in its corner, inside its border.
     fn dot_at(&self) -> Rect {
-        Rect::new(self.at.x + 10.0, self.at.y + 6.0, 10.0, 10.0)
+        let line = self.told["line"][0].as_f64().unwrap_or(0.0);
+        Rect::new(self.at.x + line + 10.0, self.at.y + line + 6.0, 10.0, 10.0)
     }
 
+    /// The choice under the pointer, where the scene has one in this glass.
     fn choice(&self, at: [f64; 2]) -> Option<[f64; 2]> {
         let c = self.told["choice"].as_array()?;
         let c = Rect::new(

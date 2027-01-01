@@ -469,6 +469,11 @@ pub fn run(
                     shots.frame(scene, &engine, ms / 1000.0, moving, shot);
                 }
             }
+            "behind" => {
+                if let (Some(shots), Some(name)) = (&mut shots, l[2].as_str()) {
+                    shots.page(name);
+                }
+            }
             "pointermove" | "pointerdown" | "pointerup" => {
                 let at = [n(&l[2]), n(&l[3])];
                 let event = match kind {

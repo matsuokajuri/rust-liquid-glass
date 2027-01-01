@@ -35,9 +35,8 @@ const AROUND_EVERY: f64 = 0.4;
 const AROUND_WAIT: f64 = 2.0;
 /// A new picture of the surroundings takes the old one's place in this long (MIRROR.fade).
 const FADE: f64 = 0.6;
-/// The canvas of a host that holds pictures and no text, and is swollen as much each way, is first drawn with so many px to each of its own, and
-/// that picture on the page, as measured: Chrome paints what it takes to be animated half as large again
-/// (`kRatioToAdjustRasterScaleForTransformAnimation`).
+/// The canvas of a host that holds pictures and no text, and is scaled as much each way, is first drawn on the px its box
+/// has at rest, and that picture on the page, as measured. Swollen, that picture has so many px to each of those.
 const FINER: f32 = 1.5;
 /// Nothing is kept of a texture that no frame has asked for in this many.
 const IDLE: u64 = 90;
@@ -1460,17 +1459,20 @@ impl Painter {
                         matrix: w.glass_to,
                         ..place
                     };
-                    let finer = w.f.engine.views.get(id).is_some_and(|v| {
-                        let by = v.carried();
-                        w.page && v.wordless && by.sx > 1.0 && by.sx == by.sy
-                    });
+                    let by = (w.f.engine.views.get(id))
+                        .filter(|v| w.page && v.wordless)
+                        .map(|v| v.carried())
+                        .filter(|by| by.sx == by.sy && by.sx != 1.0)
+                        .map_or(0.0, |by| {
+                            f64::from(if by.sx > 1.0 { FINER } else { 1.0 }) * w.f.dpr / by.sx
+                        });
                     self.canvas_on(
                         &tex,
                         &r,
                         &at,
                         layer,
                         Some(u64::from(*id) << 40 | times),
-                        [f32::from(u8::from(w.page)), if finer { FINER } else { 0.0 }],
+                        [f32::from(u8::from(w.page)), by as f32],
                     );
                 }
                 Item::Small(s) => {
@@ -1874,7 +1876,7 @@ impl Painter {
         place: &Place,
         layer: &mut Layer,
         version: Option<u64>,
-        [hard, finer]: [f32; 2],
+        [hard, between]: [f32; 2],
     ) {
         let still = self.seen[1];
         let it = self.shape(
@@ -1882,7 +1884,7 @@ impl Painter {
             r,
             [0.0; 4],
             [0.0, 0.0, 0.0, place.opacity as f32],
-            [0.0, 0.0, hard, finer],
+            [0.0, 0.0, hard, between],
             [0.0; 2],
         );
         let drawn = self.put(it, &around(&place.matrix, r), place, layer, Some(&tex.view));

@@ -244,7 +244,8 @@ impl View {
         m.screen = [middle[0] + c.x, middle[1] + c.y];
         let [wide, tall] = self.laid(host);
         m.scale = self.size * c.sx / self.stretch.sx.max(1e-3);
-        m.aside = [(wide - host.w) / 2.0, (tall - host.h) / 2.0];
+        m.aside[0] += (wide - host.w) / 2.0;
+        m.aside[1] += (tall - host.h) / 2.0;
     }
 }
 
@@ -551,9 +552,10 @@ impl Engine {
 
     /// The same, with the components whose glass is in this engine.
     pub fn frame_with(&mut self, now: f64, parts: &mut [&mut dyn Component]) -> bool {
-        let dt = self
-            .last
-            .map_or(1.0 / 60.0, |last| (now - last).min(1.0 / 30.0));
+        // (In ms, as the page's clock has them: what waits for a sum of frames is otherwise a last digit short of it.)
+        let dt = self.last.map_or(1.0 / 60.0, |last| {
+            ((now * 1000.0 - last * 1000.0) / 1000.0).min(1.0 / 30.0)
+        });
         self.last = Some(now);
         self.clock = now;
         let still = self.still;
@@ -626,6 +628,7 @@ impl Engine {
             };
             let host = v.measure(&host);
             v.layer.look(&v.make, &host);
+            running |= v.layer.turns();
             let drawn = v.stretched.map_or(v.stretch, |_| Stretch::default());
             let mut lens = v.layer.lens(&v.make, &host, drawn);
             if let Some(m) = &mut lens {

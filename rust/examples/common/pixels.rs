@@ -65,6 +65,12 @@ impl Shots {
         })
     }
 
+    /// What lies behind the glass is another picture of the folder from now on.
+    pub fn page(&mut self, name: &str) {
+        let (size, rgba) = load(&format!("{}/{name}", self.folder));
+        self.behind = self.painter.picture(size, &rgba);
+    }
+
     /// A picture of one colour, for a scene to paint with.
     pub fn plain(&mut self, rgba: [u8; 4]) -> PictureId {
         self.painter.picture([1, 1], &rgba)
