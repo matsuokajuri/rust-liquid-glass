@@ -114,6 +114,9 @@ pub struct GlassActionButton {
     started: bool,
     /// When this state's label and icon began to come in (`None`: on the next frame), and now.
     since: Option<f64>,
+    /// When each letter of the label came. (A label that changes while the state stays keeps the letters it has:
+    /// only those it has more of come in.)
+    born: Vec<f64>,
     now: f64,
     still: bool,
     /// When the success landed, for the reset.
@@ -149,6 +152,7 @@ impl GlassActionButton {
             pressing: Pressing::default(),
             started: false,
             since: None,
+            born: Vec::new(),
             now: 0.0,
             still: false,
             landed: None,
@@ -202,6 +206,7 @@ impl GlassActionButton {
     fn turn(&mut self, state: ActionState) {
         if self.state != state {
             (self.state, self.since, self.landed) = (state, None, None);
+            self.born.clear();
         }
     }
 
@@ -255,6 +260,7 @@ impl GlassActionButton {
             Shown::Text(w) => {
                 for (i, one) in w.letters.iter().enumerate() {
                     let how = if self.touched {
+                        let for_ = self.now - self.born.get(i).copied().unwrap_or(self.now);
                         letter(i, for_, Tempo::Quick, self.still).group()
                     } else {
                         Group::default()
@@ -323,6 +329,8 @@ impl Component for GlassActionButton {
             self.turn(ActionState::Idle);
         }
         let since = *self.since.get_or_insert(tick.now);
+        let letters = self.shown().words().map_or(0, |w| w.letters.len());
+        self.born.resize(letters, tick.now);
         if self.state == ActionState::Success {
             self.landed.get_or_insert(since);
         }
@@ -368,7 +376,7 @@ impl Component for GlassActionButton {
         if let Some(view) = engine.views.get_mut(&self.id) {
             view.layer.drops = if idle { Drops::Apart } else { Drops::Merged };
         }
-        let for_ = tick.now - since;
+        let for_ = tick.now - self.born.last().copied().unwrap_or(since);
         let coming = self.touched && for_ < self.swollen() - SUCCESS_WAIT;
         let counting = self.landed.is_some() && self.reset_after > 0.0;
         waiting
