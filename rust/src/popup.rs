@@ -1806,3 +1806,73 @@ struct Colours {
     cover: f64,
     card: (Rgb, f64),
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn letters_come_out_of_a_blur_one_after_another() {
+        assert_eq!(letter(0.0, 0, 0.0, false), [0.0, 10.0, 0.0]);
+        assert_eq!(letter(0.05, 5, 0.0, false)[0], 0.0);
+        assert!(letter(0.06, 5, 0.0, false)[0] > 0.0);
+        assert!(letter(0.25, 0, 0.0, false)[0] < 1.0);
+        assert_eq!(letter(0.25, 0, 0.0, true), [1.0, 0.0, 1.0]);
+        // One that waits is hidden until its turn.
+        assert_eq!(letter(0.1, 0, 0.2, true)[0], 0.0);
+    }
+
+    #[test]
+    fn items_arrive_in_turn_and_the_last_ones_together() {
+        let at = gooey::ITEMS_GAP * 2.0 + gooey::ITEMS_FADE / 2.0;
+        assert!(arrived(at, 0) > arrived(at, 1) && arrived(at, 1) > arrived(at, 2));
+        assert!((arrived(at, 2) - 0.5).abs() < 1e-9);
+        let last = LAST_STAGGERED_PLACE as usize;
+        assert_eq!(arrived(9.0, last + 7), 1.0);
+        let at = gooey::ITEMS_GAP * LAST_STAGGERED_PLACE + 0.01;
+        assert_eq!(arrived(at, last), arrived(at, last + 7));
+    }
+
+    #[test]
+    fn a_weak_light_is_not_shown_and_a_strong_one_blooms() {
+        assert_eq!(lit(0.019), None);
+        let (brightness, [blur, alpha]) = lit(1.0).unwrap();
+        assert!((brightness - 1.55).abs() < 1e-9);
+        assert_eq!((blur, alpha), (7.0, 0.325));
+        assert_eq!(lit(4.0).unwrap().1, [7.0, 0.65]);
+    }
+
+    #[test]
+    fn a_surface_that_shuts_at_once_waits_for_what_moves_in_it() {
+        let spot = Spot {
+            side: Side::Bottom,
+            align: crate::place::Align::Start,
+            off: 8.0,
+            along: 0.0,
+            over: None,
+            by_script: false,
+        };
+        let list = Rect::new(6.0, 6.0, 164.0, 40.0);
+        let mut p = Popup {
+            panel: Some(Panel::new([176.0, 52.0], 24.0, list, 1, spot)),
+            wanted: true,
+            ..Popup::default()
+        };
+        p.step(0.01, true);
+        assert!(!p.gone && !p.waits());
+        (p.wanted, p.busy) = (false, 0.055);
+        let frames = (1..20).take_while(|i| {
+            p.now = f64::from(*i) * 0.01;
+            p.step(0.01, true);
+            !p.gone
+        });
+        assert_eq!(frames.count(), 5);
+        // By key, without reduced motion, it does not wait.
+        (p.wanted, p.by_key) = (true, true);
+        p.step(0.01, false);
+        assert!(!p.gone);
+        p.wanted = false;
+        p.step(0.01, false);
+        assert!(p.gone);
+    }
+}

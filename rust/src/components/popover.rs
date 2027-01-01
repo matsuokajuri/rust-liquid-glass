@@ -525,3 +525,162 @@ impl GlassPopover {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::popup::Carry;
+
+    const MIDDLE: [f64; 2] = [300.0, 224.0];
+
+    fn words(says: &str) -> Words {
+        Words::whole(0, [60.0, 20.0], says)
+    }
+
+    fn popover() -> (GlassPopover, Engine) {
+        let close = |says: &str, solid| Close {
+            label: words(says),
+            icon: None,
+            solid,
+            start: false,
+        };
+        let blocks = vec![
+            Block::Title(Words::whole(0, [80.0, 24.0], "Share")),
+            Block::Closes(vec![close("Not now", false), close("Copy link", true)]),
+        ];
+        let mut engine = Engine::default();
+        (engine.dpr, engine.window) = (1.0, [900.0, 600.0]);
+        let face = vec![Piece::Text(words("Share"))];
+        (
+            GlassPopover::new(1, 2, [249.0, 200.0], face, blocks),
+            engine,
+        )
+    }
+
+    /// Runs up to `to`, and hands over what was seen on each frame: the surface, and how all goes with it.
+    fn run(
+        m: &mut GlassPopover,
+        e: &mut Engine,
+        from: &mut f64,
+        seconds: f64,
+    ) -> Vec<(Option<Rect>, Carry)> {
+        let frames = (seconds / 0.01).round() as usize;
+        (0..frames)
+            .map(|_| {
+                *from += 0.01;
+                e.frame_with(*from, &mut [m]);
+                (m.opener.sheet(e), m.opener.carry(e))
+            })
+            .collect()
+    }
+
+    fn press(m: &mut GlassPopover, e: &mut Engine, key: Key) {
+        for down in [true, false] {
+            let shift = false;
+            m.event(&Event::Key { key, down, shift }, e);
+        }
+    }
+
+    fn click(m: &mut GlassPopover, e: &mut Engine, at: [f64; 2]) {
+        for event in [Event::Move(at), Event::Down(at), Event::Up(at)] {
+            m.event(&event, e);
+        }
+    }
+
+    #[test]
+    fn it_unfolds_over_its_button_and_folds_back() {
+        let (mut m, mut e) = popover();
+        let t = &mut 0.0;
+        run(&mut m, &mut e, t, 0.1);
+        click(&mut m, &mut e, MIDDLE);
+        assert!(m.is_open());
+        let (sheet, k) = run(&mut m, &mut e, t, 2.5).pop().unwrap();
+        // 288 wide, 16 around a title of 24, 12 between, two buttons of 40 with 6 between; its middle on the button's.
+        assert_eq!(sheet, Some(Rect::new(156.0, 147.0, 288.0, 154.0)));
+        assert!(k.out == 1.0 && k.clip.is_none() && k.zoom == [1.0; 2] && k.label == 0.0);
+        let at = m.close_rects(&e)[1];
+        assert_eq!(at, Rect::new(172.0, 245.0, 256.0, 40.0));
+        click(&mut m, &mut e, at.middle());
+        assert_eq!(m.chosen(), Some(1));
+        assert!(!m.is_open());
+        let (sheet, k) = run(&mut m, &mut e, t, 2.5).pop().unwrap();
+        assert!(sheet.is_none() && k.label == 1.0);
+    }
+
+    #[test]
+    fn turned_half_way_it_goes_back_from_where_it_is() {
+        let (mut m, mut e) = popover();
+        let t = &mut 0.0;
+        run(&mut m, &mut e, t, 0.1);
+        m.set_open(true);
+        let there = run(&mut m, &mut e, t, 0.2).pop().unwrap().1;
+        assert!(there.zoom[0] > 0.3 && there.zoom[0] < 1.0);
+        let mut last = there.zoom;
+        let mut follow = |m: &mut GlassPopover, e: &mut Engine, t: &mut f64| {
+            for (_, k) in run(m, e, t, 0.1) {
+                let most = (k.zoom[0] - last[0]).abs().max((k.zoom[1] - last[1]).abs());
+                assert!(most < 0.08, "{last:?} {:?}", k.zoom);
+                last = k.zoom;
+            }
+        };
+        m.set_open(false);
+        follow(&mut m, &mut e, t);
+        m.set_open(true);
+        follow(&mut m, &mut e, t);
+        let (sheet, k) = run(&mut m, &mut e, t, 2.5).pop().unwrap();
+        assert!(sheet.is_some() && k.zoom == [1.0; 2]);
+    }
+
+    #[test]
+    fn with_reduced_motion_it_is_there_at_once_and_leaves_when_its_buttons_rest() {
+        let (mut m, mut e) = popover();
+        e.still = true;
+        let t = &mut 0.0;
+        run(&mut m, &mut e, t, 0.1);
+        m.set_open(true);
+        let (sheet, k) = run(&mut m, &mut e, t, 0.02).pop().unwrap();
+        assert!(sheet.is_some() && k.zoom == [1.0; 2] && k.clip.is_none() && k.out == 1.0);
+        // Nothing in it moves: three frames.
+        m.set_open(false);
+        let left = |all: Vec<(Option<Rect>, Carry)>| all.iter().filter(|f| f.0.is_some()).count();
+        assert_eq!(left(run(&mut m, &mut e, t, 1.0)), 3);
+        // A button under the pointer takes .15 s to lose its colour.
+        m.set_open(true);
+        run(&mut m, &mut e, t, 0.1);
+        let at = m.close_rects(&e)[0].middle();
+        m.event(&Event::Move(at), &mut e);
+        run(&mut m, &mut e, t, 1.0);
+        m.set_open(false);
+        let seen = left(run(&mut m, &mut e, t, 1.0));
+        assert!((15..=17).contains(&seen), "{seen}");
+    }
+
+    #[test]
+    fn keys_go_through_its_buttons() {
+        let (mut m, mut e) = popover();
+        let t = &mut 0.0;
+        m.opener.focus(true, true);
+        run(&mut m, &mut e, t, 0.1);
+        press(&mut m, &mut e, Key::Enter);
+        // (Opened by a key it is there at once.)
+        let (sheet, k) = run(&mut m, &mut e, t, 0.02).pop().unwrap();
+        assert!(sheet.is_some() && k.zoom == [1.0; 2]);
+        press(&mut m, &mut e, Key::Tab);
+        press(&mut m, &mut e, Key::Space);
+        assert_eq!((m.chosen(), m.is_open()), (Some(1), false));
+        press(&mut m, &mut e, Key::Enter);
+        press(&mut m, &mut e, Key::Escape);
+        assert_eq!((m.chosen(), m.is_open()), (None, false));
+        press(&mut m, &mut e, Key::Enter);
+        press(&mut m, &mut e, Key::Tab);
+        press(&mut m, &mut e, Key::Tab);
+        assert!(!m.is_open());
+    }
+
+    #[test]
+    fn a_solid_button_is_dark_on_light_glass_and_white_on_dark() {
+        let all = [(false, false), (false, true), (true, false), (true, true)];
+        let bytes = all.map(|(dark, hovered)| (grey(shade(dark, hovered))[0] * 255.0).round());
+        assert_eq!(bytes, [23.0, 38.0, 255.0, 229.0]);
+    }
+}

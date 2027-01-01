@@ -368,7 +368,9 @@ mod tests {
         let b = boxes(&rows, 200.0);
         assert_eq!(b[0], Rect::new(0.0, 0.0, 200.0, 28.0));
         assert_eq!(b[2], Rect::new(14.0, 72.0, 172.0, 1.0));
-        assert_eq!(hit(&rows, 200.0, &Matrix::ONE, [5.0, 30.0]), Some(1));
+        assert_eq!(hit(&rows, 200.0, &Matrix::ONE, [5.0, 48.0]), Some(1));
+        // (Its corners are round for the pointer too.)
+        assert_eq!(hit(&rows, 200.0, &Matrix::ONE, [2.0, 30.0]), None);
         assert_eq!(hit(&rows, 200.0, &Matrix::ONE, [5.0, 10.0]), None);
         assert_eq!(size(&[]), [176.0, 12.0]);
     }
