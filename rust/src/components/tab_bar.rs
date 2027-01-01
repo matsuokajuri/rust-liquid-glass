@@ -8,7 +8,7 @@ use super::{Component, Event, Key, Tick};
 use crate::engine::{Engine, Id, View};
 use crate::layer::{Host, Make, Optics, fixed};
 use crate::press::Stretch;
-use crate::scene::{Group, Item, Owner, PictureId, Rect, Rgba, Scene, Words, hex};
+use crate::scene::{Group, Item, Owner, Rect, Rgba, Scene, Words, hex};
 use crate::surface::{self, Surface, luminance};
 use crate::view::{Droplet, Lens, Refraction, Rgb, Tab, Tuning};
 
@@ -40,8 +40,8 @@ const INK: [Rgba; 2] = [hex(0x17_17_17, 1.0), [1.0; 4]];
 /// One tab: an icon over a word.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TabBarItem {
-    /// Drawn 28 px large, in `currentColor`.
-    pub icon: Option<PictureId>,
+    /// 28 px large. Icon and word are in `currentColor`.
+    pub icon: Option<Words>,
     /// Set in 10 px on a line of 12, weight 600, letters 0.1 px apart.
     pub label: Words,
     pub disabled: bool,
@@ -380,9 +380,9 @@ impl GlassTabBar {
             // (`pt-px`, and a pixel between the icon and its word.)
             let [_, tall] = item.label.size;
             let top = by[1] + t.y + 1.0 + (t.h - 1.0 - (ICON + 1.0 + tall)) / 2.0;
-            if let Some(icon) = item.icon {
-                let at = Rect::new(middle - ICON / 2.0, top, ICON, ICON);
-                scene.items.push(Item::Ink(icon, at, color));
+            if let Some(icon) = &item.icon {
+                let [w, h] = icon.size;
+                icon.paint([middle - w / 2.0, top + (ICON - h) / 2.0], color, scene);
             }
             let [wide, _] = item.label.size;
             item.label

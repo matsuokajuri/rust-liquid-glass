@@ -5,7 +5,7 @@ use super::{Component, Event, Key, Tick};
 use crate::css::{Ease, Transition};
 use crate::engine::{Alight, Engine, Id, View};
 use crate::layer::{Host, Make};
-use crate::scene::{Item, Owner, PictureId, Rect, Rgba, Scene, Words, hex};
+use crate::scene::{Item, Owner, Rect, Rgba, Scene, Words, hex};
 use crate::spring::lerp;
 use crate::surface::{Surface, luminance};
 use crate::tabs::{Slot, Tabs};
@@ -80,10 +80,11 @@ impl TabsSize {
     }
 }
 
-/// One choice: an icon, a word or both.
+/// One choice: an icon, a word or both. Both are in `currentColor`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TabOption {
-    pub icon: Option<PictureId>,
+    /// As large as [`TabsSize::measures`] says: it is not scaled here.
+    pub icon: Option<Words>,
     pub label: Option<Words>,
     pub disabled: bool,
 }
@@ -95,8 +96,8 @@ impl TabOption {
             ..Self::default()
         }
     }
-    /// Before the label, in `currentColor`.
-    pub fn with_icon(mut self, icon: PictureId) -> Self {
+    /// Before the label.
+    pub fn with_icon(mut self, icon: Words) -> Self {
         self.icon = Some(icon);
         self
     }
@@ -234,7 +235,7 @@ impl GlassTabs {
     fn asks(&self, o: &TabOption) -> [f64; 2] {
         let [tall, pad, gap, icon, _] = self.size.measures();
         let label = o.label.as_ref().map_or(0.0, |w| w.size[0]);
-        let icon = match (o.icon, &o.label) {
+        let icon = match (&o.icon, &o.label) {
             (None, _) => 0.0,
             (Some(_), None) => icon,
             (Some(_), Some(_)) => icon + gap,
@@ -433,9 +434,9 @@ impl GlassTabs {
             let wide = self.asks(o)[0] - 2.0 * self.size.measures()[1];
             let mut x = by[0] + r.x + (r.w - wide) / 2.0;
             let middle = by[1] + r.y + r.h / 2.0;
-            if let Some(icon) = o.icon {
-                let at = Rect::new(x, middle - side / 2.0, side, side);
-                scene.items.push(Item::Ink(icon, at, color));
+            if let Some(icon) = &o.icon {
+                let [w, h] = icon.size;
+                icon.paint([x + (side - w) / 2.0, middle - h / 2.0], color, scene);
                 x += side + gap;
             }
             if let Some(words) = &o.label {

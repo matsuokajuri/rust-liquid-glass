@@ -1,13 +1,15 @@
-// liquid-glass 的着色器（engine.ts 里的 FRAGMENT），从 GLSL 逐行翻成 WGSL。
-// https://github.com/bilalgursen/liquid-glass 提交 64e81488，MIT，见 licenses/liquid-glass.txt。
+// The shader of liquid-glass (FRAGMENT in engine.ts), put from GLSL into WGSL line by line.
+// https://github.com/bilalgursen/liquid-glass, MIT, see LICENSE. Two parts of it came to that project from elsewhere:
+// the optics of the Tab Bar's lens (`tabLens`) from https://github.com/unzoid/liquid-glass, MIT, and the frosted
+// material (the `face…` functions), whose notice stands in surface.rs.
 //
-// 名字、顺序、数值都照原样，一个不改；原版写明不要“简化”它。和原版不同的只有写法：
-//   · 原版用 #ifdef 拼出好几个程序，这里用 override 常量，建管线时定，画出来的一样；
-//   · 原版的画面上下颠倒（WebGL），这里不颠倒；
-//   · 原版每块玻璃有一张自己的“身后的画面”，这里都读整个窗口的那一张，由 uPage、uPageAround 换算位置；
-//   · 原版画在自己的画布上，由网页放大、淡出、裁掉；这里直接画在窗口上，由 uGrow 换算；
-//   · uKept（把不变的磨砂存下来下一帧再用）没有搬：它只省时间，不改变画面。
-// 核对的办法：同一组参数在两边各画一遍，逐个像素比。
+// Names, order and numbers are the original's, every one of them: it says itself that it is not to be tidied. Only the
+// way it is written differs:
+//   - the original puts several programs together with #ifdef; here they are `override` constants, set with the pipeline;
+//   - a canvas of WebGL counts its rows from below, this one from above;
+//   - uPage, uGrow and uAt place the glass where one picture serves the whole window. The painter gives each glass its
+//     own pictures and canvas, as the original does, and leaves them at (0, 0, 1, 1), (1, 1, 1, 0) and 0;
+//   - uKept (the frost kept from one frame to the next where nothing changed) is left out: it saves time, and draws the same.
 
 override DROPS: bool = true;
 override BLOB: bool = true;
@@ -31,11 +33,11 @@ struct Lens {
     uNearLine: array<vec4<f32>, 4>, uNearLook: array<vec4<f32>, 4>, uNearShade: array<vec4<f32>, 4>,
     uNearMirror: array<vec4<f32>, 4>, uNearGlow: array<vec4<f32>, 4>, uNearLight: array<vec4<f32>, 4>,
     uNearPair: array<vec4<f32>, 4>,
-    // 从玻璃自己的画布换到读的那张图：左上角和大小（都是那张图的几分之几）。原版没有，等于 (0, 0, 1, 1)。
+    // From the glass's own canvas to the picture it reads: top left corner and size, in parts of that picture. Not in the original, where it is (0, 0, 1, 1).
     uPage: vec4<f32>, uPageAround: vec4<f32>,
-    // 四周的画面另外取了的话，它在那张图里的左上角和大小，点；没有另外取是 0。
+    // Where the picture of the surroundings lies in the one it reads, if it was not taken by itself (px); 0 if it was.
     uAroundTile: vec4<f32>,
-    // 画布放大了几倍、多显、画在上下颠倒的层里时那一层有多高（不颠倒是 0）。
+    // How many times larger the canvas is shown, how opaque, and how tall the layer is that it is drawn into upside down (0: it is not).
     uGrow: vec4<f32>,
     uDrop: vec3<f32>, uDropCount: f32,
     uSurface: vec3<f32>, uRim: f32,
@@ -76,7 +78,7 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     return vec4(a[i], 0.0, 1.0);
 }
 
-// GLSL 的 smoothstep：两头颠倒也照公式算（WGSL 的不保证）。
+// GLSL's smoothstep, which keeps to its formula when its two ends are swapped (WGSL's may not).
 fn ease(a: f32, b: f32, x: f32) -> f32 {
     let t = clamp((x - a) / (b - a), 0.0, 1.0);
     return t * t * (3.0 - 2.0 * t);
