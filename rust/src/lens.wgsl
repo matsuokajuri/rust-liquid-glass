@@ -433,7 +433,7 @@ fn frostDeep(d: f32) -> f32 {
     return 1.0 - ease(-band, -0.5 * band, d);
 }
 fn frostPicture(fc: vec2<f32>) -> vec3<f32> {
-    return textureSampleLevel(uFrostPic, smooth_, fc * g.uFrostPass.zw, 0.0).rgb;
+    return textureSampleLevel(uFrostPic, smooth_, vec2(fc.x, g.uSize.y - fc.y) * g.uFrostPass.zw, 0.0).rgb;
 }
 // The frost of a frosted face: as frosted, averaged as colour^gamma (uFaceBend.w).
 fn faceFrost(p: vec2<f32>, sigma: f32) -> vec3<f32> {
@@ -517,7 +517,8 @@ fn drawn(spot: vec2<f32>) -> vec4<f32> {
     // past the rim, so that a pixel on the rim finds its neighbours in the picture.
     let pre = PASS && g.uFrostPass.x > 0.5 && g.uFrostPass.x < 1.5;
     var fc = spot;
-    if pre { fc *= g.uFrostPass.y; }
+    // (Its texels are counted from the canvas's bottom row, as WebGL's are.)
+    if pre { fc = vec2(fc.x * g.uFrostPass.y, g.uSize.y - fc.y * g.uFrostPass.y); }
     let frostReach = select(1.0, 1.0 + 2.0 * g.uFrostPass.y * g.uDevicePx, pre);
     let px = fc;
     let local = px / g.uUnit - g.uCenter;
