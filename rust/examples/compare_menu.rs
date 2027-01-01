@@ -10,17 +10,13 @@ mod pixels;
 
 use liquid_glass::components::menu::GlassMenu;
 use liquid_glass::components::opener::{Opener, Piece};
-use liquid_glass::components::rows::{Kind, Marks, Row};
-use liquid_glass::components::{Component, Event, Tick};
-use liquid_glass::engine::Engine;
+use liquid_glass::components::rows::{Marks, Row};
 use liquid_glass::place::{Align, Side};
 use liquid_glass::popup::Opening;
-use liquid_glass::scene::{PictureId, Scene};
+use liquid_glass::scene::PictureId;
 use liquid_glass::spring::Tempo;
 use liquid_glass::surface::Surface;
 use opened::{Given, Opens, PANEL, Pictures, SUBS, TRIGGER};
-
-struct One(GlassMenu);
 
 fn build(g: &Given, p: &mut Pictures) -> Box<dyn Opens> {
     let mark = p.id("i:row");
@@ -85,31 +81,15 @@ fn build(g: &Given, p: &mut Pictures) -> Box<dyn Opens> {
         _ => {}
     }
     m.opener.focus(g.name == "menu_keys", true);
-    Box::new(One(m))
+    Box::new(m)
 }
 
-impl Component for One {
-    fn event(&mut self, event: &Event, engine: &mut Engine) -> bool {
-        self.0.event(event, engine)
-    }
-    fn step(&mut self, tick: Tick, engine: &mut Engine) -> bool {
-        self.0.step(tick, engine)
-    }
-    fn shape(&mut self, engine: &mut Engine) {
-        self.0.shape(engine);
-    }
-    fn paint(&self, engine: &Engine, scene: &mut Scene) {
-        self.0.paint(engine, scene);
-    }
-}
-
-impl Opens for One {
+impl Opens for GlassMenu {
     fn opener(&self) -> &Opener {
-        &self.0.opener
+        &self.opener
     }
     fn rows(&self) -> Vec<PictureId> {
-        let items = self.0.rows.iter().filter(|r| r.kind != Kind::Line);
-        let items = items.filter(|r| r.is_item());
+        let items = self.rows.iter().filter(|r| r.is_item());
         items.map(|r| r.label.letters[0].0).collect()
     }
 }

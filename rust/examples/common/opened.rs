@@ -80,6 +80,42 @@ impl Given<'_> {
         pictures.words(w)
     }
 
+    /// The same in bold, whose width the recording does not have: as wide as it is.
+    pub fn bold(&self, says: &str, pictures: &mut Pictures) -> Words {
+        let plain = self.words("words", says, pictures);
+        Words::whole(pictures.id(&format!("b:{says}")), plain.size, says)
+    }
+
+    /// A text letter by letter, as the recording has measured it (`texts`).
+    pub fn spelt(&self, says: &str, size: f64, weight: f64, pictures: &mut Pictures) -> Words {
+        let all = self.extra["texts"].as_array().into_iter().flatten();
+        let mut all = all.filter(|t| t[0] == says && n(&t[1]) == size && n(&t[2]) == weight);
+        let Some(t) = all.next() else {
+            println!("  {says:?} was not measured letter by letter");
+            return Words::default();
+        };
+        let high = size * 1.5;
+        let kind = if weight > 500.0 { "b" } else { "t" };
+        let letters = t[4].as_array().into_iter().flatten().enumerate();
+        let letters = letters.map(|(i, l)| {
+            let id = pictures.id(&format!("{kind}:{says}\u{1}{i}"));
+            (id, Rect::new(n(&l[0]), 0.0, n(&l[1]), high))
+        });
+        Words {
+            size: [n(&t[3]), high],
+            letters: letters.collect(),
+            says: says.to_owned(),
+        }
+    }
+
+    /// The box of one of the things in the control, by its `data-slot` or tag.
+    pub fn inner(&self, of: &str, which: usize) -> Option<Rect> {
+        let all = self.extra["host_rects"].as_array()?.iter();
+        let is =
+            |r: &&Value| r[1] == of || r[0].as_str().is_some_and(|t| t.eq_ignore_ascii_case(of));
+        all.filter(is).nth(which).map(tagged)
+    }
+
     /// The control's letters, each where the recording has it.
     pub fn letters(&self, says: &str, pictures: &mut Pictures) -> Words {
         let all: Vec<&Value> = self.extra["host_words"]
@@ -139,6 +175,77 @@ pub enum What {
     Glass(Id),
 }
 
+/// The list as it was at rest: its box, its rows, and what is written in it.
+struct AtRest {
+    list: Rect,
+    rows: Vec<Rect>,
+    /// What the recording calls a row.
+    row: &'static str,
+    /// `[says, its box, its row]`; the box's height is none, its top the middle of the line.
+    words: Vec<(String, Rect, Option<usize>)>,
+    icons: Vec<Rect>,
+}
+
+impl AtRest {
+    fn of(extra: &Value) -> Self {
+        let items = [
+            "option",
+            "menuitem",
+            "menuitemcheckbox",
+            "menuitemradio",
+            "item",
+        ];
+        let mut rows = boxes_of(extra, "rects", &items);
+        let row = if rows.is_empty() { "pick" } else { "item" };
+        if rows.is_empty() {
+            rows = boxes_of(extra, "rects", &["popover-close"]);
+        }
+        let all = extra["rects"].as_array().into_iter().flatten();
+        let inner = |r: &&Value| r[0] == "DIV" && (r[1] == "" || r[1] == "listbox");
+        let list = all.clone().find(inner).map(tagged).unwrap_or_default();
+        let icons = all.filter(|r| r[0] == "svg").map(tagged).collect();
+        let words = extra["words"].as_array().into_iter().flatten();
+        let words = words.map(|w| {
+            // (The letters stand in their line by whole px: the line's middle is what they are off by.)
+            let high = w[8].as_str().and_then(|s| s.strip_suffix("px"));
+            let high = high.and_then(|s| s.parse().ok()).unwrap_or(n(&w[4]));
+            let lines = (n(&w[4]) / high).round().max(1.0);
+            let middle = n(&w[2]) + n(&w[4]) / 2.0 + ((high * lines - n(&w[4])) / 2.0).fract();
+            let at = Rect::new(n(&w[1]), middle, n(&w[3]), 0.0);
+            let row = rows
+                .iter()
+                .position(|r: &Rect| at.x >= r.x && middle >= r.y && middle < r.bottom());
+            (w[0].as_str().unwrap_or("").trim().to_owned(), at, row)
+        });
+        let words = words.collect();
+        Self {
+            list,
+            row,
+            words,
+            icons,
+            rows,
+        }
+    }
+}
+
+fn tagged(r: &Value) -> Rect {
+    Rect::new(n(&r[2]), n(&r[3]), n(&r[4]), n(&r[5]))
+}
+
+/// Where something in a box lies once the box has moved.
+fn moved(at: Rect, rest: Rect, now: Rect) -> Rect {
+    let (kx, ky) = (
+        now.w / rest.w.max(1e-6),
+        if rest.h > 0.0 { now.h / rest.h } else { 1.0 },
+    );
+    Rect::new(
+        now.x + (at.x - rest.x) * kx,
+        now.y + (at.y - rest.y) * ky,
+        at.w * kx,
+        at.h * ky,
+    )
+}
+
 pub fn flat(scene: &Scene) -> Vec<Flat> {
     let mut out = Vec::new();
     let mut stack = vec![(Matrix::ONE, [1.0, 0.0, 1.0], None::<Rect>)];
@@ -192,7 +299,11 @@ struct Worst {
 pub struct Parts {
     worst: BTreeMap<String, Worst>,
     pub show: bool,
+    /// Details are printed from this ms on (`FROM`).
+    from: f64,
     shown: usize,
+    /// For how many frames the surface has been there without a box.
+    unseen: usize,
 }
 
 impl Parts {
@@ -209,8 +320,8 @@ impl Parts {
         }
         if !(off <= most) {
             w.bad += 1;
-            self.shown += 1;
-            if self.show && self.shown < 60 {
+            if self.show && ms >= self.from && self.shown < 60 {
+                self.shown += 1;
                 println!("{ms:.0} ms, {what}: theirs {theirs:.4}, ours {ours:.4}");
             }
         }
@@ -323,25 +434,17 @@ pub fn run(
     }
     let mut draws = Check::default();
     draws.show = show;
+    let from = std::env::var("FROM").ok().and_then(|v| v.parse().ok());
     let mut parts = Parts {
         show,
+        from: from.unwrap_or(0.0),
         ..Parts::default()
     };
     // The control's canvas is the recording's first, the surface's the one that opens; the rest are submenus.
     let mut canvases: Vec<(u64, Id)> =
         vec![(trace.told["views"][0]["id"].as_u64().unwrap_or(0), TRIGGER)];
     let mut out = false;
-    let rests: Vec<Rect> = boxes_of(
-        extra,
-        "rects",
-        &[
-            "option",
-            "menuitem",
-            "menuitemcheckbox",
-            "menuitemradio",
-            "item",
-        ],
-    );
+    let rest = AtRest::of(extra);
     let mut theirs: BTreeMap<(String, usize), Value> = BTreeMap::new();
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut due: Option<f64> = None;
@@ -363,9 +466,8 @@ pub fn run(
                 &scene,
                 part.as_ref(),
                 &engine,
-                &rests,
+                &rest,
                 &pictures,
-                extra,
             );
         }
         match kind {
@@ -479,7 +581,7 @@ pub fn run(
 fn boxes_of(extra: &Value, list: &str, roles: &[&str]) -> Vec<Rect> {
     let all = extra[list].as_array().into_iter().flatten();
     all.filter(|r| r[1].as_str().is_some_and(|s| roles.contains(&s)))
-        .map(|r| Rect::new(n(&r[2]), n(&r[3]), n(&r[4]), n(&r[5])))
+        .map(tagged)
         .collect()
 }
 
@@ -492,9 +594,8 @@ fn compare(
     scene: &[Flat],
     part: &dyn Opens,
     engine: &Engine,
-    rests: &[Rect],
+    rest: &AtRest,
     pictures: &Pictures,
-    extra: &Value,
 ) {
     let of = |name: &str, i: usize| theirs.get(&(name.to_owned(), i)).unwrap_or(&Value::Null);
     let o = |v: &Value| v["o"].as_f64().unwrap_or(1.0);
@@ -509,7 +610,15 @@ fn compare(
             parts.boxes(ms, "control", rect(&host["b"]), r, BOX);
         }
     }
-    let there = counts.get("panel").copied().unwrap_or(0) > 0;
+    // (Some stay on the page shut, without a box; and every surface is hidden for the frame on which it goes.)
+    let counted = counts.get("panel").copied().unwrap_or(0) > 0;
+    let boxed = counted && n(&of("panel", 0)["b"][2]) > 0.0;
+    parts.unseen = if counted && !boxed {
+        parts.unseen + 1
+    } else {
+        0
+    };
+    let there = boxed || parts.unseen == 1;
     let sheet = opener.sheet(engine);
     parts.hold(
         ms,
@@ -554,9 +663,8 @@ fn compare(
     let Some(sheet) = sheet.filter(|_| there) else {
         return;
     };
-    // (Hidden for the frame on which it is taken off the page.)
     let stands = rect(&of("panel", 0)["b"]);
-    if stands.w == 0.0 {
+    if !boxed {
         return;
     }
     parts.boxes(ms, "surface", stands, sheet, BOX);
@@ -586,15 +694,47 @@ fn compare(
         filter(list, "blur", 0.0),
         filter(list, "brightness", 1.0),
     );
-    let words: Vec<&Value> = extra["words"].as_array().into_iter().flatten().collect();
     let rows = part.rows();
-    for (i, rest) in rests.iter().enumerate() {
-        let t = of("item", i);
-        if t.is_null() || rest.w <= 0.0 {
+    let name = |id: PictureId| pictures.names.get(id as usize).map_or("", |s| s.as_str());
+    // (What is written in bold is the recording's too, by its first letter; a label of letters is as long as them all.)
+    let says = |id: PictureId| {
+        let s = name(id).split_once(':').map_or("", |s| s.1);
+        s.split_once('\u{1}').map_or(s, |s| s.0)
+    };
+    let inks = |s: &str| -> Vec<&Flat> {
+        let of = |f: &&Flat| matches!(f.what, What::Ink(id) if says(id) == s && !name(id).starts_with("i:"));
+        scene.iter().filter(of).collect()
+    };
+    let hold = |parts: &mut Parts, what: &str, ours: &[&Flat], want: Rect, clear: f64| {
+        // (What is chosen is written in the control too.)
+        let here: Vec<&Flat> = ours
+            .iter()
+            .filter(|f| (f.at.middle()[1] - want.y).abs() < 12.0)
+            .copied()
+            .collect();
+        let ours = &here;
+        let shown = ours.first().map_or(0.0, |f| f.how[0]);
+        parts.hold(ms, &format!("{what} opacity"), clear, shown, CLEAR);
+        let Some(f) = ours.first().filter(|_| clear > 0.0) else {
+            return;
+        };
+        let last = ours[ours.len() - 1];
+        let wide = if matches!(f.what, What::Ink(id) if name(id).starts_with("b:")) {
+            want.w
+        } else {
+            last.at.right() - f.at.x
+        };
+        let line = Rect::new(f.at.x, f.at.y + f.at.h / 2.0, wide, 0.0);
+        parts.boxes(ms, what, want, line, BOX);
+        parts.hold(ms, &format!("{what} blur"), soft, f.how[1], 2e-2);
+        parts.hold(ms, &format!("{what} light"), light, f.how[2], 2e-3);
+    };
+    for i in 0..counts.get(rest.row).copied().unwrap_or(0) {
+        let t = of(rest.row, i);
+        if t.is_null() || n(&t["b"][2]) == 0.0 {
             continue;
         }
         let now = rect(&t["b"]);
-        let (kx, ky) = (now.w / rest.w, now.h / rest.h);
         let row_clear = clear * o(t);
         let lit = scene.iter().find(|f| {
             f.what == What::Fill
@@ -610,43 +750,47 @@ fn compare(
             lit.map_or(0.0, |f| f.color[3] * f.how[0]),
             CLEAR,
         );
-        let Some(w) = words.iter().find(|w| {
-            let (x, y) = (n(&w[1]), n(&w[2]));
-            x >= rest.x && y >= rest.y && y < rest.bottom()
-        }) else {
-            continue;
-        };
-        // (The letters stand in their line by whole px: the line's middle is what they are off by.)
-        let high = w[8].as_str().and_then(|s| s.strip_suffix("px"));
-        let high = high.and_then(|s| s.parse().ok()).unwrap_or(n(&w[4]));
-        let middle = n(&w[2]) + n(&w[4]) / 2.0 + ((high - n(&w[4])) / 2.0).fract();
-        let want = Rect::new(
-            now.x + (n(&w[1]) - rest.x) * kx,
-            now.y + (middle - rest.y) * ky,
-            n(&w[3]) * kx,
-            0.0,
-        );
-        let ours = rows
-            .get(i)
-            .and_then(|id| scene.iter().find(|f| f.what == What::Ink(*id)));
-        parts.hold(
-            ms,
-            "row opacity",
-            row_clear,
-            ours.map_or(0.0, |f| f.how[0]),
-            CLEAR,
-        );
-        if let Some(f) = ours.filter(|_| row_clear > 0.0) {
-            let line = Rect::new(f.at.x, f.at.y + f.at.h / 2.0, f.at.w, 0.0);
-            parts.boxes(ms, "row", want, line, BOX);
-            parts.hold(ms, "row blur", soft, f.how[1], 2e-2);
-            parts.hold(ms, "row light", light, f.how[2], 2e-3);
-            if let Some(c) = rgb(&t["k"]) {
-                for (j, name) in ["red", "green", "blue"].iter().enumerate() {
-                    parts.hold(ms, &format!("row {name}"), c[j], f.color[j], 3e-3);
-                }
+        if let (Some(c), Some(f)) = (rgb(&t["g"]).filter(|_| marked > 0.0), lit) {
+            for (j, name) in ["red", "green", "blue"].iter().enumerate() {
+                parts.hold(ms, &format!("highlight {name}"), c[j], f.color[j], 3e-3);
             }
         }
+        // By what the row says: a list that is being searched has others in these places.
+        let Some(id) = rows.get(i) else {
+            parts.hold(ms, "row there", 1.0, 0.0, 0.0);
+            continue;
+        };
+        let Some((s, at, Some(row))) = rest.words.iter().find(|w| w.0 == says(*id)) else {
+            continue;
+        };
+        let ours = inks(s);
+        let want = moved(*at, rest.rows[*row], now);
+        hold(parts, "row", &ours, want, row_clear);
+        if let (Some(c), Some(f)) = (rgb(&t["k"]), ours.first().filter(|_| row_clear > 0.0)) {
+            for (j, name) in ["red", "green", "blue"].iter().enumerate() {
+                parts.hold(ms, &format!("row {name}"), c[j], f.color[j], 3e-3);
+            }
+        }
+        let icons = rest.icons.iter().filter(|_| row_clear > 0.0);
+        for at in icons.filter(|r| rest.rows[*row].has(r.middle())) {
+            let want = moved(*at, rest.rows[*row], now);
+            let near = |f: &&&Flat| {
+                let [a, b] = [f.at.middle(), want.middle()];
+                (a[0] - b[0]).hypot(a[1] - b[1]) < 4.0
+            };
+            let icon = |f: &&Flat| matches!(f.what, What::Ink(id) if name(id).starts_with("i:"));
+            let icons: Vec<&Flat> = scene.iter().filter(icon).collect();
+            let found = icons.iter().find(near).map(|f| f.at);
+            parts.boxes(ms, "row icon", want, found.unwrap_or_default(), BOX);
+        }
+    }
+    for (s, at, _) in rest.words.iter().filter(|w| w.2.is_none()) {
+        let ours = inks(s);
+        if list["b"].is_null() || rest.list.w == 0.0 {
+            continue;
+        }
+        let want = moved(*at, rest.list, rect(&list["b"]));
+        hold(parts, "text", &ours, want, clear);
     }
     // (The cut of a list: `inset(top right bottom left round …)`, in its own px.)
     if let Some(cut) = list["c"].as_str().filter(|_| clear > 0.0)

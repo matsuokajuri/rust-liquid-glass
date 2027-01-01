@@ -235,7 +235,7 @@ impl Opener {
 
     /// Whether `at` is on the open surface.
     pub fn on_sheet(&self, engine: &Engine, at: [f64; 2]) -> bool {
-        self.open && self.sheet(engine).is_some_and(|r| r.has(at))
+        self.open && self.sheet(engine).is_some_and(|r| r.met(at))
     }
 
     /// Where a point of the page is on the list at rest. The list rides its glass, zoomed and cut to it: what is cut

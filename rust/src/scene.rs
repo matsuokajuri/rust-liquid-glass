@@ -50,6 +50,11 @@ impl Rect {
     pub fn has(&self, [x, y]: [f64; 2]) -> bool {
         x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
     }
+    /// Whether a browser finds it under a pointer there: it asks with a px that begins at the pointer, so a box is
+    /// met up to a px early, and of two that touch the later one is.
+    pub fn met(&self, [x, y]: [f64; 2]) -> bool {
+        x + 1.0 > self.x && y + 1.0 > self.y && x < self.right() && y < self.bottom()
+    }
     /// Larger by this much on every side.
     pub fn grown(&self, by: f64) -> Self {
         Self::new(

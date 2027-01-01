@@ -205,7 +205,7 @@ pub fn hit(rows: &[Row], width: f64, at: [f64; 2]) -> Option<usize> {
     boxes(rows, width)
         .iter()
         .zip(rows)
-        .position(|(b, r)| r.is_item() && b.has(at))
+        .rposition(|(b, r)| r.is_item() && b.met(at))
 }
 
 /// The item `way` leads to from `here`: round and round, over the disabled ones too, as in a menu of UI SDK.

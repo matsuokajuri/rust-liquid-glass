@@ -185,7 +185,7 @@ impl GlassSelect {
     }
 
     /// The options that are in the list: those whose label, or whose group's name, has what was typed in it.
-    fn shown(&self) -> Vec<usize> {
+    pub fn shown(&self) -> Vec<usize> {
         let query = self.query();
         let has = |w: &Words| found(&w.says, query).is_some();
         (0..self.choices.len())
@@ -354,8 +354,8 @@ impl GlassSelect {
         let seen = Rect::new(sheet.x + list.x, sheet.y + list.y, list.w, list.h);
         let at = self.opener.on_list(engine, at)?;
         let all = self.boxes(engine);
-        let (i, _) = all.iter().find(|(_, r)| r.has(at))?;
-        (seen.has(at) && !self.choices[*i].disabled).then_some(*i)
+        let (i, _) = all.iter().rfind(|(_, r)| r.met(at))?;
+        (seen.met(at) && !self.choices[*i].disabled).then_some(*i)
     }
 
     /// Enter and Space light the surface around the option they choose.

@@ -202,7 +202,7 @@ impl GlassMenu {
         }
         (0..self.levels.len()).rev().find_map(|level| {
             let (list, _) = self.list_at(level, engine)?;
-            list.grown(AROUND).has(at).then(|| {
+            list.grown(AROUND).met(at).then(|| {
                 let on = match level {
                     0 => self.opener.on_list(engine, at),
                     _ => Some(at),
