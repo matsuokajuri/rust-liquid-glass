@@ -272,6 +272,22 @@ pub fn page(trace: &Trace) -> Rgb {
     if trace.dark() { DARK } else { LIGHT }
 }
 
+/// Paints a frame (its time, whether anything moves, and the picture of the recording to hold it against).
+fn picture(
+    shots: &mut Shots,
+    it: &mut dyn Part,
+    engine: &Engine,
+    under: Vec<Item>,
+    (now, moving, shot): (f64, bool, Option<&str>),
+) {
+    let mut scene = Scene {
+        items: under,
+        ..Scene::default()
+    };
+    it.on().paint(engine, &mut scene);
+    shots.frame(scene, engine, now, moving, shot);
+}
+
 /// Plays a recording through a component and says how far off it is.
 pub fn play(path: &str, trace: &Trace, show: bool, it: &mut dyn Part) {
     let extra = &trace.told["extra"];
@@ -355,6 +371,7 @@ pub fn play(path: &str, trace: &Trace, show: bool, it: &mut dyn Part) {
     (check.show, styles.show) = (show, show);
     let mut said = Said::new();
     let (mut lost, mut unknown, mut frames) = (0, 0, 0);
+    let mut frame = None;
     for (i, l) in log.iter().enumerate() {
         let (ms, kind) = (n(&l[0]), l[1].as_str().unwrap_or(""));
         let at = [n(&l[2]), n(&l[3])];
@@ -390,16 +407,25 @@ pub fn play(path: &str, trace: &Trace, show: bool, it: &mut dyn Part) {
                 let now = ms / 1000.0;
                 let moving = engine.frame_with(now, &mut [it.on()]);
                 frames += 1;
-                if let Some(shots) = &mut shots {
-                    let rest = log[i + 1..].iter().take_while(|l| l[1] != "tick");
-                    let shot = rest.filter(|l| l[1] == "shot").find_map(|l| l[2].as_str());
-                    let shot = shot.filter(|name| !early.contains(name));
-                    let mut scene = Scene {
-                        items: it.under(ground, &log[i..]),
-                        ..Scene::default()
-                    };
-                    it.on().paint(&engine, &mut scene);
-                    shots.frame(scene, &engine, now, moving, shot);
+                let rest = log[i + 1..].iter().take_while(|l| l[1] != "tick");
+                let shot = rest.filter(|l| l[1] == "shot").find_map(|l| l[2].as_str());
+                let shot = shot.filter(|name| !early.contains(name));
+                let how = (now, moving, shot);
+                match &mut shots {
+                    // (A picture waits for its own entry: what the browser found under a pointer that rests, once the
+                    // page's script was done with the frame, is in it.)
+                    Some(_) if shot.is_some() => frame = Some((i, how)),
+                    Some(shots) => {
+                        let under = it.under(ground, &log[i..]);
+                        picture(shots, it, &engine, under, how);
+                    }
+                    None => {}
+                }
+            }
+            "shot" => {
+                if let (Some(shots), Some((i, how))) = (&mut shots, frame.take()) {
+                    let under = it.under(ground, &log[i..]);
+                    picture(shots, it, &engine, under, how);
                 }
             }
             "read" => {
