@@ -16,8 +16,9 @@ pub type Given = Vec<(PictureId, PictureId)>;
 
 pub struct Shots {
     gpu: Gpu,
-    painter: Painter,
-    folder: String,
+    /// Give it the pictures of the words here, where they are not left out.
+    pub painter: Painter,
+    pub folder: String,
     behind: PictureId,
     size: [u32; 2],
     dpr: f64,

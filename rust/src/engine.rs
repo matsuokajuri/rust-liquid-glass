@@ -45,6 +45,8 @@ pub struct View {
     pub share: Option<f64>,
     /// A choice pressed in it (a row of a list) lights it up around the choice. False: its owner brings that light itself.
     pub choices: bool,
+    /// What the host's owner has made of it (`stretchGlass` of the original: the Tab Bar), in place of the pull.
+    pub stretched: Option<Stretch>,
     /// The glass whose host holds this one's: a button on a card. The two never melt together, and a press on this one
     /// is not the other's.
     pub inside: Option<Id>,
@@ -90,6 +92,7 @@ impl View {
             disabled: false,
             share: None,
             choices: true,
+            stretched: None,
             inside: None,
             dialog: None,
             stack: 0,
@@ -169,6 +172,9 @@ pub struct Engine {
     /// A press on what has no glass of its own lights the glass around it (a dialog, a card).
     pub around: Option<([f64; 2], Id)>,
     pub last: Option<f64>,
+    /// The time of what the user does, for a component that counts from it (a press that is held): set it before
+    /// [`Component::event`], in the seconds of [`Engine::frame`]. Left alone, it is the last frame's.
+    pub clock: f64,
     /// `prefers-reduced-motion`.
     pub still: bool,
     /// The page's tempo (`setGlassTempo`), for every component that has none of its own.
@@ -400,6 +406,7 @@ impl Engine {
             .last
             .map_or(1.0 / 60.0, |last| (now - last).min(1.0 / 30.0));
         self.last = Some(now);
+        self.clock = now;
         let still = self.still;
         let target = f64::from(u8::from(self.active && !still));
         self.pointer.mix += (target - self.pointer.mix) * (dt * 6.0).min(1.0);
@@ -410,6 +417,7 @@ impl Engine {
         let mut waiting = false;
         for part in parts.iter_mut() {
             running |= part.step(Tick { now, dt, still }, self);
+            waiting |= part.waits();
         }
         for (id, (p, _)) in &mut self.popups {
             let Some(v) = self.views.get_mut(id) else {
@@ -444,7 +452,7 @@ impl Engine {
                 waiting |= v.layer.waits();
             }
             let (stretch, moving) = v.pulled.step(dt, still, host.middle(), [host.w, host.h]);
-            v.stretch = stretch;
+            v.stretch = v.stretched.unwrap_or(stretch);
             running |= moving | v.light.step(dt, still) | v.flash.step(dt, still);
         }
         for v in self.views.values_mut().filter(|v| v.own) {
