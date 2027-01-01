@@ -121,25 +121,11 @@ impl View {
 
     /// Whether `at` (on the page) is on the host as it is now: swollen and pulled, its corners cut.
     pub fn hit(&self, at: [f64; 2]) -> bool {
-        let Some(host) = self.host else { return false };
-        let (c, middle) = (self.carried(), host.middle());
-        let half = self.laid(&host).map(|v| v / 2.0);
-        let off = [
-            (at[0] - middle[0] - c.x) / c.sx.max(1e-6),
-            (at[1] - middle[1] - c.y) / c.sy.max(1e-6),
-        ];
-        if off[0].abs() > half[0] || off[1].abs() > half[1] {
-            return false;
-        }
-        let corner = match (off[0] > 0.0, off[1] > 0.0) {
-            (false, false) => 0,
-            (true, false) => 1,
-            (true, true) => 2,
-            (false, true) => 3,
-        };
-        let r = host.corners[corner].min(half[0]).min(half[1]);
-        let into = [0, 1].map(|i| (off[i].abs() - half[i] + r).max(0.0));
-        into[0].hypot(into[1]) <= r
+        self.host.is_some_and(|host| {
+            let ([w, h], [x, y]) = (self.laid(&host), host.middle());
+            let at_rest = super::scene::Rect::new(x - w / 2.0, y - h / 2.0, w, h);
+            at_rest.hit(&host.corners, &self.carry(), at)
+        })
     }
 
     fn share(&self) -> f64 {

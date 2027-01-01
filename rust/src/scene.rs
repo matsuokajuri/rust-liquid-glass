@@ -44,6 +44,33 @@ impl Rect {
     pub fn has(&self, [x, y]: [f64; 2]) -> bool {
         x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
     }
+    /// Whether the pointer at `at` is on this box, its corners cut, under `matrix` (which may move and scale it).
+    /// As in Chrome, the pointer is the whole CSS px it is in, and it is enough that the two touch.
+    pub fn hit(&self, corners: &Corners, matrix: &Matrix, at: [f64; 2]) -> bool {
+        let Matrix([sx, _, _, sy, x, y]) = *matrix;
+        let (middle, half) = (self.middle(), [self.w / 2.0, self.h / 2.0]);
+        let back = |v: f64, i: usize| (v - [x, y][i]) / [sx, sy][i].max(1e-6) - middle[i];
+        let ends = [0, 1].map(|i| [back(at[i].floor(), i), back(at[i].floor() + 1.0, i)]);
+        let near = ends.map(|[a, b]| {
+            if a <= 0.0 && b >= 0.0 {
+                0.0
+            } else {
+                a.abs().min(b.abs())
+            }
+        });
+        if near[0] >= half[0] || near[1] >= half[1] {
+            return false;
+        }
+        let corner = match (ends[0][0] > 0.0, ends[1][0] > 0.0) {
+            (false, false) => 0,
+            (true, false) => 1,
+            (true, true) => 2,
+            (false, true) => 3,
+        };
+        let r = corners[corner].min(half[0]).min(half[1]);
+        let into = [0, 1].map(|i| (near[i] - half[i] + r).max(0.0));
+        into[0].hypot(into[1]) <= r
+    }
     /// Larger by this much on every side.
     pub fn grown(&self, by: f64) -> Self {
         Self::new(
