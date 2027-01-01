@@ -3,7 +3,7 @@
 //! The bar swells under the press, and stretches after a pointer that leaves it. The motion is [`super::tab_bar_motion`].
 
 use super::tab_bar_motion::{MAGNIFY, TabBarFrame, TabBarMotion, TabBarSize, TabSlot};
-use super::tabs::{Asked, resolved, rgb};
+use super::tabs::{Asked, OFF, resolved, rgb};
 use super::{Component, Event, Key, Tick};
 use crate::engine::{Engine, Id, View};
 use crate::layer::{Host, Make, Optics, fixed};
@@ -600,7 +600,7 @@ impl Component for GlassTabBar {
         let accent = self.accent();
         let faint = |[r, g, b, a]: Rgba, i: usize| {
             let off = self.items[i].disabled;
-            [r, g, b, if off { a * 0.4 } else { a }]
+            [r, g, b, if off { a * OFF } else { a }]
         };
         scene.within(Owner::Host(self.bar), |s| {
             s.glass(self.bar);

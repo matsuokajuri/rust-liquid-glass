@@ -15,6 +15,8 @@ use crate::view::Rgb;
 const ROOM: f64 = 4.0;
 /// The ring of an option that has the keyboard's focus: `ring-2 ring-[#3291FF]`.
 const RING: Rgba = hex(0x32_91_ff, 1.0);
+/// How much is left of what is disabled.
+pub(crate) const OFF: f64 = 0.4;
 /// `transition-colors duration-200` of a label, on the curve of Tailwind's transitions.
 const RECOLOR: (f64, Ease) = (0.2, Ease(0.4, 0.0, 0.2, 1.0));
 /// So long after the lens is gone the colour of the chosen label is read again (its transition is over by then).
@@ -86,6 +88,8 @@ pub struct TabOption {
     /// As large as [`TabsSize::measures`] says: it is not scaled here.
     pub icon: Option<Words>,
     pub label: Option<Words>,
+    /// Passed over by the keyboard and the lens, and fainter. The original's tabs know no such option: it looks like
+    /// one of its tab bar.
     pub disabled: bool,
 }
 
@@ -469,7 +473,7 @@ impl GlassTabs {
     fn labels(&self, by: [f64; 2], ink: impl Fn(usize) -> f64, scene: &mut Scene) {
         let [_, _, gap, side, _] = self.size.measures();
         for (i, (o, r)) in self.options.iter().zip(self.option_rects()).enumerate() {
-            let color = gray([ink(i), 1.0]);
+            let color = gray([ink(i), if o.disabled { OFF } else { 1.0 }]);
             let wide = self.asks(o)[0] - 2.0 * self.size.measures()[1];
             let mut x = by[0] + r.x + (r.w - wide) / 2.0;
             let middle = by[1] + r.y + r.h / 2.0;
