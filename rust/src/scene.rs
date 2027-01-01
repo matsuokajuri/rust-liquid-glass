@@ -1,0 +1,272 @@
+//! What a component paints on one frame: a list from back to front, in the page's CSS px.
+//! It says what CSS would paint, and no more; [`crate::painter`] draws it.
+
+use std::rc::Rc;
+
+use crate::engine::Id;
+use crate::view::Rgb;
+
+/// A colour, 0 to 1 each, not premultiplied.
+pub type Rgba = [f64; 4];
+
+pub const CLEAR: Rgba = [0.0; 4];
+
+pub const fn with_alpha([r, g, b]: Rgb, a: f64) -> Rgba {
+    [r, g, b, a]
+}
+
+/// `#rrggbb` as a colour.
+pub const fn hex(v: u32, a: f64) -> Rgba {
+    [
+        ((v >> 16) & 255) as f64 / 255.0,
+        ((v >> 8) & 255) as f64 / 255.0,
+        (v & 255) as f64 / 255.0,
+        a,
+    ]
+}
+
+/// A box: left, top, width and height.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl Rect {
+    pub const fn new(x: f64, y: f64, w: f64, h: f64) -> Self {
+        Self { x, y, w, h }
+    }
+    pub fn middle(&self) -> [f64; 2] {
+        [self.x + self.w / 2.0, self.y + self.h / 2.0]
+    }
+    pub fn has(&self, [x, y]: [f64; 2]) -> bool {
+        x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
+    }
+    /// Larger by this much on every side.
+    pub fn grown(&self, by: f64) -> Self {
+        Self::new(
+            self.x - by,
+            self.y - by,
+            self.w + 2.0 * by,
+            self.h + 2.0 * by,
+        )
+    }
+}
+
+/// The corners' radii: top left, top right, bottom right, bottom left.
+pub type Corners = [f64; 4];
+
+/// A CSS `matrix(a, b, c, d, e, f)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Matrix(pub [f64; 6]);
+
+impl Default for Matrix {
+    fn default() -> Self {
+        Self::ONE
+    }
+}
+
+impl Matrix {
+    pub const ONE: Self = Self([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+
+    pub const fn shift(x: f64, y: f64) -> Self {
+        Self([1.0, 0.0, 0.0, 1.0, x, y])
+    }
+
+    /// Scaled about a point, then moved: CSS `translate: x y; scale: sx sy` with `transform-origin: about`.
+    pub const fn about([ox, oy]: [f64; 2], [sx, sy]: [f64; 2], [x, y]: [f64; 2]) -> Self {
+        Self([sx, 0.0, 0.0, sy, ox + x - sx * ox, oy + y - sy * oy])
+    }
+
+    /// Turned about a point, in radians, clockwise.
+    pub fn turned([ox, oy]: [f64; 2], angle: f64) -> Self {
+        let (s, c) = angle.sin_cos();
+        Self([c, s, -s, c, ox - c * ox + s * oy, oy - s * ox - c * oy])
+    }
+
+    /// `self` applied to what `inner` gives.
+    pub fn then(&self, inner: &Self) -> Self {
+        let ([a, b, c, d, e, f], [g, h, i, j, k, l]) = (self.0, inner.0);
+        Self([
+            a * g + c * h,
+            b * g + d * h,
+            a * i + c * j,
+            b * i + d * j,
+            a * k + c * l + e,
+            b * k + d * l + f,
+        ])
+    }
+
+    pub fn map(&self, [x, y]: [f64; 2]) -> [f64; 2] {
+        let [a, b, c, d, e, f] = self.0;
+        [a * x + c * y + e, b * x + d * y + f]
+    }
+}
+
+/// What fills a box.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Paint {
+    Flat(Rgba),
+    /// CSS `linear-gradient`: its angle in degrees (0 points up, 90 right) and its stops. Mixed premultiplied, as CSS does.
+    Linear(f64, Vec<(f64, Rgba)>),
+    /// CSS `radial-gradient(circle|ellipse)`: centre and radii in px from the box's top left, and its stops.
+    Radial([f64; 2], [f64; 2], Vec<(f64, Rgba)>),
+}
+
+/// A picture the caller has given the painter ([`crate::painter::Painter::picture`]): an image, an icon, a run of text.
+pub type PictureId = u32;
+
+/// How a group of items is put on the page, all of it at once (CSS `transform`, `opacity`, `filter`, `overflow`, `mask`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Group {
+    pub matrix: Matrix,
+    pub opacity: f64,
+    /// `filter: blur() brightness() saturate()`, applied in this order. The blur is a deviation, in the group's own px.
+    pub blur: f64,
+    pub brightness: f64,
+    pub saturate: f64,
+    /// Nothing shows outside it. In the group's own px.
+    pub clip: Option<(Rect, Corners)>,
+    /// `mask-image` over this box: only its alpha counts.
+    pub mask: Option<(Rect, Paint)>,
+}
+
+impl Default for Group {
+    fn default() -> Self {
+        Self {
+            matrix: Matrix::ONE,
+            opacity: 1.0,
+            blur: 0.0,
+            brightness: 1.0,
+            saturate: 1.0,
+            clip: None,
+            mask: None,
+        }
+    }
+}
+
+/// One thing painted.
+#[derive(Clone)]
+pub enum Item {
+    /// `background`, with its corners.
+    Fill(Rect, Corners, Paint),
+    /// `border`, inside the box's edge: its width and colour.
+    Line(Rect, Corners, f64, Rgba),
+    /// `box-shadow`: shifted, blurred (the CSS length: twice the deviation), spread, and not under the box itself.
+    Shadow {
+        of: Rect,
+        corners: Corners,
+        by: [f64; 2],
+        blur: f64,
+        spread: f64,
+        color: Rgba,
+        inset: bool,
+    },
+    /// A picture, in this box.
+    Picture(PictureId, Rect),
+    /// A picture's alpha, in one colour: an icon or a run of text in `currentColor`.
+    Ink(PictureId, Rect, Rgba),
+    /// What the glass of this view draws. What was painted before it is what it bends.
+    Glass(Id),
+    /// Everything up to the matching `Close` is put on the page as a [`Group`].
+    Open(Box<Group>),
+    Close,
+    /// `backdrop-filter: blur() saturate()` on a box.
+    Backdrop {
+        at: Rect,
+        corners: Corners,
+        blur: f64,
+        saturate: f64,
+    },
+    /// A component that has shaders of its own draws by itself.
+    Own(Rc<dyn Own>),
+    /// What follows, up to the next `Mark`, belongs to this view: its glass leaves it out of its picture of the
+    /// page, as `data-glass-skip` does. `None`: to nobody.
+    Mark(Option<Id>),
+}
+
+/// See [`Item::Own`].
+pub trait Own {
+    /// `page`: what has been painted so far, at the page's size in device px (`RENDER_ATTACHMENT | TEXTURE_BINDING | COPY_SRC`);
+    /// `behind`: a copy of it, to read while `page` is drawn to. `matrix`: from CSS px to device px.
+    fn draw(
+        &self,
+        gpu: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pass: &mut wgpu::CommandEncoder,
+        page: &wgpu::TextureView,
+        behind: &wgpu::TextureView,
+        matrix: Matrix,
+        size: [u32; 2],
+    );
+}
+
+/// The list, and where its glass has labels that ride inside it.
+#[derive(Clone, Default)]
+pub struct Scene {
+    pub items: Vec<Item>,
+    /// `refraction.paint`'s front layer: what rides in the glass of a view and is bent by it, in the
+    /// canvas's own CSS px (its origin is the canvas's top left).
+    pub fronts: std::collections::BTreeMap<Id, Vec<Item>>,
+}
+
+impl Scene {
+    pub fn fill(&mut self, at: Rect, corners: f64, color: Rgba) {
+        if color[3] > 0.0 {
+            self.items
+                .push(Item::Fill(at, [corners; 4], Paint::Flat(color)));
+        }
+    }
+    pub fn line(&mut self, at: Rect, corners: f64, width: f64, color: Rgba) {
+        if color[3] > 0.0 && width > 0.0 {
+            self.items.push(Item::Line(at, [corners; 4], width, color));
+        }
+    }
+    pub fn glass(&mut self, id: Id) {
+        self.items.push(Item::Glass(id));
+    }
+    /// A group around what `inside` paints. One that changes nothing is left out.
+    pub fn group(&mut self, how: Group, inside: impl FnOnce(&mut Self)) {
+        if how == Group::default() {
+            return inside(self);
+        }
+        self.items.push(Item::Open(Box::new(how)));
+        inside(self);
+        self.items.push(Item::Close);
+    }
+}
+
+/// A run of text the caller has drawn, a picture for each letter, so that a label can come in letter by letter.
+/// The kit lays nothing out itself: a label brings its size with it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Words {
+    pub size: [f64; 2],
+    /// Each letter's picture and its box, from the top left of the run.
+    pub letters: Vec<(PictureId, Rect)>,
+    /// What it says: two labels that say the same are the same label.
+    pub says: String,
+}
+
+impl Words {
+    /// A run that is one picture (an icon, a label that never moves apart).
+    pub fn whole(picture: PictureId, size: [f64; 2], says: &str) -> Self {
+        Self {
+            size,
+            letters: vec![(picture, Rect::new(0.0, 0.0, size[0], size[1]))],
+            says: says.to_owned(),
+        }
+    }
+
+    /// In one colour, its top left at `at`.
+    pub fn paint(&self, [x, y]: [f64; 2], color: Rgba, scene: &mut Scene) {
+        for (picture, r) in &self.letters {
+            scene.items.push(Item::Ink(
+                *picture,
+                Rect::new(x + r.x, y + r.y, r.w, r.h),
+                color,
+            ));
+        }
+    }
+}
