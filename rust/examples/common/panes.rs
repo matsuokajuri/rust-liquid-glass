@@ -21,10 +21,13 @@ use crate::pixels::Shots;
 /// What the browser last said of every element, by its name (`toast#3`).
 pub type Said = BTreeMap<String, Value>;
 
+/// What the browser's own rounding of a place or a style can come to.
+const ROUNDED: f64 = 1e-3;
+
 /// The worst difference of each kind of style, and how often it was looked at.
 #[derive(Default)]
 pub struct Styles {
-    worst: BTreeMap<String, (f64, String, usize)>,
+    worst: BTreeMap<String, (f64, String, usize, usize)>,
     pub show: bool,
     shown: usize,
 }
@@ -34,6 +37,7 @@ impl Styles {
         let d = (theirs - ours).abs();
         let w = self.worst.entry(kind.to_string()).or_default();
         w.2 += 1;
+        w.3 += usize::from(d > ROUNDED || !d.is_finite());
         if d > w.0 || !d.is_finite() {
             w.0 = d;
             w.1 = format!("{what} at {ms:.0} ms: theirs {theirs:.5}, ours {ours:.5}");
@@ -55,9 +59,15 @@ impl Styles {
         }
     }
     pub fn report(&self) {
-        println!("the worst difference of each kind of style (and how many were looked at):");
-        for (kind, (d, at, count)) in &self.worst {
-            println!("  {kind:16} {d:.6}  ({count})  {at}");
+        let (all, off) = self
+            .worst
+            .values()
+            .fold((0, 0), |a, w| (a.0 + w.2, a.1 + w.3));
+        println!(
+            "{all} numbers of styles and boxes, {off} off by more than {ROUNDED}; the worst of each kind:"
+        );
+        for (kind, (d, at, count, off)) in &self.worst {
+            println!("  {kind:18} {d:.6}  ({off} of {count})  {at}");
         }
     }
 }

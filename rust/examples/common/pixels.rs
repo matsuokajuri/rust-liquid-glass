@@ -32,13 +32,53 @@ pub struct Shots {
     last: Vec<u8>,
 }
 
-/// What came out of one picture: the mean and the largest difference of its channels around the glass (of 255), and how
-/// much of it is off by more than 4.
+/// What came out of one picture, around the glass and with [`Shots::everywhere`] over the whole page.
 struct Found {
     name: String,
-    mean: f64,
+    near: Sum,
+    page: Option<Sum>,
+}
+
+/// The differences of some pixels' channels, of 255.
+#[derive(Clone, Copy, Default)]
+struct Sum {
+    sum: u64,
+    /// The largest.
     most: u8,
-    off: f64,
+    /// How many of the pixels are off by more than 4, and how many there are.
+    off: u64,
+    count: u64,
+}
+
+impl Sum {
+    fn add(&mut self, sum: u64, most: u8) {
+        self.sum += sum;
+        self.most = self.most.max(most);
+        self.off += u64::from(most > 4);
+        self.count += 1;
+    }
+    fn mean(&self) -> f64 {
+        self.sum as f64 / 3.0 / self.count.max(1) as f64
+    }
+    fn over(all: impl Iterator<Item = Self>) -> Self {
+        all.fold(Self::default(), |a, b| Self {
+            sum: a.sum + b.sum,
+            most: a.most.max(b.most),
+            off: a.off + b.off,
+            count: a.count + b.count,
+        })
+    }
+}
+
+impl std::fmt::Display for Sum {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let share = self.off as f64 / self.count.max(1) as f64 * 100.0;
+        let (mean, most) = (self.mean(), self.most);
+        write!(
+            f,
+            "mean {mean:.3}, largest {most}, {share:.3} % off by more than 4"
+        )
+    }
 }
 
 impl Shots {
@@ -121,13 +161,9 @@ impl Shots {
         let (size, ours) = self.gpu.read(self.painter.page().expect("a page"));
         let (theirs_size, theirs) = load(&format!("{}/{name}", self.folder));
         assert_eq!(size, theirs_size, "the pictures' sizes");
-        let near = if self.everywhere {
-            vec![[0, 0, size[0], size[1]]]
-        } else {
-            self.near(&scene, engine)
-        };
+        let near = self.near(&scene, engine);
         let mut diff = vec![0u8; ours.len()];
-        let (mut sum, mut most, mut off, mut count) = (0u64, 0u8, 0u64, 0u64);
+        let (mut around, mut page) = (Sum::default(), Sum::default());
         for (i, ((a, b), d)) in ours
             .chunks(4)
             .zip(theirs.chunks(4))
@@ -136,29 +172,28 @@ impl Shots {
         {
             let (x, y) = (i as u32 % size[0], i as u32 / size[0]);
             d[3] = 255;
-            if !near
+            let close = near
                 .iter()
-                .any(|r| x >= r[0] && x < r[2] && y >= r[1] && y < r[3])
-            {
+                .any(|r| x >= r[0] && x < r[2] && y >= r[1] && y < r[3]);
+            if !close && !self.everywhere {
                 continue;
             }
-            count += 1;
-            let mut here = 0;
+            let (mut sum, mut most) = (0, 0);
             for c in 0..3 {
                 let e = a[c].abs_diff(b[c]);
                 d[c] = e.saturating_mul(8);
                 sum += u64::from(e);
-                here = here.max(e);
+                most = most.max(e);
             }
-            most = most.max(here);
-            off += u64::from(here > 4);
+            page.add(sum, most);
+            if close {
+                around.add(sum, most);
+            }
         }
-        let count = count.max(1) as f64;
         self.found.push(Found {
             name: name.to_owned(),
-            mean: sum as f64 / 3.0 / count,
-            most,
-            off: off as f64 / count,
+            near: around,
+            page: self.everywhere.then_some(page),
         });
         let stem = name.trim_end_matches(".png");
         let out = format!("{}/ours", self.folder);
@@ -208,31 +243,20 @@ impl Shots {
     }
 
     pub fn report(&self) {
-        let n = self.found.len().max(1) as f64;
-        let mean = self.found.iter().map(|f| f.mean).sum::<f64>() / n;
-        println!(
-            "{} pictures: mean difference {mean:.3} of 255 around the glass",
-            self.found.len()
-        );
-        let mut all: Vec<_> = self.found.iter().collect();
-        all.sort_by(|a, b| b.mean.total_cmp(&a.mean));
-        for f in all.iter().take(5) {
-            println!(
-                "  {}: mean {:.3}, largest {}, {:.2} % off by more than 4",
-                f.name,
-                f.mean,
-                f.most,
-                f.off * 100.0
-            );
+        let n = self.found.len();
+        let all = Sum::over(self.found.iter().map(|f| f.near));
+        println!("{n} pictures, around the glass: {all}");
+        if self.found.iter().any(|f| f.page.is_some()) {
+            let all = Sum::over(self.found.iter().filter_map(|f| f.page));
+            println!("  over the whole page: {all}");
+        }
+        let mut worst: Vec<_> = self.found.iter().collect();
+        worst.sort_by(|a, b| b.near.mean().total_cmp(&a.near.mean()));
+        for f in worst.iter().take(5) {
+            println!("  {}: {}", f.name, f.near);
         }
         if let Some(f) = self.found.first() {
-            println!(
-                "  the first, {}: mean {:.3}, largest {}, {:.2} % off by more than 4",
-                f.name,
-                f.mean,
-                f.most,
-                f.off * 100.0
-            );
+            println!("  the first, {}: {}", f.name, f.near);
         }
     }
 }
