@@ -449,13 +449,24 @@ impl Opener {
                 scene.group(moved, |scene| {
                     inside(scene);
                     if self.focused && self.ring && !self.open && !self.disabled {
-                        // (The browser's layer begins with the ring: between two px, its first ones are smoothed twice.)
+                        // (The browser's layer begins with the ring, also between two px, and is so many whole px wide and
+                        // high: it cuts the ring's first and last ones where they end within it.)
                         let ring = self.at.grown(4.0);
+                        let whole = |v: f64, by: f64| {
+                            let k = by.abs().max(1e-6) * engine.dpr;
+                            (v * k - 1e-6).ceil() / k
+                        };
                         let layer = Group {
                             clip: Some((
-                                Rect::new(ring.x, ring.y, ring.w + 9.0, ring.h + 9.0),
+                                Rect::new(
+                                    ring.x,
+                                    ring.y,
+                                    whole(ring.w, by.0[0]),
+                                    whole(ring.h, by.0[3]),
+                                ),
                                 [0.0; 4],
                             )),
+                            loose: true,
                             ..Group::default()
                         };
                         scene.group(layer, |scene| scene.line(ring, corner + 4.0, 2.0, FOCUS));
