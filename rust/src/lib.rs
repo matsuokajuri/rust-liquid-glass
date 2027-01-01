@@ -16,6 +16,7 @@ pub mod engine;
 pub mod knob;
 pub mod layer;
 pub mod makes;
+pub mod moves;
 pub mod painter;
 pub mod popup;
 pub mod press;

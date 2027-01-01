@@ -29,25 +29,34 @@ fn corner(i: u32) -> vec2f {
   return select(two.zw, two.xy, (i & 1u) == 0u);
 }
 
-// How much of the pixel is inside the polygon (even-odd).
+// What is right of x in a pixel, summed from 0 to x.
+fn right(x: f32) -> f32 {
+  let t = clamp(x, 0.0, 1.0);
+  return min(x, 0.0) + t - t * t / 2.0;
+}
+
+// How much of the pixel is inside the polygon (even-odd): the area right of every edge, down counted one way and up the other.
+// What is gone over twice, there and back, as the way from an outline to its hole, undoes itself.
 fn inside(p: vec2f) -> f32 {
   let n = u32(u.uCount);
-  var near = 1e9;
-  var within = false;
-  var a = corner(n - 1u);
+  let px = p - 0.5;
+  var area = 0.0;
+  var a = corner(n - 1u) - px;
   for (var i = 0u; i < n; i++) {
-    let b = corner(i);
-    let ab = b - a;
-    let ap = p - a;
-    let long = dot(ab, ab);
-    if (long > 0.0) {
-      let to = ap - ab * clamp(dot(ap, ab) / long, 0.0, 1.0);
-      near = min(near, dot(to, to));
-      if ((a.y > p.y) != (b.y > p.y) && ap.x * abs(ab.y) < ab.x * ap.y * sign(ab.y)) { within = !within; }
+    let b = corner(i) - px;
+    let top = clamp(a.y, 0.0, 1.0);
+    let low = clamp(b.y, 0.0, 1.0);
+    if (top != low) {
+      let slope = (b.x - a.x) / (b.y - a.y);
+      let x = a.x + (top - a.y) * slope;
+      let along = (low - top) * slope;
+      var share = clamp(1.0 - x - along / 2.0, 0.0, 1.0);
+      if (abs(along) > 1e-3) { share = (right(x + along) - right(x)) / along; }
+      area += (low - top) * share;
     }
     a = b;
   }
-  return clamp(0.5 + select(-1.0, 1.0, within) * sqrt(near), 0.0, 1.0);
+  return 1.0 - abs(1.0 - abs(area) % 2.0);
 }
 
 @fragment

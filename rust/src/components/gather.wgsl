@@ -113,16 +113,3 @@ fn fs(@builtin(position) place: vec4<f32>) -> @location(0) vec4<f32> {
 
     return vec4(col.rgb * shown, shown);
 }
-
-// Taking the picture, and each level of it from the one before: a part of a texture (its top left
-// and its size, as shares of it) over the whole target.
-struct Part { from_: vec4<f32>, size: vec4<f32> }
-@group(0) @binding(0) var<uniform> part: Part;
-@group(0) @binding(1) var copied: sampler;
-@group(0) @binding(2) var source: texture_2d<f32>;
-
-@fragment
-fn copy(@builtin(position) place: vec4<f32>) -> @location(0) vec4<f32> {
-    let st = part.from_.xy + place.xy / part.size.xy * part.from_.zw;
-    return textureSampleLevel(source, copied, st, 0.0);
-}

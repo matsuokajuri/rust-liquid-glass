@@ -22,9 +22,8 @@ use liquid_glass::components::sweep::{
 use liquid_glass::components::{Component as _, Event};
 use liquid_glass::engine::Engine;
 use liquid_glass::painter::{Frame, Painter};
-use liquid_glass::scene::{Item, Rect, Scene};
+use liquid_glass::scene::{Item, Owner, Rect, Scene};
 use serde_json::Value;
-use wgpu::util::DeviceExt as _;
 
 fn n(v: &Value) -> f64 {
     v.as_f64().unwrap_or(0.0)
@@ -225,8 +224,6 @@ struct Replay {
     slide: Option<(f64, bool)>,
     check: Check,
     frames: BTreeMap<&'static str, usize>,
-    before: Picture,
-    after: Picture,
     seen: Option<Seen>,
     /// The page leaned on the frame before.
     leans: bool,
@@ -272,8 +269,6 @@ impl Replay {
             slide: told["pulls"].is_array().then_some((0.0, false)),
             check: Check::default(),
             frames: BTreeMap::new(),
-            before: Picture::Painted,
-            after: Picture::Painted,
             seen: None,
             leans: false,
             told,
@@ -312,7 +307,6 @@ impl Replay {
             .map(|v| v.trim().parse().unwrap_or(0.0) / 255.0);
         call.ground = std::array::from_fn(|_| ground.next().unwrap_or(0.0));
         call.dark = told["theme"] == "dark";
-        call.before = self.before.clone();
         let played = self.sweep.play(
             &mut self.engine,
             ms / 1000.0,
@@ -339,9 +333,9 @@ impl Replay {
                 if let Some(seen) = &mut self.seen {
                     seen.changed = true;
                 }
-                self.sweep.turned(&mut self.engine, now, self.after.clone());
+                self.sweep.turned(&mut self.engine, now, Picture::Painted);
             }
-            "changed" => self.sweep.turned(&mut self.engine, now, self.after.clone()),
+            "changed" => self.sweep.turned(&mut self.engine, now, Picture::Painted),
             "input" => {
                 let _ = self.sweep.event(&Event::Down([1.0, 1.0]), &mut self.engine);
             }
@@ -584,15 +578,28 @@ impl Replay {
     }
 }
 
-/// Draws the frames a recording has pictures of: with the website's own pictures of its two pages for the wave to bend, over
-/// screenshots of them, and compares what comes out with the website's canvas and with its screenshots.
+/// Whether two pictures are of the same page, whatever a control of it may be doing.
+fn alike(a: &[u8], b: &[u8]) -> bool {
+    let other = a.chunks(4).zip(b.chunks(4)).filter(|(a, b)| a != b).count();
+    a.len() == b.len() && other * 4000 < a.len()
+}
+
+/// Draws the frames a recording has pictures of, and compares what comes out with the website's canvas and with its
+/// screenshots. The pages are screenshots of them, painted as what no glass pictures, and under those the website's own
+/// pictures of the same pages (dom-snapshot.ts), for the wave and the lean to bend.
 struct Seen {
     gpu: Gpu,
     painter: Painter,
     folder: std::path::PathBuf,
-    /// The page before and after, as the browser showed it, and which of the two is there.
+    /// The page before and after, as the browser showed it and as the website pictured it, and which of the two is there.
     pages: [u32; 2],
+    under: [Option<(u32, Rect)>; 2],
     changed: bool,
+    /// The browser's own picture of the old page, where one has been recorded: its dpr is emulated, and it pictures the page at 1
+    /// and enlarges that.
+    old: Option<u32>,
+    /// What was pressed, which the caller would paint over a ring.
+    keep: Rect,
     size: [u32; 2],
     /// The offsets from the call at which there are pictures.
     times: Vec<f64>,
@@ -611,24 +618,46 @@ impl Seen {
         } else {
             "before.png"
         };
-        let pages = [before, "after.png"].map(|name| {
-            let (of, data) = load(&folder.join(name).to_string_lossy());
+        let mut picture = |path: std::path::PathBuf| {
+            let (of, data) = load(&path.to_string_lossy());
             size = of;
-            painter.picture(of, &data)
+            (painter.picture(of, &data), data)
+        };
+        let (first, page) = picture(folder.join(before));
+        let (last, _) = picture(folder.join("after.png"));
+        // A wave from a side has hardly begun at 319 ms, so the far half of a screenshot shows that picture alone. The page is the
+        // same in all of them.
+        let theme = told["theme"].as_str().unwrap_or("dark");
+        let mut half = |from: &str| {
+            let beside = folder.with_file_name(format!("px-{from}-{theme}"));
+            let there = beside.join("99.png").exists() && beside.join("319.png").exists();
+            (there && alike(&picture(beside.join("99.png")).1, &page))
+                .then(|| picture(beside.join("319.png")).1)
+        };
+        let old = half("right").zip(half("left"));
+        let old = old.map(|(mut left, right)| {
+            let row = size[0] as usize * 4;
+            for (to, from) in left.chunks_mut(row).zip(right.chunks(row)) {
+                to[row / 2..].copy_from_slice(&from[row / 2..]);
+            }
+            painter.picture(size, &left)
         });
         Some(Self {
             gpu,
             painter,
             folder,
-            pages,
+            pages: [first, last],
+            under: [None, None],
             changed: false,
+            old,
+            keep: rect(&told["keep"]),
             size,
             times,
         })
     }
 
     /// A picture the website gave its shader, as the page it is of: turned back where it was taken in a mirror.
-    fn given(&self, told: &Value, mirror: [bool; 2]) -> Option<Picture> {
+    fn given(&mut self, told: &Value, mirror: [bool; 2]) -> Option<(u32, [u32; 2])> {
         let level = &told["levels"][0];
         let (w, h) = (n(&level[0]) as u32, n(&level[1]) as u32);
         let data = std::fs::read(self.folder.join(format!("{}.rgba", level[2].as_str()?))).ok()?;
@@ -646,26 +675,7 @@ impl Seen {
                 [data[i], data[i + 1], data[i + 2], data[i + 3]]
             })
             .collect();
-        let texture = self.gpu.device.create_texture_with_data(
-            &self.gpu.queue,
-            &wgpu::TextureDescriptor {
-                label: None,
-                size: wgpu::Extent3d {
-                    width: w,
-                    height: h,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            },
-            Default::default(),
-            &turned,
-        );
-        Some(Picture::View(texture.create_view(&Default::default())))
+        Some((self.painter.picture([w, h], &turned), [w, h]))
     }
 
     fn read(&self, texture: &wgpu::Texture, level: u32) -> ([u32; 2], Vec<u8>) {
@@ -714,13 +724,25 @@ impl Seen {
         ([w, h], data)
     }
 
-    fn frame(&mut self, engine: &Engine, sweep: &Sweep, now: f64, since: f64, draws: &[&Value]) {
+    fn frame(
+        &mut self,
+        engine: &Engine,
+        sweep: &Sweep,
+        now: f64,
+        since: f64,
+        draws: &[&Value],
+        turning: bool,
+    ) {
         let [w, h] = engine.window;
+        let all = Rect::new(0.0, 0.0, w, h);
         let mut scene = Scene::default();
-        scene.items.push(Item::Picture(
-            self.pages[usize::from(self.changed)],
-            Rect::new(0.0, 0.0, w, h),
-        ));
+        let which = usize::from(self.changed);
+        if let Some(under) = self.under[which] {
+            scene.items.push(Item::Picture(under.0, under.1));
+        }
+        let page = self.old.filter(|_| turning);
+        let page = Item::Picture(page.unwrap_or(self.pages[which]), all);
+        scene.within(Owner::Skip, |s| s.items.push(page));
         sweep.paint(engine, &mut scene);
         self.painter.paint_page(&Frame {
             scene: &scene,
@@ -791,8 +813,24 @@ impl Seen {
             folder.join(name).to_string_lossy().into_owned()
         };
         let page = self.painter.page().expect("the page");
-        let (size, ours) = self.read(page, 0);
+        let (size, mut ours) = self.read(page, 0);
         let (_, theirs) = load(&self.folder.join(format!("{since}.png")).to_string_lossy());
+        if sweep.holds() {
+            let keep = self.keep;
+            for (i, (a, b)) in ours.chunks_mut(4).zip(theirs.chunks(4)).enumerate() {
+                let (x, y) = (i as u32 % size[0], i as u32 / size[0]);
+                let [x, y] = [x, y].map(|v| (f64::from(v) + 0.5) / engine.dpr);
+                // (With what its glass casts.)
+                let near = 8.0;
+                if x > keep.x - near
+                    && x < keep.x + keep.w + near
+                    && y > keep.y - near
+                    && y < keep.y + keep.h + near
+                {
+                    a.copy_from_slice(b);
+                }
+            }
+        }
         report(&format!("{since} the screen"), &theirs, &ours);
         save(&out(since, "ours"), size, &ours);
         let apart: Vec<u8> = theirs
@@ -863,20 +901,34 @@ fn points(check: &mut Check, ms: f64, theirs: &[[f64; 2]], ours: &[[f64; 2]], al
 impl Replay {
     /// The website's own pictures of its two pages, if they have been recorded.
     fn look(&mut self, path: &str, log: &[Value]) {
-        let Some(seen) = Seen::new(path, &self.told) else {
+        let Some(mut seen) = Seen::new(path, &self.told) else {
             return;
         };
         let from = side(&self.told["from"]);
         let mirror = [from == Some(Side::Right), from == Some(Side::Top)];
-        let first = log
-            .iter()
-            .filter(|e| e[1] == "gl" && e[2]["k"] == "main")
-            .find(|e| e[2]["t"]["uC0"].is_object());
-        if let Some(first) = first {
-            let t = &first[2]["t"];
-            self.before = seen.given(&t["uC0"], mirror).unwrap_or_default();
-            self.after = seen.given(&t["uR0"], mirror).unwrap_or_default();
-        }
+        let mut first = |name: &str, mirror| {
+            let mut all = log.iter().map(|e| &e[2]);
+            let draw = all.find(|draw| draw["t"][name].is_object())?;
+            let (picture, [w, h]) = seen.given(&draw["t"][name], mirror)?;
+            // (A lean has a picture of what it covers, and a band reads no page.)
+            let dpr = n(&self.told["dpr"]);
+            let mut at = Rect::new(0.0, 0.0, f64::from(w) / dpr, f64::from(h) / dpr);
+            if name == "uPage" {
+                let given = &self.told["given"];
+                let point = if given.is_object() {
+                    given
+                } else {
+                    &self.told["at"]
+                };
+                at.x = n(&point["x"]) - n(&draw["u"]["uO"][0]);
+                at.y = n(&point["y"]) - n(&draw["u"]["uO"][1]);
+            }
+            Some((picture, at))
+        };
+        seen.under = [
+            first("uC0", mirror).or_else(|| first("uPage", [false; 2])),
+            first("uR0", mirror),
+        ];
         self.seen = Some(seen);
     }
 }
@@ -916,6 +968,7 @@ fn replay(path: &str) -> Replay {
                 ms / 1000.0,
                 (ms - called).round(),
                 &draws,
+                turning,
             );
         }
         for e in &now {

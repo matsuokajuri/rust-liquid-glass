@@ -261,8 +261,6 @@ pub(super) enum Cut {
 /// Where a picture of a page comes from.
 #[derive(Clone)]
 pub(super) enum Source {
-    /// What has been painted under the sweep on this frame.
-    Painted,
     /// The one of this place among [`Own::pictures`].
     Sheet(usize),
     View(wgpu::TextureView),
@@ -623,11 +621,10 @@ impl Kit {
         on: &mut wgpu::CommandEncoder,
         id: u64,
         from: &wgpu::TextureView,
-        part: [f64; 4],
         canvas: &Canvas,
     ) -> Taken {
         let sharp = self.texture(canvas.pixels, CANVAS, true);
-        let [mut x, mut y, mut w, mut h] = part;
+        let [mut x, mut y, mut w, mut h] = [0.0, 0.0, 1.0, 1.0];
         if canvas.mirror[0] {
             (x, w) = (x + w, -w);
         }
@@ -710,7 +707,9 @@ fn placed(matrix: Matrix, [x, y, w, h]: [f64; 4]) -> [f64; 4] {
 
 impl Own for Shown {
     fn pictures(&self) -> Vec<Rc<Sheet>> {
-        self.sheets.clone()
+        let mut all = self.sheets.clone();
+        all.extend(self.lean.iter().flat_map(|lean| lean.pictures()));
+        all
     }
 
     fn draw(
@@ -755,22 +754,14 @@ impl Own for Shown {
                 kit.screens.swap(place, i);
                 continue;
             }
-            let all_of_it = [0.0, 0.0, 1.0, 1.0];
-            let part = [
-                at[0] / whole[0],
-                at[1] / whole[1],
-                at[2] / whole[0],
-                at[3] / whole[1],
-            ];
-            let (from, part) = match &screen.from {
-                Source::Painted => (behind, part),
-                Source::View(view) => (view, all_of_it),
+            let from = match &screen.from {
+                Source::View(view) => view,
                 Source::Sheet(i) => match pictures.get(*i) {
-                    Some(view) => (view, all_of_it),
-                    None => (behind, part),
+                    Some(view) => view,
+                    None => continue,
                 },
             };
-            kit.screens[place] = Some(kit.taken(pass, screen.id, from, part, &self.canvas));
+            kit.screens[place] = Some(kit.taken(pass, screen.id, from, &self.canvas));
         }
 
         // The old page, as the browser's picture of it, and the lean, which is a picture of it too: both cut behind the front.
@@ -828,8 +819,9 @@ impl Own for Shown {
             }
         }
         if let Some(lean) = &self.lean {
+            let pictures = pictures.get(self.sheets.len()..).unwrap_or_default();
             if *cut == Cut::Whole {
-                lean.draw(gpu, queue, pass, page, behind, matrix, size, &[]);
+                lean.draw(gpu, queue, pass, page, behind, matrix, size, pictures);
             } else {
                 let layer = match kit.lean.take() {
                     Some(layer) if sized(&layer, size) => layer,
@@ -837,7 +829,7 @@ impl Own for Shown {
                 };
                 let view = all(&layer);
                 empty(pass, &view);
-                lean.draw(gpu, queue, pass, &view, behind, matrix, size, &[]);
+                lean.draw(gpu, queue, pass, &view, behind, matrix, size, pictures);
                 kit.laid(
                     pass,
                     &view,

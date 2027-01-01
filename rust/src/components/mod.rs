@@ -10,7 +10,9 @@ pub mod button;
 pub mod button_group;
 pub mod counter;
 pub mod gather;
+pub mod parts;
 pub mod sweep;
+pub mod toast;
 
 use crate::engine::Engine;
 use crate::scene::Scene;

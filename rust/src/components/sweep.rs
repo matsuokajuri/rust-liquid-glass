@@ -269,11 +269,11 @@ pub struct Place {
     pub radius: f64,
 }
 
-/// A picture of a page for the wave to bend. The original pictures the page without its glass and without what
-/// was pressed (`data-glass-skip` and `keep`), over the page's colour.
+/// A picture of a page for the wave to bend.
 #[derive(Clone, Default)]
 pub enum Picture {
-    /// What has been painted under the sweep on the frame the picture is taken in.
+    /// The page as the painter pictures it for glass (dom-snapshot.ts), over its own colour, on the frame it is taken in. The
+    /// original leaves what was pressed out of it too: to do so, paint that within [`Owner::Skip`] while the sweep plays.
     #[default]
     Painted,
     /// Drawn by the painter for it: as large as the page.
@@ -361,6 +361,11 @@ pub fn sweep_from(control: &Control, from: Side, window: [f64; 2], above: f64) -
         from: Some(from),
         ..Call::default()
     }
+}
+
+/// Seconds as the milliseconds a page counts in: their last digits are not to keep a frame from being on the very time.
+fn millis(seconds: f64) -> f64 {
+    (seconds * 1e9).round() / 1e6
 }
 
 fn ease(t: f64) -> f64 {
@@ -514,6 +519,9 @@ struct Turn {
     old: u64,
     before: Picture,
     after: Option<(u64, Picture)>,
+    /// Those of them the painter makes ([`Picture::Painted`]), and the page's own colour under them.
+    made: [Option<Rc<Sheet>>; 2],
+    ground: Rgb,
     /// This frame's.
     cut: Cut,
     fading: f64,
@@ -529,8 +537,9 @@ struct Wave {
     /// Leaves from under a lean (false), or brings its own way in.
     plain: bool,
     light: bool,
-    /// CSS px to a point.
+    /// CSS px to a point, and texels of its pictures to a CSS px.
     k: f64,
+    texels: f64,
     style: Style,
     total: f64,
     particles: Vec<Particle>,
@@ -688,7 +697,7 @@ impl Sweep {
             lean,
             lean_from: pose.gather,
             haze_from: pose.haze,
-            began: now * 1000.0,
+            began: millis(now),
             done: None,
             phase: Phase::Waiting,
             pose,
@@ -699,6 +708,8 @@ impl Sweep {
             old: 0,
             before: call.before,
             after: None,
+            made: [None, None],
+            ground: call.ground,
             cut: Cut::Whole,
             fading: 1.0,
             kind,
@@ -710,7 +721,7 @@ impl Sweep {
     /// What the page waited on is there.
     pub fn done(&mut self, now: f64) {
         if let Some(turn) = &mut self.turn {
-            turn.done.get_or_insert(now * 1000.0);
+            turn.done.get_or_insert(millis(now));
         }
     }
 
@@ -738,9 +749,10 @@ impl Sweep {
         let Phase::Turn { since, late: false } = turn.phase else {
             return;
         };
-        let now = now * 1000.0;
+        let now = millis(now);
         self.pictures += 1;
         turn.after = Some((self.pictures, after));
+        turn.make(1);
         if now - since > FREEZE + 1e-6 {
             turn.leave(engine, &mut self.pictures);
             if let Crossing::Wave(wave) = &mut turn.kind {
@@ -987,7 +999,26 @@ impl Turn {
         }
         *pictures += 1;
         (self.up, self.old, self.cut) = (true, *pictures, Cut::Whole);
+        self.make(0);
         self.held = self.under.is_some() && self.keep.is_some();
+    }
+
+    /// Has the painter picture the page that is there on the next frame it draws: the old one (0) or the new one (1).
+    fn make(&mut self, which: usize) {
+        let Crossing::Wave(wave) = &self.kind else {
+            return;
+        };
+        let [w, h] = self.window;
+        let [r, g, b] = self.ground;
+        let mut scene = Scene::default();
+        scene.fill(Rect::new(0.0, 0.0, w, h), 0.0, [r, g, b, 1.0]);
+        scene.items.push(Item::Page(1.0));
+        self.made[which] = Some(Rc::new(Sheet {
+            size: wave.canvas.pixels,
+            scale: wave.texels,
+            version: 0,
+            items: scene.items,
+        }));
     }
 
     fn run(&mut self, at: f64) {
@@ -1014,6 +1045,7 @@ impl Turn {
                 if let Some((id, Picture::Painted)) = &mut self.after {
                     *pictures += 1;
                     *id = *pictures;
+                    self.make(1);
                 }
             }
         }
@@ -1100,7 +1132,8 @@ impl Turn {
                     } else {
                         0.0
                     };
-                    let blow = if length > 0.0 {
+                    // (A frame on the very time is there, whatever the last digits of the clock say.)
+                    let blow = if length > now - at + 1e-6 {
                         unit((now - at) / length)
                     } else {
                         1.0
@@ -1219,27 +1252,38 @@ impl Turn {
         let Crossing::Wave(wave) = &self.kind else {
             return [None, None];
         };
-        let mut screen = |id, picture: &Picture| Screen {
-            id,
-            from: match picture {
-                Picture::Painted => Source::Painted,
-                Picture::View(view) => Source::View(view.clone()),
-                Picture::Sheet(sheet) => {
-                    sheets.push(Rc::clone(sheet));
-                    Source::Sheet(sheets.len() - 1)
+        let mut screen = |id, picture: &Picture, made: &Option<Rc<Sheet>>| {
+            let sheet = match picture {
+                Picture::View(view) => {
+                    return Some(Screen {
+                        id,
+                        from: Source::View(view.clone()),
+                    });
                 }
-            },
+                Picture::Sheet(sheet) => sheet,
+                Picture::Painted => made.as_ref()?,
+            };
+            sheets.push(Rc::clone(sheet));
+            Some(Screen {
+                id,
+                from: Source::Sheet(sheets.len() - 1),
+            })
         };
-        let after = self
-            .after
-            .as_ref()
-            .map(|(id, picture)| screen(*id, picture));
-        match self.phase {
-            Phase::Waiting | Phase::Snap { .. } => [None, None],
-            // (Under the same number as the old page's own picture: they are taken together.)
-            Phase::Turn { late: false, .. } => [Some(screen(self.old, &self.before)), None],
-            Phase::Turn { .. } | Phase::Run { .. } if !wave.two => [after, None],
-            _ => [Some(screen(self.old, &self.before)), after],
+        let (before, after) = match self.phase {
+            Phase::Waiting | Phase::Snap { .. } => (false, false),
+            Phase::Turn { late: false, .. } => (true, false),
+            _ => (wave.two, true),
+        };
+        // (The old one under the same number as its own picture: they are taken together.)
+        let before = before
+            .then(|| screen(self.old, &self.before, &self.made[0]))
+            .flatten();
+        let after = self.after.as_ref().filter(|_| after);
+        let after = after.and_then(|(id, picture)| screen(*id, picture, &self.made[1]));
+        if before.is_none() {
+            [after, None]
+        } else {
+            [before, after]
         }
     }
 }
@@ -1307,6 +1351,7 @@ impl Wave {
             plain,
             light,
             k,
+            texels: scale,
             total: style.duration(),
             particles: particles(&style),
             source: Rect::new(css.x / k, css.y / k, css.w / k, css.h / k),
@@ -1605,7 +1650,7 @@ impl Band {
         }
         Self {
             dpr,
-            born: born * 1000.0,
+            born: millis(born),
             waked,
             gone: ((if ring {
                 reach
@@ -1676,7 +1721,7 @@ impl Component for Sweep {
     }
 
     fn step(&mut self, tick: Tick, engine: &mut Engine) -> bool {
-        let now = tick.now * 1000.0;
+        let now = millis(tick.now);
         if let Some(turn) = &mut self.turn {
             // (A page of another size ends the browser's transition. The wave goes on over it as it was.)
             if turn.window != engine.window && turn.up && matches!(turn.phase, Phase::Run { .. }) {
