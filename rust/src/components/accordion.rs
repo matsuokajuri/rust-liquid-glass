@@ -10,12 +10,12 @@
 //! 1 px over each other. What the browser lays out in the original (a column, centred or not in its box,
 //! on the 1/64 px grid of Chrome's layout) is laid out here; text is measured by the caller.
 
+use crate::css::{Ease, LINEAR, QUICK_OUT, Transition};
 use crate::engine::{Engine, Id, View};
 use crate::layer::{Bend, Host, Make, Optics};
 use crate::scene::{Corners, Group, Item, Matrix, Owner, PictureId, Rect, Rgba, Scene, Words};
 use crate::scene::{hex, with_alpha};
 use crate::surface::{PANEL_DARK, Surface};
-use crate::transition::{Bezier, EASE, EASE_OUT, Transition, Way};
 use crate::view::{Rgb, Tuning};
 
 use super::{Component, Event, Key, Tick};
@@ -161,33 +161,62 @@ const ICON: f64 = 20.0;
 
 const RING: Rgba = hex(0x3291ff, 1.0);
 
+/// How a property goes to its new value: `transition-duration`, `-delay` and `-timing-function`.
+#[derive(Clone, Copy)]
+struct Way {
+    time: f64,
+    delay: f64,
+    ease: Ease,
+}
+
+impl Way {
+    const fn new(time: f64, delay: f64, ease: Ease) -> Self {
+        Self { time, delay, ease }
+    }
+
+    /// `still`: at once.
+    fn take(self, t: &mut Transition, to: f64, now: f64, still: bool) {
+        if still {
+            t.set(to);
+        } else {
+            t.go_after(to, now, self.delay, self.time, self.ease);
+        }
+    }
+}
+
+/// What a `transition-*` class of Tailwind runs on when nothing else is said.
+const TAILWIND: Ease = Ease(0.4, 0.0, 0.2, 1.0);
+
 /// `cubic-bezier(0.22, 1, 0.36, 1)`, 0.3 s: how an answer clears.
-const ANSWER: Way = Way::new(0.3, 0.0, Bezier([0.22, 1.0, 0.36, 1.0]));
-const ARROW_TURN: Way = Way::new(0.2, 0.0, EASE);
+const ANSWER: Way = Way::new(0.3, 0.0, Ease(0.22, 1.0, 0.36, 1.0));
+const ARROW_TURN: Way = Way::new(0.2, 0.0, TAILWIND);
 
 /// The classes LABEL and LABEL_QUICK: how a pill's label goes, and how it comes back.
 const fn label_way(shown: bool, quick: bool) -> Way {
     match (shown, quick) {
-        (false, _) => Way::new(0.15, 0.0, EASE_OUT),
-        (true, false) => Way::new(0.3, 0.2, EASE_OUT),
-        (true, true) => Way::new(0.15, 0.15, EASE_OUT),
+        (false, _) => Way::new(0.15, 0.0, QUICK_OUT),
+        (true, false) => Way::new(0.3, 0.2, QUICK_OUT),
+        (true, true) => Way::new(0.15, 0.15, QUICK_OUT),
     }
 }
 
 /// CONTENT and CONTENT_QUICK.
 const fn card_way(shown: bool, quick: bool) -> Way {
     match (shown, quick) {
-        (false, false) => Way::new(0.15, 0.0, EASE_OUT),
-        (false, true) => Way::new(0.12, 0.0, EASE_OUT),
-        (true, false) => Way::new(0.4, 0.15, EASE_OUT),
-        (true, true) => Way::new(0.2, 0.1, EASE_OUT),
+        (false, false) => Way::new(0.15, 0.0, QUICK_OUT),
+        (false, true) => Way::new(0.12, 0.0, QUICK_OUT),
+        (true, false) => Way::new(0.4, 0.15, QUICK_OUT),
+        (true, true) => Way::new(0.2, 0.1, QUICK_OUT),
     }
 }
 
 /// CONTROL: a control fades in over 250 ms while it grows in 150, and goes in 150.
 const fn control_way(shown: bool) -> [Way; 2] {
     let fade = if shown { 0.25 } else { 0.15 };
-    [Way::new(fade, 0.0, EASE_OUT), Way::new(0.15, 0.0, EASE_OUT)]
+    [
+        Way::new(fade, 0.0, QUICK_OUT),
+        Way::new(0.15, 0.0, QUICK_OUT),
+    ]
 }
 
 /// The accordion's own glass: that of everything that opens over the page (Dialog's pane), with a hairline.
@@ -951,25 +980,18 @@ impl Accordion {
     /// The glass follows its host: where it is, its whole px, its corners.
     fn follow(&self, engine: &mut Engine) {
         let surface = self.setup.behind;
-        let mut put = |id: Id, at: Rect, corners: Corners| {
-            if let Some(v) = engine.views.get_mut(&id) {
-                let (w, h) = (whole(at.w), whole(at.h));
-                let [x, y] = at.middle();
-                v.host = Some(Host {
-                    x: x - w / 2.0,
-                    y: y - h / 2.0,
-                    w,
-                    h,
-                    corners,
-                    surface,
-                });
+        for (i, (at, corners)) in self.places().into_iter().enumerate() {
+            if let Some(v) = engine.views.get_mut(&self.entries[i].id) {
+                v.host = Some(Host::of(at, corners, surface));
+                (v.wide, v.disabled) = (Some(at.w), self.off(i));
             }
-        };
-        for (e, (at, corners)) in self.entries.iter().zip(self.places()) {
-            put(e.id, at, corners);
         }
         for k in &self.knobs {
-            put(k.id, k.place(), [DISC; 4]);
+            if let Some(v) = engine.views.get_mut(&k.id) {
+                v.host = Some(Host::of(k.place(), [DISC; 4], surface));
+                // (Its glass is drawn for the size it is laid out at, and scaled with what holds it.)
+                v.wide = Some(DISC * self.control_look(k.what).map_or(1.0, |[_, scale]| scale));
+            }
         }
     }
 
@@ -1007,8 +1029,8 @@ impl Accordion {
         for k in &mut self.knobs {
             let to = f64::from(u8::from(shown));
             let [fade, grow] = control_way(shown);
-            k.shown[0].go(to, fade, now, false);
-            k.shown[1].go(to, grow, now, still);
+            fade.take(&mut k.shown[0], to, now, false);
+            grow.take(&mut k.shown[1], to, now, still);
         }
         self.follow(engine);
         self.hand_on(came, went, engine);
@@ -1027,16 +1049,17 @@ impl Accordion {
             (false, false) => 0.7,
             (false, true) => 0.4,
         };
+        let seen = Way::new(long, 0.0, LINEAR);
         if pills {
-            s.label.go(1.0 - to, label_way(!open, quick), now, false);
+            label_way(!open, quick).take(&mut s.label, 1.0 - to, now, false);
         } else {
-            s.label.go(to, ARROW_TURN, now, still);
+            ARROW_TURN.take(&mut s.label, to, now, still);
         }
         if open {
             if !s.there {
                 (s.seen, s.content) = (Transition::at(1.0), Transition::at(0.0));
             }
-            s.seen.go(1.0, Way::new(long, 0.0, EASE), now, still);
+            seen.take(&mut s.seen, 1.0, now, still);
             (s.there, s.starting) = (true, true);
         } else {
             let way = if pills {
@@ -1044,8 +1067,8 @@ impl Accordion {
             } else {
                 ANSWER
             };
-            s.content.go(0.0, way, now, still && !pills);
-            s.seen.go(0.0, Way::new(long, 0.0, EASE), now, still);
+            way.take(&mut s.content, 0.0, now, still && !pills);
+            seen.take(&mut s.seen, 0.0, now, still);
             s.starting = false;
         }
     }
@@ -1122,13 +1145,8 @@ impl Accordion {
     }
 
     fn look_at(&mut self, to: Focus, engine: &mut Engine) {
-        if let Some(Focus::Control(what)) = self.focus
-            && self.focus != Some(to)
-            && let Some(k) = self.knobs.iter().find(|k| k.what == what)
-            && let Some(v) = engine.views.get_mut(&k.id)
-        {
-            // A key held on a button that has lost the focus lights it no more.
-            v.flash.held = false;
+        if self.focus != Some(to) {
+            engine.blur();
         }
         self.focus = Some(to);
     }
@@ -1352,16 +1370,12 @@ impl Component for Accordion {
     fn step(&mut self, Tick { now, dt, still }: Tick, engine: &mut Engine) -> bool {
         // What was changed after the last frame sets out with this one, not back when nothing was drawn.
         let (last, late) = (self.now, (now - self.now - dt).max(0.0));
-        if late > 0.0 {
-            self.transitions()
-                .filter(|t| t.began() >= last)
-                .for_each(|t| t.later(late));
-        }
+        self.transitions().for_each(|t| t.hold_back(last, late));
         let (pills, quick) = (self.setup.variant == Variant::Pills, self.setup.quick);
         for s in &mut self.states {
             if std::mem::take(&mut s.starting) {
                 let way = if pills { card_way(true, quick) } else { ANSWER };
-                s.content.go(1.0, way, now, still && !pills);
+                way.take(&mut s.content, 1.0, now, still && !pills);
             }
         }
         if self.running {
@@ -1399,8 +1413,13 @@ impl Component for Accordion {
                 s.there = false;
             }
         }
-        let moving = self.transitions().any(|t| t.moving(now));
-        self.running || moving || self.states.iter().any(|s| s.starting)
+        self.running
+    }
+
+    fn waits(&self) -> bool {
+        let moving = |t: &Transition| t.moving(self.now);
+        let items = |s: &State| s.starting || [s.seen, s.label, s.content].iter().any(moving);
+        self.states.iter().any(items) || self.knobs.iter().any(|k| k.shown.iter().any(moving))
     }
 
     fn paint(&self, engine: &Engine, scene: &mut Scene) {
@@ -1566,10 +1585,7 @@ impl Accordion {
         scene.group(how, |scene| {
             scene.within(Owner::Host(k.id), |scene| {
                 scene.glass(k.id);
-                let carried = engine.views.get(&k.id).map(View::carried);
-                let matrix = carried.map_or(Matrix::ONE, |c| {
-                    Matrix::about(at.middle(), [c.sx, c.sy], [c.x, c.y])
-                });
+                let matrix = engine.views.get(&k.id).map_or(Matrix::ONE, View::carry);
                 let how = Group {
                     matrix,
                     ..Group::default()

@@ -1,14 +1,14 @@
-//! 弹簧、光、拉扯、相融这些动作的数值，照搬 liquid-glass 的 engine.ts（MIT，见 licenses/liquid-glass.txt）。
-//! 数值一个不改：原版写明，好不好看就在这些数里。
+//! The numbers of every motion (springs, light, pull, cohesion), from engine.ts of the original
+//! (MIT, see LICENSE). None of them is tuned: they are the look.
 
-/// 一个有阻尼的弹簧：位置和速度。
+/// A damped spring: where it is and how fast it goes.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Spring {
     pub x: f64,
     pub v: f64,
 }
 
-/// 弹簧的快慢（弧度每秒）和阻尼（小于 1 会弹过头再回来）。
+/// A spring's speed (`omega`, rad/s) and damping ratio (`zeta`, under 1 it bounces).
 #[derive(Clone, Copy, Debug)]
 pub struct Tune {
     pub omega: f64,
@@ -24,7 +24,7 @@ impl Spring {
         Self { x, v: 0.0 }
     }
 
-    /// 走 `dt` 秒；还在动就是 `true`。
+    /// Goes on by `dt` seconds; true while it moves.
     pub fn step(&mut self, target: f64, Tune { omega, zeta }: Tune, dt: f64) -> bool {
         let d = self.x - target;
         if zeta > 0.9995 {
@@ -54,18 +54,18 @@ pub fn lerp(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }
 
-/// 0 到 1 之间。
+/// `clamp(v)` of the original: 0 to 1.
 pub fn unit(v: f64) -> f64 {
     v.clamp(0.0, 1.0)
 }
 
-/// GLSL 的 smoothstep。
+/// GLSL's `smoothstep`.
 pub fn smooth(a: f64, b: f64, v: f64) -> f64 {
     let t = unit((v - a) / (b - a));
     t * t * (3.0 - 2.0 * t)
 }
 
-/// 橡皮筋：拉一点几乎一比一，拉多了越来越接近 `limit`，到不了。
+/// A rubber band: a short pull follows almost one to one, a long one nears `limit` and never reaches it.
 pub fn rubber_band(offset: f64, limit: f64, resistance: f64) -> f64 {
     if limit <= 0.0 || offset == 0.0 {
         return 0.0;
@@ -73,7 +73,26 @@ pub fn rubber_band(offset: f64, limit: f64, resistance: f64) -> f64 {
     offset.signum() * limit * (1.0 - 1.0 / ((offset.abs() * resistance) / limit + 1.0))
 }
 
-/// 按钮被按的光（GLOW）。
+/// The kit's two tempos (`GlassTempo`). `Quick`: the same motions in less time. Only the time changes, never the
+/// shape. The page's is [`Engine::tempo`](super::engine::Engine::tempo); a component's own wins over it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tempo {
+    #[default]
+    Default,
+    Quick,
+}
+
+/// What `Quick` plays the motions at (QUICK). Popups: times their pace. Menu: its spring times, in seconds.
+pub mod quick {
+    pub const STRETCH_OPEN: f64 = 2.12;
+    pub const STRETCH_CLOSE: f64 = 1.12;
+    pub const MORPH_OPEN: f64 = 3.4;
+    pub const MORPH_CLOSE: f64 = 2.08;
+    pub const MENU_OPEN: f64 = 0.4;
+    pub const MENU_CLOSE: f64 = 0.27;
+}
+
+/// The light of a press on a button (GLOW).
 #[derive(Clone, Copy, Debug)]
 pub struct Glow {
     pub amount: f64,
@@ -112,7 +131,8 @@ pub const GLOW: Glow = Glow {
     cover_fade_speed: 10.0,
     halo: 0.35,
 };
-/// 小控件（一个图标、五个字母上下）的光：贴着按下的地方，亮得慢一点。
+/// The same light on a small control (a single icon, about five letters): it stays close to the
+/// press and comes up slower.
 pub const GLOW_SMALL: Glow = Glow {
     reach: 0.7,
     spread: 0.7,
@@ -120,7 +140,7 @@ pub const GLOW_SMALL: Glow = Glow {
     cover_until: 0.5,
     ..GLOW
 };
-/// 自己到位的玻璃闪一下（标签的镜片落下）。
+/// A glass lit once by itself and briefly (a lens that lands): hold, rise, fade and spread speeds.
 pub const GLOW_BRIEF: [f64; 4] = [0.05, 90.0, 11.0, 10.0];
 pub const MORPH_GLOW: Glow = Glow {
     stack: 3.5,
@@ -134,7 +154,7 @@ pub const MORPH_GLOW_SMALL: Glow = Glow {
 };
 
 impl Glow {
-    /// 两套之间按大小混着用。
+    /// Between the two sets, by how small the control is.
     pub fn between(wide: Self, small: Self, t: f64) -> Self {
         if t <= 0.0 {
             return wide;
@@ -175,7 +195,7 @@ impl Glow {
     }
 }
 
-/// 边缘映出四周的颜色（MIRROR）。
+/// What the rim mirrors of the page around the glass (MIRROR).
 pub mod mirror {
     pub const LINE: f64 = 1.0;
     pub const BAND: f64 = 0.7;
@@ -196,7 +216,7 @@ pub mod mirror {
     pub const TINT: f64 = 1.0;
 }
 
-/// 按住时玻璃里透出的光（LIGHT）。
+/// The light every glass takes under a held press (LIGHT).
 pub mod light {
     pub const STRENGTH: f64 = 0.3;
     pub const STRENGTH_DARK: f64 = 0.16;
@@ -209,7 +229,7 @@ pub mod light {
     pub const FADE: f64 = 0.42;
 }
 
-/// 按钮悬停、按下，水滴分出去、收回来，镜片滑动（SPRINGS）。
+/// Hover and press, droplets leaving and melting back in, a lens sliding (SPRINGS).
 pub mod springs {
     use super::{Tune, tune};
     pub const PRESS: Tune = tune(16.0, 0.6);
@@ -224,7 +244,7 @@ pub mod springs {
     pub const DRAG: Tune = tune(40.0, 0.999);
 }
 
-/// 按住往外拖，玻璃跟着走一点、拉长，松手像果冻一样弹回（PULL）。
+/// Held and dragged, the glass comes a little way, stretches, and swings back like gel (PULL).
 pub mod pull {
     pub const SMALL_UNTIL: f64 = 72.0;
     pub const SMALL_REACH: f64 = 4.0;
@@ -246,7 +266,7 @@ pub mod pull {
     pub const DRIFT_OUT: f64 = 10.0;
 }
 
-/// 挨近的按钮像两滴水一样融到一起（COHESION）。
+/// Buttons that come near each other melt into one body, as two drops do (COHESION).
 pub mod cohesion {
     pub const REACH: f64 = 1.2;
     pub const REACH_MIN: f64 = 2.0;
@@ -254,7 +274,7 @@ pub mod cohesion {
     pub const LIGHT: f64 = 0.07;
     pub const LIGHT_FADE: f64 = 1.0;
 
-    /// 高 `height` 的玻璃和不比它矮的玻璃之间，桥有多软。
+    /// How soft the bridge is between glass of this height and glass as tall or taller.
     pub fn softness(height: f64) -> f64 {
         (REACH * height).clamp(REACH_MIN, REACH_MAX)
     }
@@ -269,12 +289,12 @@ mod tests {
         for t in [springs::PRESS, springs::HOVER_Y, tune(9.0, 1.0)] {
             let mut s = Spring::at(0.0);
             let steps = (0..2000).take_while(|_| s.step(1.0, t, 1.0 / 60.0)).count();
-            assert!(steps < 200, "{t:?} 走了 {steps} 步");
+            assert!(steps < 200, "{t:?} took {steps} steps");
             assert_eq!(s, Spring::at(1.0));
         }
     }
 
-    /// 一步走完和分几步走，到的是同一个地方。
+    /// One long step and many short ones end in the same place.
     #[test]
     fn a_spring_does_not_care_how_time_is_cut() {
         for t in [springs::HOVER_X, tune(11.0, 1.0)] {

@@ -233,6 +233,12 @@ fn replay(trace: &Trace, quick: bool, show: bool) {
         knobs.push(id);
     }
 
+    // The pointer has been on the page for a while, in its corner.
+    it.event(&Event::Move([5.0; 2]), &mut engine);
+    for i in (1..200).rev() {
+        engine.frame_with((start - f64::from(i) * 11.0) / 1000.0, &mut [&mut it]);
+    }
+
     let mut check = Check::default();
     check.show = show;
     let mut styles = Styles {
