@@ -60,6 +60,13 @@ fn covered(m: vec4<f32>, p: vec2<f32>, box_: vec4<f32>, round: vec4<f32>) -> f32
     let e = edge(p, box_, round);
     return clamp(0.5 - e.far / along(m, e.out), 0.0, 1.0);
 }
+// The same for a box that is cut out of what is drawn: Skia cuts with a mask, and smooths the edge of that by `fwidth`, which
+// makes it wider where it runs aslant.
+fn cut(m: vec4<f32>, p: vec2<f32>, box_: vec4<f32>, round: vec4<f32>) -> f32 {
+    let e = edge(p, box_, round);
+    let wide = abs(m.x * e.out.x + m.y * e.out.y) + abs(m.z * e.out.x + m.w * e.out.y);
+    return clamp(0.5 - e.far / max(wide, 1e-6), 0.0, 1.0);
+}
 
 // A closed outline, non-zero: `at` its first point, two to a vec4.
 fn point(at: u32, i: u32) -> vec2<f32> {
@@ -193,7 +200,8 @@ fn fs(q: Quad) -> @location(0) vec4<f32> {
         // A shadow of `box_`, `more.x` soft, not under the box at `d[extra.x]` (its corners follow).
         case 2u: {
             let at = u32(extra.x);
-            let bare = 1.0 - covered(m, p, d[at], d[at + 1u]);
+            var bare = 1.0 - covered(m, p, d[at], d[at + 1u]);
+            if more.x <= 0.01 && any(d[at + 1u] > vec4(0.0)) { bare = 1.0 - cut(m, p, d[at], d[at + 1u]); }
             if bare <= 0.0 { return vec4(0.0); }
             var a: f32;
             if more.x > 0.01 { a = blurred(p, box_, round, more.x); } else { a = covered(m, p, box_, round); }
@@ -208,11 +216,14 @@ fn fs(q: Quad) -> @location(0) vec4<f32> {
             if more.x > 0.01 { a = blurred(p, box_, round, more.x); } else { a = covered(m, p, box_, round); }
             return color * ((1.0 - a) * here * keep);
         }
-        // A picture; more: its mip level, whether it is drawn in `color`, and how far to keep from its edge.
+        // A picture; more: its mip level, whether it is drawn in `color`, and whether an upright one has a hard edge.
         case 4u: {
             let uv = (p - box_.xy) / box_.zw;
             let c = textureSampleLevel(pic, smooth_, uv, more.x);
-            let here = covered(m, p, box_, vec4(0.0)) * keep;
+            var here = covered(m, p, box_, vec4(0.0)) * keep;
+            if more.z > 0.5 && m.y == 0.0 && m.z == 0.0 {
+                here = select(0.0, keep, all(p >= box_.xy) && all(p < box_.xy + box_.zw));
+            }
             if more.y > 0.5 { return color * (c.a * here); }
             return c * (color.a * here);
         }

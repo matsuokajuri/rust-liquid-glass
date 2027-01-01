@@ -166,6 +166,21 @@ impl View {
         Matrix::about(middle, [c.sx, c.sy], [c.x, c.y])
     }
 
+    /// By how much the host stands beside where it is laid out, in CSS px, with all that is in it. A browser puts the corner
+    /// of an element it scales on whole px and forgets what was left over (`PaintOffsetTranslation`), so a host that
+    /// stands at a fraction of a px moves over as soon as it swells. `grid`: px for each CSS px. `None`: it is not scaled.
+    pub fn beside(&self, grid: f64) -> Option<[f64; 2]> {
+        let (host, c) = (self.host?, self.carried());
+        if c.sx == 1.0 && c.sy == 1.0 {
+            return None;
+        }
+        let (middle, size) = (host.middle(), self.laid(&host));
+        Some([0, 1].map(|i| {
+            let at = middle[i] - size[i] / 2.0;
+            (at * grid + 0.5 + 1e-6).floor() / grid - at
+        }))
+    }
+
     /// Whether `at` (on the page) is on the host as it is now: swollen and pulled, its corners cut.
     pub fn hit(&self, at: [f64; 2]) -> bool {
         self.host.is_some_and(|host| {

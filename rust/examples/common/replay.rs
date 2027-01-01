@@ -584,6 +584,8 @@ fn compare(leaves: &mut Leaves, ms: f64, theirs: &Shown, ours: &Shown) {
     for ((id, name), leaf) in theirs {
         match ours.get(&(*id, name.clone())) {
             Some(m) => leaves.hold(ms, &format!("{id} {name}"), leaf, m),
+            // (A bend that came to rest is left in the style as "1 1".)
+            None if name == "i:bend" && leaf.at.x == 1.0 && leaf.at.y == 1.0 => {}
             None if seen(leaf) => leaves.lacks(format!("host {id} has no {name}"), ms),
             None => {}
         }

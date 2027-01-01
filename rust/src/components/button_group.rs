@@ -257,7 +257,7 @@ impl GroupItem {
                 }
             }
             if ring {
-                s.line(at.grown(2.0), at.h / 2.0 + 2.0, 2.0, RING);
+                s.ring(at, at.h / 2.0, 2.0, RING);
             }
         });
     }

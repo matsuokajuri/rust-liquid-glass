@@ -360,6 +360,9 @@ struct Walk<'a> {
     page_to: Option<Matrix>,
     /// Glass goes where its lens stands, in the page's CSS px.
     glass_to: Matrix,
+    /// By how much the host that the items are in stands beside where it is laid out, in the page's CSS px
+    /// ([`View::beside`]).
+    beside: [f64; 2],
 }
 
 impl Walk<'_> {
@@ -645,6 +648,7 @@ impl Painter {
             skip: &[],
             page_to: None,
             glass_to: on_page,
+            beside: [0.0; 2],
         };
         let mut layer = Layer::new(page, [0.0; 2]);
         let place = Place {
@@ -826,6 +830,7 @@ impl Painter {
                     skip: &skip,
                     page_to: own.map(|_| to),
                     glass_to: to,
+                    beside: [0.0; 2],
                 };
                 let place = Place {
                     matrix: if own.is_some() { fits } else { to },
@@ -879,6 +884,7 @@ impl Painter {
                 skip: &[],
                 page_to: Some(to),
                 glass_to: to,
+                beside: [0.0; 2],
             };
             let place = Place {
                 matrix: to,
@@ -1035,6 +1041,7 @@ impl Painter {
             skip: &skip,
             page_to: None,
             glass_to: to,
+            beside: [0.0; 2],
         };
         // Something of the page has changed around it: on the original, its observers say so.
         let look = !a.due && f.now - a.looked >= PAGE_EVERY - 1e-9;
@@ -1163,6 +1170,7 @@ impl Painter {
                     skip: &[],
                     page_to: Some(to),
                     glass_to: to,
+                    beside: [0.0; 2],
                 };
                 let place = Place {
                     matrix: to,
@@ -1209,11 +1217,23 @@ impl Painter {
 
     // ── The list ─────────────────────────────────────────────────────────────
 
+    /// [`View::beside`] of a host that is scaled.
+    fn beside(&self, w: &Walk<'_>, id: Id) -> Option<[f64; 2]> {
+        w.f.engine.views.get(&id)?.beside(w.f.grid)
+    }
+
     fn walk(&mut self, items: &[Item], w: &Walk<'_>, place: Place, layer: &mut Layer) {
         if empty(place.room) {
             return;
         }
-        let snap = |r: &Rect| if w.page { snapped(r, w.f.grid) } else { *r };
+        let snap = |r: &Rect| {
+            if w.page {
+                let [x, y] = w.beside;
+                snapped(&r.moved(x, y), w.f.grid).moved(-x, -y)
+            } else {
+                *r
+            }
+        };
         let mut i = 0;
         while i < items.len() {
             let item = &items[i];
@@ -1344,13 +1364,21 @@ impl Painter {
                     };
                     let mut r = w.stands(m);
                     if w.page {
-                        r = on_grid(m, &r, w.f.grid);
+                        let [x, y] = self.beside(w, *id).unwrap_or(w.beside);
+                        r = on_grid(m, &r.moved(x, y), w.f.grid);
                     }
                     let at = Place {
                         matrix: w.glass_to,
                         ..place
                     };
-                    self.canvas_on(&tex, &r, &at, layer, Some(u64::from(*id) << 40 | times));
+                    self.canvas_on(
+                        &tex,
+                        &r,
+                        &at,
+                        layer,
+                        Some(u64::from(*id) << 40 | times),
+                        w.page,
+                    );
                 }
                 Item::Small(s) => {
                     // (Counted from the start of the scene: only its own list has any.)
@@ -1376,6 +1404,7 @@ impl Painter {
                         &Place { matrix, ..place },
                         layer,
                         Some(sum),
+                        false,
                     );
                 }
                 Item::Open(g) => {
@@ -1394,6 +1423,17 @@ impl Painter {
                     if out {
                         // (What is left out may open and close groups, all of them its own.)
                         i = end_of(items, i, false) + 1;
+                    } else if let (true, Owner::Host(id)) = (w.page, owner)
+                        && let Some(by) = self.beside(w, *id)
+                    {
+                        let end = end_of(items, i, false);
+                        let more = [0, 1].map(|i| (by[i] - w.beside[i]) * w.f.dpr);
+                        let place = Place {
+                            matrix: Matrix::shift(more[0], more[1]).then(&place.matrix),
+                            ..place
+                        };
+                        self.walk(&items[i..end], &Walk { beside: by, ..*w }, place, layer);
+                        i = end + 1;
                     }
                 }
                 Item::Backdrop {
@@ -1674,7 +1714,9 @@ impl Painter {
         self.put(it, &around(&place.matrix, r), place, layer, Some(&view));
     }
 
-    /// A canvas drawn by other code: a glass, or a control's own.
+    /// A canvas drawn by other code: a glass, or a control's own. `hard`: as Chrome's compositor lays one, whose edge is
+    /// not smoothed while it stands upright: a px is in it or not. (A droplet that reaches past its canvas shows it.)
+    #[allow(clippy::too_many_arguments)]
     fn canvas_on(
         &mut self,
         tex: &Tex,
@@ -1682,6 +1724,7 @@ impl Painter {
         place: &Place,
         layer: &mut Layer,
         version: Option<u64>,
+        hard: bool,
     ) {
         let still = self.seen[1];
         let it = self.shape(
@@ -1689,7 +1732,7 @@ impl Painter {
             r,
             [0.0; 4],
             [0.0, 0.0, 0.0, place.opacity as f32],
-            [0.0; 4],
+            [0.0, 0.0, f32::from(u8::from(hard)), 0.0],
             [0.0; 2],
         );
         let drawn = self.put(it, &around(&place.matrix, r), place, layer, Some(&tex.view));
@@ -1798,6 +1841,7 @@ impl Painter {
             skip: &[],
             page_to: None,
             glass_to: matrix,
+            beside: [0.0; 2],
         };
         let place = Place {
             matrix,
