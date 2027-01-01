@@ -221,6 +221,8 @@ pub struct GlassSearch {
     shown: Results,
     here: Option<usize>,
     scroll: f64,
+    /// How far the row of chips is scrolled, where it is too long for the field.
+    slid: f64,
     chosen: Option<(usize, String)>,
     /// A result whose action has not ended, and the turn it was chosen in.
     pending: Vec<(usize, String, u64)>,
@@ -301,6 +303,7 @@ impl GlassSearch {
             shown: Results::default(),
             here: None,
             scroll: 0.0,
+            slid: 0.0,
             chosen: None,
             pending: Vec::new(),
             focus: None,
@@ -483,6 +486,9 @@ impl GlassSearch {
 
         let open = self.active() && (!self.rows.is_empty() || self.waiting.is_empty());
         if open != self.open {
+            if open && !self.leaving {
+                self.slid = 0.0;
+            }
             (self.open, self.leaving) = (open, !open);
             self.scroll = 0.0;
         }
@@ -601,7 +607,7 @@ impl GlassSearch {
         let mut chips = Vec::new();
         if of.chips.len() > 1 {
             y += CHIPS_TOP;
-            let mut x = CHIPS_IN;
+            let mut x = CHIPS_IN - self.slid;
             for l in of.chips.iter().filter_map(|l| self.layers.get(*l)) {
                 let w = chip_wide(l);
                 chips.push(Rect::new(x, y, w, CHIP));
@@ -637,6 +643,31 @@ impl GlassSearch {
             inner: tall,
             tall: y,
         }
+    }
+
+    /// How far the row of chips can be scrolled.
+    fn slides(&self, chips: &[Rect]) -> f64 {
+        let end = chips.last().map_or(0.0, |r| r.right() + self.slid);
+        (end + CHIPS_IN - (self.at.w - 2.0 * EDGE)).max(0.0)
+    }
+
+    /// The box the row of chips is cut to (`overflow-x-auto`), from the top left of the body.
+    fn chips_box(&self) -> Rect {
+        Rect::new(0.0, 1.0, self.at.w - 2.0 * EDGE, CHIPS_TOP + CHIP)
+    }
+
+    /// A chip that takes the focus is scrolled into view, by its nearer edge.
+    fn show_chip(&mut self, i: usize) {
+        let chips = self.body(&self.shown).chips;
+        let (wide, most) = (self.at.w - 2.0 * EDGE, self.slides(&chips));
+        if let Some(r) = chips.get(i) {
+            if r.x < 0.0 {
+                self.slid += r.x;
+            } else if r.right() > wide {
+                self.slid += r.right() - wide;
+            }
+        }
+        self.slid = self.slid.clamp(0.0, most);
     }
 
     /// The highlighted result is scrolled into view, by its nearer edge.
@@ -685,7 +716,8 @@ impl GlassSearch {
             let chip = body
                 .chips
                 .iter()
-                .position(|r| r.hit(&[CHIP / 2.0; 4], &here, at));
+                .position(|r| r.hit(&[CHIP / 2.0; 4], &here, at))
+                .filter(|_| self.chips_box().hit(&[0.0; 4], &here, at));
             if let Some(i) = chip {
                 return Some(On::Chip(i));
             }
@@ -851,6 +883,9 @@ impl GlassSearch {
                 return true;
             }
             self.focus = self.next(focus, shift);
+            if let Some(Focus::Chip(i)) = self.focus {
+                self.show_chip(i);
+            }
             self.wait(true);
             return self.focus.is_some();
         }
@@ -1113,7 +1148,13 @@ impl Component for GlassSearch {
             Event::Wheel(at, by) => {
                 let [x, y] = self.under();
                 let body = self.body(&self.shown);
-                if !self.open || !body.list.has([at[0] - x, at[1] - y]) {
+                let on = [at[0] - x, at[1] - y];
+                if self.open && !body.chips.is_empty() && self.chips_box().has(on) && by[0] != 0.0 {
+                    let most = self.slides(&body.chips);
+                    self.slid = (self.slid + by[0]).clamp(0.0, most);
+                    return true;
+                }
+                if !self.open || !body.list.has(on) {
                     return false;
                 }
                 let most = (body.inner - body.list.h).max(0.0);
@@ -1355,16 +1396,24 @@ impl GlassSearch {
             ..Group::default()
         };
         scene.group(fades, |scene| scene.fill(line, 0.0, with_alpha(ink, 0.1)));
-        for (i, (l, r)) in self.shown.chips.iter().zip(&body.chips).enumerate() {
-            let Some(l) = self.layers.get(*l) else {
-                continue;
-            };
-            let r = Rect::new(x + r.x, y + r.y, r.w, r.h);
-            self.paint_chip(scene, l, r, ink, self.over == Some(On::Chip(i)));
-            if self.focus == Some(Focus::Chip(i)) && self.by_key {
-                scene.line(r, CHIP / 2.0, 2.0, FOCUS);
+        let row = self.chips_box();
+        let long = self.slides(&body.chips) > 0.0;
+        let cut = Group {
+            clip: long.then(|| (Rect::new(x + row.x, y + row.y, row.w, row.h), [0.0; 4])),
+            ..Group::default()
+        };
+        scene.group(cut, |scene| {
+            for (i, (l, r)) in self.shown.chips.iter().zip(&body.chips).enumerate() {
+                let Some(l) = self.layers.get(*l) else {
+                    continue;
+                };
+                let r = Rect::new(x + r.x, y + r.y, r.w, r.h);
+                self.paint_chip(scene, l, r, ink, self.over == Some(On::Chip(i)));
+                if self.focus == Some(Focus::Chip(i)) && self.by_key {
+                    scene.line(r, CHIP / 2.0, 2.0, FOCUS);
+                }
             }
-        }
+        });
         if self.shown.rows.is_empty() {
             let to = [
                 x + (wide - self.none.size[0]) / 2.0,
@@ -1528,6 +1577,41 @@ mod tests {
         press(&mut s, &mut e, Key::Enter);
         assert_eq!(s.chosen(), Some((2, "ni\u{f1}o".into())));
         assert!(s.query().is_empty() && !s.is_open() && s.leaving);
+    }
+
+    #[test]
+    fn a_row_of_chips_too_long_for_the_field_scrolls() {
+        let layer = |says: &str| SearchLayer {
+            chip: even()(says),
+            name: even()(says),
+            after: even()(says),
+            items: vec![item("note")],
+            ..SearchLayer::default()
+        };
+        let layers = ["Applications", "Documents", "Messages"]
+            .map(layer)
+            .to_vec();
+        let (hint, none) = (even()("Search"), even()("None"));
+        let mut s = GlassSearch::new(1, [100.0, 50.0, 250.0], layers, even(), hint, none, 0);
+        let mut e = Engine::default();
+        (e.dpr, e.window) = (1.0, [900.0, 700.0]);
+        s.set_focus(true);
+        e.frame_with(0.0, &mut [&mut s]);
+        s.event(&Event::Text("n".into()), &mut e);
+        e.frame_with(0.01, &mut [&mut s]);
+        let wide = 250.0 - 2.0 * EDGE;
+        let chips = |s: &GlassSearch| s.body(&s.shown).chips;
+        assert!(chips(&s)[0].x == CHIPS_IN && chips(&s)[2].right() > wide);
+        // By the wheel as far as it goes, and back to what the keyboard comes to.
+        let [x, y] = s.under();
+        let wheel = Event::Wheel([x + 50.0, y + 20.0], [999.0, 0.0]);
+        assert!(s.event(&wheel, &mut e));
+        assert!((chips(&s)[2].right() - (wide - CHIPS_IN)).abs() < 1e-9);
+        // (The first takes the completion.)
+        press(&mut s, &mut e, Key::Tab);
+        press(&mut s, &mut e, Key::Tab);
+        assert!(s.focus == Some(Focus::Chip(0)));
+        assert_eq!(chips(&s)[0].x, 0.0);
     }
 
     #[test]
