@@ -111,6 +111,8 @@ enum Pipe {
     Tool(Tool, TextureFormat),
 }
 
+/// (Few of them live at a time: a box for the larger one would cost more than it saves.)
+#[allow(clippy::large_enum_variant)]
 enum Draw {
     Shapes(TextureView, Range<u32>),
     /// With its numbers in the slots, the pictures it reads, and where it is let draw.
@@ -477,7 +479,9 @@ impl Painter {
     /// Gives the painter a picture: its size, and red, green, blue and alpha of every pixel (not premultiplied).
     pub fn picture(&mut self, size: [u32; 2], rgba: &[u8]) -> PictureId {
         let ready: Vec<u8> = rgba
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|p| {
                 let a = u32::from(p[3]);
                 let by = |v: u8| ((u32::from(v) * a + 127) / 255) as u8;
@@ -2571,5 +2575,54 @@ impl Tools {
         });
         self.made.insert(pipe, made.clone());
         made
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boxes_stand_on_the_grid() {
+        let r = Rect::new(160.3, 20.6, 120.5, 79.7);
+        assert_eq!(snapped(&r, 1.0), Rect::new(160.0, 21.0, 121.0, 79.0));
+        assert_eq!(snapped(&r, 2.0), Rect::new(160.5, 20.5, 120.5, 80.0));
+        assert_eq!(border(1.0, 1.5), 1.0 / 1.5);
+        assert_eq!(border(0.2, 2.0), 0.5);
+    }
+
+    #[test]
+    fn radii_shrink_together() {
+        let r = Rect::new(0.0, 0.0, 100.0, 40.0);
+        assert_eq!(fitted(&r, [30.0; 4]), [20.0; 4]);
+        assert_eq!(fitted(&r, [10.0, 20.0, 5.0, 0.0]), [10.0, 20.0, 5.0, 0.0]);
+        assert_eq!(fitted(&r, [-3.0; 4]), [0.0; 4]);
+    }
+
+    #[test]
+    fn a_matrix_is_undone() {
+        let m = Matrix([1.5, 0.3, -0.2, 0.8, 12.0, -7.0]);
+        let back = undone(&m).expect("it can be undone");
+        let p = back.map(m.map([3.0, 4.0]));
+        assert!((p[0] - 3.0).abs() < 1e-9 && (p[1] - 4.0).abs() < 1e-9);
+        assert!(undone(&Matrix([0.0; 6])).is_none());
+        assert!(undone(&Matrix([f64::NAN; 6])).is_none());
+    }
+
+    #[test]
+    fn groups_end_where_they_close() {
+        let open = || Item::Open(Box::default());
+        let items = [
+            open(),
+            Item::Close,
+            Item::Enter(Owner::Skip),
+            Item::Close,
+            Item::Leave,
+        ];
+        assert_eq!(end_of(&items, 0, true), 3);
+        assert_eq!(end_of(&items, 2, true), 3);
+        assert_eq!(end_of(&items, 3, false), 4);
+        // (One that is never closed goes to the end.)
+        assert_eq!(end_of(&items[..3], 1, false), 3);
     }
 }
