@@ -6,6 +6,10 @@
 //! neighbours are worked out over all glass, and the caller asks for [`Component::paint`].
 
 pub mod accordion;
+pub mod action_button;
+pub mod button;
+pub mod button_group;
+pub mod counter;
 pub mod date_reel;
 
 use crate::engine::Engine;

@@ -45,11 +45,10 @@ fn padded(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     return textureLoad(from_, p + vec2<i32>(g.a.xy), 0);
 }
 
-// Four pixels into one.
+// Smaller, up to half the size. a.xy: how many of its pixels one of these is, a.zw: where the first of these begins in it.
 @fragment
-fn quartered(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
-    let p = vec2<i32>(at.xy) * 2;
-    return (textureLoad(from_, p, 0) + textureLoad(from_, p + vec2(1, 0), 0) + textureLoad(from_, p + vec2(0, 1), 0) + textureLoad(from_, p + vec2(1, 1), 0)) * 0.25;
+fn lessened(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    return textureSampleLevel(from_, smooth_, (at.xy * g.a.xy + g.a.zw) / vec2<f32>(textureDimensions(from_)), 0.0);
 }
 
 // A Gaussian one way. a.xy: that way, a.z: its deviation.
