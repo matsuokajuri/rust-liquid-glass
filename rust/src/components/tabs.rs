@@ -813,6 +813,30 @@ mod tests {
         assert_eq!((t.value(), t.chosen()), (Some(2), Some(2)));
     }
 
+    /// Nothing to choose from, or nothing that may be chosen.
+    #[test]
+    fn with_no_options_nothing_happens() {
+        let bare = GlassTabs::new(1, 2, Vec::new(), Some(3));
+        let (full, _) = tabs(&[0, 1, 2, 3]);
+        for mut t in [bare, full] {
+            let mut e = Engine::default();
+            let was = t.value();
+            run(&mut t, &mut e, 0.0, 3);
+            t.focus(true, true);
+            for k in [Key::Right, Key::Left, Key::Home, Key::End, Key::Space] {
+                key(&mut t, &mut e, k);
+            }
+            let r = t.rect();
+            t.event(&Event::Down([r.x + 4.0, r.y + 4.0]), &mut e);
+            run(&mut t, &mut e, 0.1, 30);
+            t.event(&Event::Move([r.x + 400.0, r.y]), &mut e);
+            t.event(&Event::Up([r.x + 400.0, r.y]), &mut e);
+            run(&mut t, &mut e, 1.0, 30);
+            t.paint(&e, &mut Scene::default());
+            assert_eq!((t.value(), t.chosen()), (was, None));
+        }
+    }
+
     #[test]
     fn a_press_on_what_is_disabled_chooses_nothing() {
         let (mut t, mut e) = tabs(&[1]);

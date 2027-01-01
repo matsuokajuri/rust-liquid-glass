@@ -738,6 +738,31 @@ mod tests {
         assert_eq!(b.value(), Some(0));
     }
 
+    /// Nothing to choose from, or nothing that may be chosen.
+    #[test]
+    fn with_no_tabs_nothing_happens() {
+        let bare = GlassTabBar::new(1, 2, Vec::new(), Some(3));
+        let (full, _) = bar(&[0, 1, 2, 3]);
+        for mut b in [bare, full] {
+            let mut e = Engine::default();
+            let was = b.value();
+            run(&mut b, &mut e, 0.0, 3);
+            b.focus(true);
+            for k in [Key::Right, Key::Left, Key::Home, Key::End, Key::Space] {
+                key(&mut b, &mut e, k);
+            }
+            let r = b.rect();
+            b.event(&Event::Down([r.x + 20.0, r.y + 20.0]), &mut e);
+            run(&mut b, &mut e, 0.1, 30);
+            b.event(&Event::Move([r.x + 400.0, r.y]), &mut e);
+            run(&mut b, &mut e, 0.7, 30);
+            b.event(&Event::Up([r.x + 400.0, r.y]), &mut e);
+            run(&mut b, &mut e, 1.3, 30);
+            b.paint(&e, &mut Scene::default());
+            assert_eq!((b.value(), b.chosen()), (was, None));
+        }
+    }
+
     /// The lens takes the page's colour with its first picture of it, which is made after the lens itself.
     #[test]
     fn the_first_lens_is_white() {

@@ -343,10 +343,7 @@ pub fn run<P: Part>(
                 flows: flows.get(i).copied(),
                 before: BEFORE,
                 chosen: told["chosen"][rec].as_u64().map(|i| i as usize),
-                focus: told["state"][rec]["options"]
-                    .as_array()
-                    .and_then(|all| all.iter().map(|o| n(&o[8])).find(|f| *f > 0.0))
-                    .map(|f| f > 1.0),
+                focus: told["focus"][rec].as_u64().map(|f| f > 1),
                 labels: &told["labels"][rec],
                 at: Rect::new(n(&host["x"]), n(&host["y"]), n(&host["rw"]), n(&host["rh"])),
                 dark,

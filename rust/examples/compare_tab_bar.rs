@@ -36,6 +36,9 @@ fn build(g: &Given, pictures: &mut Pictures) -> One {
         .collect();
     let of = |v: &Value| told.iter().position(|t| t["value"] == *v);
     let mut bar = GlassTabBar::new(g.id, g.id + 1, items, g.chosen.or(of(&p["value"])));
+    if let Some(ring) = g.focus {
+        bar.focus(ring);
+    }
     bar.at = [g.at.x, g.at.y];
     bar.width = Some(g.at.w);
     bar.page = g.page;
