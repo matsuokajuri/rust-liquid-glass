@@ -15,6 +15,7 @@ use liquid_glass::view::Rgb;
 use serde_json::Value;
 
 use crate::common::{Check, Trace, n};
+use crate::pixels::Shots;
 
 /// A piece of the page: its box, opacity, blur and brightness.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -350,8 +351,14 @@ pub fn run(
     let spot = log.iter().find(|l| l[1] == "pointermove");
     let start = spot.map_or([5.0; 2], |_| [5.0; 2]);
     engine.pointer(start);
+    let mut shots = Shots::beside(path, engine.dpr);
     for i in 0..500 {
-        frame(&mut engine, &mut parts, first - f64::from(500 - i) * 0.011);
+        let now = first - f64::from(500 - i) * 0.011;
+        let moving = frame(&mut engine, &mut parts, now);
+        // (As long as a picture of the surroundings takes to come and to fade in.)
+        if let Some(shots) = shots.as_mut().filter(|_| i >= 380) {
+            shots.frame(painted(&parts, &engine), &engine, now, moving, None);
+        }
     }
     let mut out = Outcome {
         draws: Check::default(),
@@ -372,12 +379,14 @@ pub fn run(
         let entry = l.as_array().map_or(&[][..], Vec::as_slice);
         match kind {
             "tick" => {
-                frame(&mut engine, &mut parts, ms / 1000.0);
-                let mut scene = Scene::default();
-                for p in &parts {
-                    p.paint(&engine, &mut scene);
-                }
+                let moving = frame(&mut engine, &mut parts, ms / 1000.0);
+                let scene = painted(&parts, &engine);
                 shown = flat(&scene, &pictures);
+                if let Some(shots) = &mut shots {
+                    let rest = log[i + 1..].iter().take_while(|l| l[1] != "tick");
+                    let shot = rest.filter(|l| l[1] == "shot").find_map(|l| l[2].as_str());
+                    shots.frame(scene, &engine, ms / 1000.0, moving, shot);
+                }
             }
             "pointermove" | "pointerdown" | "pointerup" => {
                 let at = [n(&l[2]), n(&l[3])];
@@ -449,6 +458,9 @@ pub fn run(
             _ => {}
         }
     }
+    if let Some(shots) = &shots {
+        shots.report();
+    }
     out
 }
 
@@ -468,12 +480,20 @@ fn key(name: &str) -> Option<Key> {
     })
 }
 
-fn frame(engine: &mut Engine, parts: &mut [Box<dyn Part>], now: f64) {
+fn painted(parts: &[Box<dyn Part>], engine: &Engine) -> Scene {
+    let mut scene = Scene::default();
+    for p in parts {
+        p.paint(engine, &mut scene);
+    }
+    scene
+}
+
+fn frame(engine: &mut Engine, parts: &mut [Box<dyn Part>], now: f64) -> bool {
     let mut all: Vec<&mut dyn Component> = parts
         .iter_mut()
         .map(|p| p.as_mut() as &mut dyn Component)
         .collect();
-    engine.frame_with(now, &mut all);
+    engine.frame_with(now, &mut all)
 }
 
 fn compare(

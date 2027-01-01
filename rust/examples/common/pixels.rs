@@ -44,18 +44,49 @@ impl Shots {
         let mut painter = Painter::new(&gpu.device, &gpu.queue);
         let (size, rgba) = load(&format!("{folder}/behind.png"));
         let behind = painter.picture(size, &rgba);
-        Some(Self { gpu, painter, folder, behind, size, dpr, bare: true, found: Vec::new() })
+        Some(Self {
+            gpu,
+            painter,
+            folder,
+            behind,
+            size,
+            dpr,
+            bare: true,
+            found: Vec::new(),
+        })
     }
 
     /// Paints a frame at `now` (seconds); with the name of a shot it is held against it.
-    pub fn frame(&mut self, mut scene: Scene, engine: &Engine, now: f64, moving: bool, shot: Option<&str>) {
+    pub fn frame(
+        &mut self,
+        mut scene: Scene,
+        engine: &Engine,
+        now: f64,
+        moving: bool,
+        shot: Option<&str>,
+    ) {
         if self.bare {
-            scene.items.retain(|i| !matches!(i, Item::Ink(..) | Item::Stroke { .. } | Item::Picture(..)));
+            scene
+                .items
+                .retain(|i| !matches!(i, Item::Ink(..) | Item::Stroke { .. } | Item::Picture(..)));
         }
-        let all = Rect::new(0.0, 0.0, f64::from(self.size[0]) / self.dpr, f64::from(self.size[1]) / self.dpr);
+        let all = Rect::new(
+            0.0,
+            0.0,
+            f64::from(self.size[0]) / self.dpr,
+            f64::from(self.size[1]) / self.dpr,
+        );
         scene.items.insert(0, Item::Picture(self.behind, all));
         // (A browser whose dpr is emulated puts its boxes on whole CSS px.)
-        let frame = Frame { scene: &scene, engine, now, moving, size: self.size, dpr: self.dpr, grid: 1.0 };
+        let frame = Frame {
+            scene: &scene,
+            engine,
+            now,
+            moving,
+            size: self.size,
+            dpr: self.dpr,
+            grid: 1.0,
+        };
         self.painter.paint_page(&frame);
         let Some(name) = shot else { return };
         let (size, ours) = self.gpu.read(self.painter.page().expect("a page"));
@@ -64,10 +95,18 @@ impl Shots {
         let near = self.near(&scene, engine);
         let mut diff = vec![0u8; ours.len()];
         let (mut sum, mut most, mut off, mut count) = (0u64, 0u8, 0u64, 0u64);
-        for (i, ((a, b), d)) in ours.chunks(4).zip(theirs.chunks(4)).zip(diff.chunks_mut(4)).enumerate() {
+        for (i, ((a, b), d)) in ours
+            .chunks(4)
+            .zip(theirs.chunks(4))
+            .zip(diff.chunks_mut(4))
+            .enumerate()
+        {
             let (x, y) = (i as u32 % size[0], i as u32 / size[0]);
             d[3] = 255;
-            if !near.iter().any(|r| x >= r[0] && x < r[2] && y >= r[1] && y < r[3]) {
+            if !near
+                .iter()
+                .any(|r| x >= r[0] && x < r[2] && y >= r[1] && y < r[3])
+            {
                 continue;
             }
             count += 1;
@@ -82,7 +121,12 @@ impl Shots {
             off += u64::from(here > 4);
         }
         let count = count.max(1) as f64;
-        self.found.push(Found { name: name.to_owned(), mean: sum as f64 / 3.0 / count, most, off: off as f64 / count });
+        self.found.push(Found {
+            name: name.to_owned(),
+            mean: sum as f64 / 3.0 / count,
+            most,
+            off: off as f64 / count,
+        });
         let stem = name.trim_end_matches(".png");
         let out = format!("{}/ours", self.folder);
         std::fs::create_dir_all(&out).expect("a folder");
@@ -98,22 +142,52 @@ impl Shots {
             let to = |v: f64, most: u32| ((v * self.dpr).max(0.0) as u32).min(most);
             let [x, y] = m.screen;
             let [w, h] = self.size;
-            Some([to(x - half[0], w), to(y - half[1], h), to(x + half[0], w), to(y + half[1], h)])
+            Some([
+                to(x - half[0], w),
+                to(y - half[1], h),
+                to(x + half[0], w),
+                to(y + half[1], h),
+            ])
         };
-        scene.items.iter().filter_map(|i| if let Item::Glass(id) = i { of(id) } else { None }).collect()
+        scene
+            .items
+            .iter()
+            .filter_map(|i| {
+                if let Item::Glass(id) = i {
+                    of(id)
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
 
     pub fn report(&self) {
         let n = self.found.len().max(1) as f64;
         let mean = self.found.iter().map(|f| f.mean).sum::<f64>() / n;
-        println!("{} pictures: mean difference {mean:.3} of 255 around the glass", self.found.len());
+        println!(
+            "{} pictures: mean difference {mean:.3} of 255 around the glass",
+            self.found.len()
+        );
         let mut all: Vec<_> = self.found.iter().collect();
         all.sort_by(|a, b| b.mean.total_cmp(&a.mean));
         for f in all.iter().take(5) {
-            println!("  {}: mean {:.3}, largest {}, {:.2} % off by more than 4", f.name, f.mean, f.most, f.off * 100.0);
+            println!(
+                "  {}: mean {:.3}, largest {}, {:.2} % off by more than 4",
+                f.name,
+                f.mean,
+                f.most,
+                f.off * 100.0
+            );
         }
         if let Some(f) = self.found.first() {
-            println!("  the first, {}: mean {:.3}, largest {}, {:.2} % off by more than 4", f.name, f.mean, f.most, f.off * 100.0);
+            println!(
+                "  the first, {}: mean {:.3}, largest {}, {:.2} % off by more than 4",
+                f.name,
+                f.mean,
+                f.most,
+                f.off * 100.0
+            );
         }
     }
 }

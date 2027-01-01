@@ -408,7 +408,7 @@ impl Component for GlassActionButton {
                         text[1] + 2.0 * ROOM,
                     );
                     let edge = |angle: f64, long: f64| Group {
-                        mask: Some((label, fade(angle, long))),
+                        mask: vec![(label, fade(angle, long))],
                         ..Group::default()
                     };
                     let across = Group {
