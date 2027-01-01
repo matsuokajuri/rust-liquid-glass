@@ -899,6 +899,13 @@ impl Sweep {
         }
     }
 
+    /// The canvas of the wave or the band as it was last drawn (premultiplied, `Rgba8Unorm`), and the pictures it read, each
+    /// sharp, and its near and far blurred copies. To be looked at, for a comparison.
+    pub fn seen(&self) -> (Option<wgpu::Texture>, Vec<[wgpu::Texture; 3]>) {
+        let kit = self.kit.lock().unwrap_or_else(PoisonError::into_inner);
+        kit.as_ref().map(Kit::seen).unwrap_or_default()
+    }
+
     fn finish(&mut self, engine: &mut Engine) {
         if let Some(turn) = self.turn.take()
             && let Some(lean) = turn.lean
@@ -1722,5 +1729,286 @@ impl Component for Sweep {
             sheets,
         };
         scene.within(Owner::Skip, |s| s.items.push(Item::Own(Rc::new(shown))));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::components::Key;
+
+    const BUTTON: Control = Control {
+        place: Place {
+            at: Rect::new(660.0, 420.0, 120.0, 48.0),
+            radius: 24.0,
+        },
+        slide: false,
+        thumb: None,
+        room: None,
+    };
+
+    fn page() -> (Engine, Sweep) {
+        let mut engine = Engine::default();
+        (engine.window, engine.dpr) = ([1440.0, 900.0], 1.5);
+        (engine, Sweep::default())
+    }
+
+    fn step(engine: &mut Engine, sweep: &mut Sweep, now: f64) -> bool {
+        let going = sweep.step(
+            Tick {
+                now,
+                dt: 0.01,
+                still: false,
+            },
+            engine,
+        );
+        engine.gather.step(now, engine.window);
+        going
+    }
+
+    /// Runs on until the page is asked for, and says when.
+    fn asked(engine: &mut Engine, sweep: &mut Sweep, mut now: f64) -> f64 {
+        for _ in 0..1000 {
+            now += 0.01;
+            step(engine, sweep, now);
+            if sweep.asks() {
+                return now;
+            }
+        }
+        panic!("the page was never asked for");
+    }
+
+    fn begun(from: Side, tune: Option<Numbers>) -> (Engine, Sweep, f64) {
+        let (mut engine, mut sweep) = page();
+        let call = sweep_from(&BUTTON, from, engine.window, 0.0);
+        assert!(sweep.play(&mut engine, 0.0, call, tune));
+        sweep.done(0.0);
+        let now = asked(&mut engine, &mut sweep, 0.0);
+        (engine, sweep, now)
+    }
+
+    #[test]
+    fn a_turn_asks_for_the_page_once_cuts_the_old_one_and_ends() {
+        for from in [
+            Side::Top,
+            Side::Bottom,
+            Side::Left,
+            Side::Right,
+            Side::Center,
+        ] {
+            for look in [Look::Wave, Look::Band] {
+                let tune = Numbers {
+                    look,
+                    ..Numbers::default()
+                };
+                let (mut engine, mut sweep, mut now) = begun(from, Some(tune));
+                assert!(!sweep.asks() && sweep.over() && sweep.busy());
+                assert_eq!(sweep.holds(), from == Side::Center);
+                sweep.turned(&mut engine, now, Picture::Painted);
+                let (mut cut, mut alone) = (0, 0);
+                loop {
+                    now += 0.01;
+                    if !step(&mut engine, &mut sweep, now) {
+                        break;
+                    }
+                    assert!(now < 20.0, "{from:?} {look:?} never ends");
+                    cut += usize::from(sweep.cut().is_some());
+                    alone += usize::from(!sweep.over());
+                }
+                assert!(cut > 10 && alone > 10, "{from:?} {look:?}: {cut} {alone}");
+                assert!(!sweep.playing() && !sweep.busy() && engine.gather.field().is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_plays_without_motion_or_room_or_over_another() {
+        let (mut engine, mut sweep) = page();
+        let call = sweep_from(&BUTTON, Side::Top, engine.window, 0.0);
+        let lost = Call {
+            at: [f64::NAN, 0.0],
+            ..call.clone()
+        };
+        assert!(!sweep.play(&mut engine, 0.0, lost, None));
+        engine.still = true;
+        assert!(!sweep.play(&mut engine, 0.0, call.clone(), None));
+        engine.still = false;
+        engine.window = [0.0, 900.0];
+        assert!(!sweep.play(&mut engine, 0.0, call.clone(), None));
+
+        // Called again midway: the first goes on as it was, and is not asked for the page twice.
+        let (mut engine, mut sweep, mut now) = begun(Side::Top, None);
+        sweep.turned(&mut engine, now, Picture::Painted);
+        for _ in 0..90 {
+            now += 0.01;
+            step(&mut engine, &mut sweep, now);
+        }
+        let was = *sweep.wave().unwrap().0;
+        assert!(!sweep.play(&mut engine, now, call, None));
+        step(&mut engine, &mut sweep, now);
+        assert_eq!(was, *sweep.wave().unwrap().0);
+        assert!(sweep.over() && !sweep.asks());
+    }
+
+    #[test]
+    fn a_press_lets_the_new_page_through_and_the_wave_goes_on() {
+        let (mut engine, mut sweep, mut now) = begun(Side::Left, None);
+        let press = Event::Down([10.0, 10.0]);
+        assert!(
+            !sweep.event(&press, &mut engine),
+            "the page has not turned yet"
+        );
+        sweep.turned(&mut engine, now, Picture::Painted);
+        now += 0.3;
+        step(&mut engine, &mut sweep, now);
+        assert!(!sweep.event(&Event::Move([10.0, 10.0]), &mut engine));
+        let lifted = Event::Key {
+            key: Key::Enter,
+            down: false,
+            shift: false,
+        };
+        assert!(!sweep.event(&lifted, &mut engine) && sweep.over());
+        assert!(sweep.event(&press, &mut engine));
+        assert!(!sweep.over() && !sweep.busy());
+        now += 0.01;
+        assert!(step(&mut engine, &mut sweep, now));
+        let (wave, ..) = sweep.wave().unwrap();
+        assert_eq!((wave.uSame, wave.uRelease), (1.0, 0.0));
+    }
+
+    #[test]
+    fn a_page_that_comes_late_is_crossed_alone() {
+        let (mut engine, mut sweep, mut now) = begun(Side::Bottom, None);
+        now += 0.19;
+        step(&mut engine, &mut sweep, now);
+        assert!(
+            sweep.over(),
+            "it is waited for, under the old one's picture"
+        );
+        now += 0.02;
+        step(&mut engine, &mut sweep, now);
+        assert!(!sweep.over());
+        sweep.turned(&mut engine, now, Picture::Painted);
+        now += 0.01;
+        step(&mut engine, &mut sweep, now);
+        assert!(sweep.wave().is_none());
+        now += 0.01;
+        step(&mut engine, &mut sweep, now);
+        assert_eq!(sweep.wave().unwrap().0.uSame, 1.0);
+    }
+
+    #[test]
+    fn work_that_fails_turns_nothing() {
+        let (mut engine, mut sweep) = page();
+        let call = sweep_from(&BUTTON, Side::Center, engine.window, 0.0);
+        let tune = Numbers {
+            look: Look::Band,
+            ..Numbers::default()
+        };
+        assert!(sweep.play(&mut engine, 0.0, call, Some(tune)));
+        step(&mut engine, &mut sweep, 0.5);
+        assert!(
+            engine.gather.field().is_some(),
+            "the page leans in while it waits"
+        );
+        sweep.failed(&mut engine);
+        assert!(!sweep.playing() && !sweep.asks() && engine.gather.field().is_none());
+        // None of this is for anyone.
+        sweep.done(1.0);
+        sweep.turned(&mut engine, 1.0, Picture::Painted);
+        sweep.place(None);
+        assert!(!step(&mut engine, &mut sweep, 1.0));
+    }
+
+    #[test]
+    fn a_slide_leans_the_page_and_hands_it_over() {
+        let (mut engine, mut sweep) = page();
+        let slide = Control {
+            slide: true,
+            ..BUTTON
+        };
+        let mut now = 0.0;
+        let mut pull = |sweep: &mut Sweep, engine: &mut Engine, along, down| {
+            now += 0.01;
+            let leans = sweep.drag(engine, now, &slide, Side::Center, 0.0, along, down);
+            engine.gather.step(now, engine.window);
+            leans
+        };
+        assert!(!pull(&mut sweep, &mut engine, 0.0, false));
+        assert!(
+            pull(&mut sweep, &mut engine, 0.0, true),
+            "held: it is watched"
+        );
+        assert!(engine.gather.field().is_none(), "the thumb has not moved");
+        assert!(pull(&mut sweep, &mut engine, 0.9, true));
+        let gather = engine.gather.uniforms().unwrap().uGather;
+        assert!((f64::from(gather) - 0.2 * 0.9_f64.powi(3)).abs() < 1e-6);
+        // Let go early: back with the thumb, and then the page is the page again.
+        assert!(pull(&mut sweep, &mut engine, 0.4, false));
+        assert!(!pull(&mut sweep, &mut engine, 0.0, false));
+        assert!(engine.gather.field().is_none());
+        // To the end: the sweep goes on from there, and is struck at once.
+        pull(&mut sweep, &mut engine, 0.5, true);
+        pull(&mut sweep, &mut engine, 1.0, true);
+        let call = sweep_from(&slide, Side::Center, engine.window, 0.0);
+        assert_eq!(call.at, [780.0 - 24.0, 444.0]);
+        assert!(sweep.play(&mut engine, now, call, None));
+        assert!(!sweep.drag(&mut engine, now, &slide, Side::Center, 0.0, 1.0, false));
+        step(&mut engine, &mut sweep, now + 0.01);
+        assert!(engine.gather.uniforms().unwrap().uGather >= 0.2);
+    }
+
+    #[test]
+    fn what_was_pressed_goes_in_with_the_page() {
+        let (mut engine, mut sweep) = page();
+        let call = sweep_from(&BUTTON, Side::Center, engine.window, 0.0);
+        let tune = Numbers {
+            look: Look::Band,
+            sink: 1.0,
+            ..Numbers::default()
+        };
+        assert!(sweep.play(&mut engine, 0.0, call, Some(tune)));
+        assert_eq!(sweep.sunk().0[0], 1.0);
+        step(&mut engine, &mut sweep, 1.5);
+        let Matrix([small, ..]) = sweep.sunk();
+        assert_eq!(small, fixed(1.0 / (1.0 + 0.16 * 1.35), 1e4));
+        assert_eq!(
+            sweep.sunk().map([720.0, 444.0]).map(f64::round),
+            [720.0, 444.0]
+        );
+        // The ring is drawn around it as it is now.
+        let around = sweep.band().unwrap().uUnder;
+        assert!((around[2] - (60.0 * 1.5 * small) as f32).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_light_page_has_a_fainter_wave() {
+        assert!(on_light([1.0; 3]) && !on_light([0.5; 3]) && !on_light([0.03, 0.04, 0.05]));
+        let (mut engine, mut sweep) = page();
+        let call = Call {
+            ground: [1.0; 3],
+            ..sweep_from(&BUTTON, Side::Top, engine.window, 0.0)
+        };
+        assert!(sweep.play(&mut engine, 0.0, call, None));
+        sweep.done(0.0);
+        let now = asked(&mut engine, &mut sweep, 0.0);
+        sweep.turned(&mut engine, now, Picture::Painted);
+        step(&mut engine, &mut sweep, now + 0.5);
+        let (u, ..) = sweep.wave().unwrap();
+        assert_eq!((u.uLight, u.uStrength), (1.0, (0.92 * 0.6) as f32));
+    }
+
+    #[test]
+    fn a_veil_runs_from_nothing_to_whole_along_the_bands_curve() {
+        let (veil, [length, crest]) = veil_of(1, 50.0, 900.0, 100.0, 0.5, false, false);
+        assert_eq!(veil.texels.len(), (veil.size[0] * veil.size[1]) as usize);
+        assert_eq!((length, crest), (f64::from(veil.size[1]) * 4.0, 150.0));
+        let at = |x: usize, y: usize| veil.texels[y * 96 + x];
+        assert_eq!(
+            (at(48, 0), at(48, 62)),
+            (0, 255),
+            "in the middle, the crest is furthest on"
+        );
+        assert!(at(48, 30) < at(0, 30), "its ends trail it");
     }
 }

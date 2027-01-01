@@ -441,6 +441,14 @@ impl Kit {
         self.gpu == *gpu && self.format == format
     }
 
+    /// The canvas of the wave or the band as it was last drawn, and the pictures it read: the screen ahead of the
+    /// wave and the one behind it, each sharp, and its near and far blurred copies.
+    pub(super) fn seen(&self) -> (Option<wgpu::Texture>, Vec<[wgpu::Texture; 3]>) {
+        let screens = self.screens.iter().flatten();
+        let three = |it: &Taken| [it.sharp.clone(), it.near.clone(), it.far.clone()];
+        (self.canvas.clone(), screens.map(three).collect())
+    }
+
     /// What a turn is drawn with is as large as the screen, several times over. Nobody sees it once the page has turned.
     pub(super) fn let_go(&mut self) {
         (self.old, self.lean, self.canvas, self.veil) = (None, None, None, None);

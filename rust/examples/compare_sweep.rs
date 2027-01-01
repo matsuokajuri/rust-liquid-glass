@@ -17,8 +17,10 @@ use liquid_glass::components::sweep::{
 };
 use liquid_glass::components::{Component as _, Event};
 use liquid_glass::engine::Engine;
-use liquid_glass::scene::Rect;
+use liquid_glass::painter::{Frame, Painter};
+use liquid_glass::scene::{Item, Rect, Scene};
 use serde_json::Value;
+use wgpu::util::DeviceExt as _;
 
 fn n(v: &Value) -> f64 {
     v.as_f64().unwrap_or(0.0)
@@ -214,6 +216,7 @@ struct Replay {
     frames: BTreeMap<&'static str, usize>,
     before: Picture,
     after: Picture,
+    seen: Option<Seen>,
 }
 
 impl Replay {
@@ -258,6 +261,7 @@ impl Replay {
             frames: BTreeMap::new(),
             before: Picture::Painted,
             after: Picture::Painted,
+            seen: None,
             told,
         }
     }
@@ -317,7 +321,12 @@ impl Replay {
         match e[1].as_str().unwrap_or("") {
             "done" => self.sweep.done(now),
             "failed" => self.sweep.failed(&mut self.engine),
-            "ready" if !slow => self.sweep.turned(&mut self.engine, now, self.after.clone()),
+            "ready" if !slow => {
+                if let Some(seen) = &mut self.seen {
+                    seen.changed = true;
+                }
+                self.sweep.turned(&mut self.engine, now, self.after.clone());
+            }
             "changed" => self.sweep.turned(&mut self.engine, now, self.after.clone()),
             "input" => {
                 let _ = self.sweep.event(&Event::Down([1.0, 1.0]), &mut self.engine);
@@ -544,6 +553,281 @@ impl Replay {
     }
 }
 
+/// Draws the frames a recording has pictures of: with the website's own pictures of its two pages for the wave to bend, over
+/// screenshots of them, and compares what comes out with the website's canvas and with its screenshots.
+struct Seen {
+    gpu: wgpu::Device,
+    queue: wgpu::Queue,
+    painter: Painter,
+    folder: std::path::PathBuf,
+    /// The page before and after, as the browser showed it, and which of the two is there.
+    pages: [u32; 2],
+    changed: bool,
+    size: [u32; 2],
+    /// The offsets from the call at which there are pictures.
+    times: Vec<f64>,
+}
+
+fn png_of(path: &std::path::Path) -> ([u32; 2], Vec<u8>) {
+    let file = std::io::BufReader::new(std::fs::File::open(path).expect("a screenshot"));
+    let mut reader = png::Decoder::new(file).read_info().expect("a PNG");
+    let mut data = vec![0; reader.output_buffer_size().expect("its size")];
+    let info = reader.next_frame(&mut data).expect("its pixels");
+    data.truncate(info.buffer_size());
+    let data = match info.color_type {
+        png::ColorType::Rgba => data,
+        _ => data
+            .chunks_exact(3)
+            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .collect(),
+    };
+    ([info.width, info.height], data)
+}
+
+fn png_to(path: &std::path::Path, [w, h]: [u32; 2], rgba: &[u8]) {
+    let file = std::io::BufWriter::new(std::fs::File::create(path).expect("a file"));
+    let mut encoder = png::Encoder::new(file, w, h);
+    encoder.set_color(png::ColorType::Rgba);
+    let mut writer = encoder.write_header().expect("its head");
+    writer.write_image_data(rgba).expect("its pixels");
+}
+
+impl Seen {
+    fn new(path: &str, told: &Value) -> Option<Self> {
+        let times: Vec<f64> = told["px"].as_array()?.iter().map(n).collect();
+        let folder = std::path::Path::new(path).with_extension("");
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            ..Default::default()
+        }))
+        .ok()?;
+        let (gpu, queue) = pollster::block_on(adapter.request_device(&Default::default())).ok()?;
+        let mut painter = Painter::new(&gpu, &queue);
+        let mut size = [0; 2];
+        let pages = ["before.png", "after.png"].map(|name| {
+            let (of, data) = png_of(&folder.join(name));
+            size = of;
+            painter.picture(of, &data)
+        });
+        Some(Self {
+            gpu,
+            queue,
+            painter,
+            folder,
+            pages,
+            changed: false,
+            size,
+            times,
+        })
+    }
+
+    /// A picture the website gave its shader, as the page it is of: turned back where it was taken in a mirror.
+    fn given(&self, told: &Value, mirror: [bool; 2]) -> Option<Picture> {
+        let level = &told["levels"][0];
+        let (w, h) = (n(&level[0]) as u32, n(&level[1]) as u32);
+        let data = std::fs::read(self.folder.join(format!("{}.rgba", level[2].as_str()?))).ok()?;
+        let turned: Vec<u8> = (0..h)
+            .flat_map(|y| {
+                (0..w).map(move |x| {
+                    (
+                        if mirror[0] { w - 1 - x } else { x },
+                        if mirror[1] { h - 1 - y } else { y },
+                    )
+                })
+            })
+            .flat_map(|(x, y)| {
+                let i = ((y * w + x) * 4) as usize;
+                [data[i], data[i + 1], data[i + 2], data[i + 3]]
+            })
+            .collect();
+        let texture = self.gpu.create_texture_with_data(
+            &self.queue,
+            &wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            Default::default(),
+            &turned,
+        );
+        Some(Picture::View(texture.create_view(&Default::default())))
+    }
+
+    fn read(&self, texture: &wgpu::Texture, level: u32) -> ([u32; 2], Vec<u8>) {
+        let [w, h] = [texture.width(), texture.height()].map(|v| (v >> level).max(1));
+        let row = (w * 4).next_multiple_of(256);
+        let buffer = self.gpu.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: u64::from(row * h),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut on = self.gpu.create_command_encoder(&Default::default());
+        on.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                mip_level: level,
+                ..texture.as_image_copy()
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit([on.finish()]);
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |r| r.expect("the pixels"));
+        self.gpu
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("the GPU");
+        let data = buffer.slice(..).get_mapped_range().expect("the pixels");
+        let data = data
+            .chunks(row as usize)
+            .flat_map(|r| &r[..(w * 4) as usize])
+            .copied()
+            .collect();
+        ([w, h], data)
+    }
+
+    fn frame(&mut self, engine: &Engine, sweep: &Sweep, now: f64, since: f64, draws: &[&Value]) {
+        let [w, h] = engine.window;
+        let mut scene = Scene::default();
+        scene.items.push(Item::Picture(
+            self.pages[usize::from(self.changed)],
+            Rect::new(0.0, 0.0, w, h),
+        ));
+        sweep.paint(engine, &mut scene);
+        self.painter.paint_page(&Frame {
+            scene: &scene,
+            engine,
+            now,
+            moving: true,
+            size: self.size,
+            dpr: engine.dpr,
+        });
+        if !self.times.iter().any(|t| (t - since).abs() < 0.5) {
+            return;
+        }
+        let (canvas, screens) = sweep.seen();
+        let of = |kind: &str| {
+            draws
+                .iter()
+                .map(|e| &e[2])
+                .find(move |e| e["k"] == kind && e["out"].is_string() && e["sc"].is_null())
+        };
+        let file = |name: &Value| {
+            std::fs::read(
+                self.folder
+                    .join(format!("{}.rgba", name.as_str().unwrap_or(""))),
+            )
+            .unwrap_or_default()
+        };
+        if let (Some(theirs), Some(canvas)) = (of("dots").or(of("main")).or(of("band")), &canvas) {
+            let (size, ours) = self.read(canvas, 0);
+            // (WebGL counts its rows from the bottom.)
+            let theirs: Vec<u8> = file(&theirs["out"])
+                .chunks(size[0] as usize * 4)
+                .rev()
+                .flatten()
+                .copied()
+                .collect();
+            report(&format!("{since} the canvas"), &theirs, &ours);
+        }
+        if let Some(main) = of("main") {
+            for (i, names) in [["uC0", "uC1", "uC2"], ["uR0", "uR1", "uR2"]]
+                .iter()
+                .enumerate()
+            {
+                let Some(ours) = screens.get(i) else { continue };
+                for (name, ours) in names.iter().zip(ours) {
+                    for (level, theirs) in main["t"][name]["levels"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .enumerate()
+                        .take(5)
+                    {
+                        let (_, ours) = self.read(ours, level as u32);
+                        report(
+                            &format!("{since} {name} level {level}"),
+                            &file(&theirs[2]),
+                            &ours,
+                        );
+                    }
+                }
+            }
+        }
+        let page = self.painter.page().expect("the page");
+        let (size, ours) = self.read(page, 0);
+        let (_, theirs) = png_of(&self.folder.join(format!("{since}.png")));
+        report(&format!("{since} the screen"), &theirs, &ours);
+        png_to(&self.folder.join(format!("{since}-ours.png")), size, &ours);
+        let apart: Vec<u8> = theirs
+            .chunks_exact(4)
+            .zip(ours.chunks_exact(4))
+            .flat_map(|(a, b)| {
+                [
+                    a[0].abs_diff(b[0]),
+                    a[1].abs_diff(b[1]),
+                    a[2].abs_diff(b[2]),
+                ]
+                .map(|d| d.saturating_mul(20))
+                .into_iter()
+                .chain([255])
+            })
+            .collect();
+        png_to(
+            &self.folder.join(format!("{since}-apart.png")),
+            size,
+            &apart,
+        );
+    }
+}
+
+/// How far two pictures are apart, in steps of 255.
+fn report(what: &str, theirs: &[u8], ours: &[u8]) {
+    if theirs.len() != ours.len() || theirs.is_empty() {
+        println!("    {what}: {} and {} bytes", theirs.len(), ours.len());
+        return;
+    }
+    let (mut most, mut sum, mut over) = (0, 0_u64, [0_usize; 3]);
+    for (a, b) in theirs.chunks_exact(4).zip(ours.chunks_exact(4)) {
+        let d = (0..4).map(|i| a[i].abs_diff(b[i])).max().unwrap_or(0);
+        most = most.max(d);
+        sum += u64::from(d);
+        for (count, limit) in over.iter_mut().zip([0, 1, 4]) {
+            *count += usize::from(d > limit);
+        }
+    }
+    let all = theirs.len() / 4;
+    println!(
+        "    {what}: at most {most}, {:.5} on average; {} of {all} px differ, {} by more than 1, {} by more than 4",
+        sum as f64 / all as f64,
+        over[0],
+        over[1],
+        over[2]
+    );
+}
+
 fn points(check: &mut Check, ms: f64, theirs: &[[f64; 2]], ours: &[[f64; 2]], allowed: f64) {
     check.number(
         ms,
@@ -559,11 +843,33 @@ fn points(check: &mut Check, ms: f64, theirs: &[[f64; 2]], ours: &[[f64; 2]], al
     }
 }
 
+impl Replay {
+    /// The website's own pictures of its two pages, if they have been recorded.
+    fn look(&mut self, path: &str, log: &[Value]) {
+        let Some(seen) = Seen::new(path, &self.told) else {
+            return;
+        };
+        let from = side(&self.told["from"]);
+        let mirror = [from == Some(Side::Right), from == Some(Side::Top)];
+        let first = log
+            .iter()
+            .filter(|e| e[1] == "gl" && e[2]["k"] == "main")
+            .find(|e| e[2]["t"]["uC0"].is_object());
+        if let Some(first) = first {
+            let t = &first[2]["t"];
+            self.before = seen.given(&t["uC0"], mirror).unwrap_or_default();
+            self.after = seen.given(&t["uR0"], mirror).unwrap_or_default();
+        }
+        self.seen = Some(seen);
+    }
+}
+
 fn replay(path: &str) -> Replay {
     let data: Value =
         serde_json::from_str(&std::fs::read_to_string(path).expect("the recording")).expect("JSON");
     let log = data["log"].as_array().expect("log");
     let mut it = Replay::new(&data);
+    it.look(path, log);
     let called = it.told["called"].as_f64().unwrap_or(f64::INFINITY);
     let (mut draws, mut waiting): (Vec<&Value>, Vec<&Value>) = (Vec::new(), Vec::new());
     for e in log {
@@ -586,6 +892,15 @@ fn replay(path: &str) -> Replay {
         }
         let turning = now.iter().any(|e| e[1] == "vt");
         it.frame(ms, &draws, &e[2], turning);
+        if let Some(seen) = it.seen.as_mut().filter(|_| it.called) {
+            seen.frame(
+                &it.engine,
+                &it.sweep,
+                ms / 1000.0,
+                (ms - called).round(),
+                &draws,
+            );
+        }
         for e in &now {
             it.event(e);
         }
