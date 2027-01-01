@@ -157,6 +157,9 @@ pub struct GlassTabs {
     focus: Option<(usize, bool)>,
     /// The pointer went down on the track, and on which of its options: let go there too it is a click.
     pressed: Option<Option<usize>>,
+    /// The lens is drawn for the first time on this frame: what its rim mirrors was pictured just before, with the
+    /// highlight still there.
+    opens: bool,
     /// The last change came by a key, which is pressed often: the lens is there at once.
     by_key: bool,
     /// What a label under the lens looks like, as last read, and when it is to be read again.
@@ -195,6 +198,7 @@ impl GlassTabs {
             entered: false,
             focus: None,
             pressed: None,
+            opens: false,
             by_key: false,
             selected_ink: 0.0,
             read_at: Vec::new(),
@@ -667,9 +671,11 @@ impl Component for GlassTabs {
     }
 
     fn shape(&mut self, engine: &mut Engine) {
+        let was = self.motion.moving();
         if let Some(view) = engine.views.get_mut(&self.lens) {
             view.lens = self.motion.lens();
         }
+        self.opens = !was && self.motion.moving();
         self.recolor(false);
         if self.read_at.iter().any(|at| *at <= self.now) {
             self.read_at.retain(|at| *at > self.now);
@@ -699,27 +705,38 @@ impl Component for GlassTabs {
                 }
                 s.fill(at, round, self.track_color());
             }
-            for (i, r) in self.option_rects().iter().enumerate() {
-                let of = Rect::new(at.x + r.x, at.y + r.y, r.w, r.h);
-                let pill = r.w.min(r.h) / 2.0;
-                if self.focus == Some((i, true)) {
-                    s.items.push(Item::Shadow {
-                        of,
-                        corners: [pill; 4],
-                        by: [0.0; 2],
-                        blur: 0.0,
-                        spread: 2.0,
-                        color: RING,
-                        inset: false,
-                    });
-                }
-                if self.value == Some(i) {
-                    let [red, green, blue, a] = self.highlight_color();
-                    let color = [red, green, blue, a * self.motion.highlight()];
-                    s.fill(of, self.highlight_corners.unwrap_or(pill).min(pill), color);
-                }
+            let of = |r: &Rect| Rect::new(at.x + r.x, at.y + r.y, r.w, r.h);
+            let pill = |r: &Rect| r.w.min(r.h) / 2.0;
+            let all = self.option_rects();
+            if let Some(r) = self.focus.filter(|f| f.1).and_then(|f| all.get(f.0)) {
+                s.items.push(Item::Shadow {
+                    of: of(r),
+                    corners: [pill(r); 4],
+                    by: [0.0; 2],
+                    blur: 0.0,
+                    spread: 2.0,
+                    color: RING,
+                    inset: false,
+                });
             }
-            self.labels(self.at, |i| self.ink[i].light.value(self.now), s);
+            let chosen = self.value.and_then(|i| all.get(i));
+            let options = |s: &mut Scene, share: f64, ink: &dyn Fn(usize) -> f64| {
+                if let Some(r) = chosen {
+                    let [red, green, blue, a] = self.highlight_color();
+                    let round = self.highlight_corners.map_or(pill(r), |c| c.min(pill(r)));
+                    s.fill(of(r), round, [red, green, blue, a * share]);
+                }
+                self.labels(self.at, ink, s);
+            };
+            let (share, ink) = (self.motion.highlight(), |i: usize| {
+                self.ink[i].light.value(self.now)
+            });
+            if self.opens {
+                s.within(Owner::Gone, |s| options(s, 1.0, &|i| self.ink[i].seen));
+                s.within(Owner::Skip, |s| options(s, share, &ink));
+            } else {
+                options(s, share, &ink);
+            }
             s.within(Owner::Host(self.lens), |s| s.glass(self.lens));
         });
         let drawn = engine.views.get(&self.lens).and_then(|v| v.lens.as_ref());
@@ -861,6 +878,24 @@ mod tests {
         assert_eq!(t.focused(), Some(2));
         t.event(&Event::Up(at(&t, 1)), &mut e);
         assert_eq!((t.value(), t.focused()), (Some(0), Some(0)));
+    }
+
+    /// The flat highlight goes as the lens comes, but what the lens mirrors on its first frame was pictured before that.
+    #[test]
+    fn the_first_picture_still_has_the_highlight() {
+        let (mut t, mut e) = tabs(&[]);
+        t.set_value(Some(3), false);
+        let gone = (0..90)
+            .map(|i| {
+                run(&mut t, &mut e, 1.0 + f64::from(i) / 60.0, 1);
+                let mut scene = Scene::default();
+                t.paint(&e, &mut scene);
+                let of = |i: &&Item| matches!(i, Item::Enter(Owner::Gone));
+                scene.items.iter().filter(of).count()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(gone.iter().sum::<usize>(), 1);
+        assert!(gone[..3].contains(&1));
     }
 
     /// Dragged, the lens chooses what it is over when it is let go of, and what it passed is not chosen.

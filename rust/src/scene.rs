@@ -259,6 +259,9 @@ pub enum Owner {
     Host(Id),
     /// `data-glass-skip`: in no glass's picture of the page.
     Skip,
+    /// The other way round: only the pictures that are taken on this frame find it. What the page shows no more, once
+    /// something has been drawn that took its picture just before (the flat highlight under a lens that opens).
+    Gone,
     /// An element that some glass pictures by itself ([`Item::Part`]): the card a badge hangs on, badge and all.
     Part(Id),
 }

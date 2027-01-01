@@ -251,6 +251,8 @@ pub struct Painter {
     /// Pictures whose smaller levels are still to be made.
     fresh: Vec<PictureId>,
     glass: BTreeMap<Id, Canvas>,
+    /// What the rims mirror of the glasses that are not drawn just now: a lens that opens again begins with it.
+    shut: BTreeMap<Id, Around>,
     small: Vec<(Tex, Vec<u8>, u64)>,
     sheets: HashMap<usize, Kept>,
     spare: HashMap<([u32; 2], u32), Vec<Spare>>,
@@ -440,6 +442,11 @@ fn end_of(items: &[Item], i: usize, group: bool) -> usize {
     items.len()
 }
 
+/// Whether the engine runs, as the original's does: a frame that is only waited for does not count.
+fn moves(f: &Frame<'_>) -> bool {
+    f.moving && !f.engine.waits
+}
+
 /// What is inside [`Owner::Part`], and the matrix of the groups it is in. All of it, where no part is asked for.
 fn part_of(items: &[Item], part: Option<Id>) -> Option<(&[Item], Matrix)> {
     let Some(id) = part else {
@@ -523,6 +530,7 @@ impl Painter {
             given: Vec::new(),
             fresh: Vec::new(),
             glass: BTreeMap::new(),
+            shut: BTreeMap::new(),
             small: Vec::new(),
             sheets: HashMap::new(),
             spare: HashMap::new(),
@@ -591,6 +599,12 @@ impl Painter {
     /// The page as it was last drawn.
     pub fn page(&self) -> Option<&wgpu::Texture> {
         self.page.as_ref().map(|t| &t.texture)
+    }
+
+    /// What the rim of a view's glass mirrors, as it was last pictured.
+    pub fn around(&self, id: Id) -> Option<&wgpu::Texture> {
+        let a = self.glass.get(&id)?.around.as_ref()?;
+        Some(&a.pic.texture)
     }
 
     /// What the glass of a view bends, as it was last pictured.
@@ -668,10 +682,16 @@ impl Painter {
 
     /// Every glass in its turn: buttons come last, as they are measured against each other first.
     fn glasses(&mut self, f: &Frame<'_>) -> bool {
-        let busy = f.moving || self.moved;
-        self.moved = f.moving;
-        self.glass
-            .retain(|id, _| f.engine.views.get(id).is_some_and(|v| v.lens.is_some()));
+        let busy = moves(f) || self.moved;
+        self.moved = moves(f);
+        self.shut.retain(|id, _| f.engine.views.contains_key(id));
+        self.glass.retain(|id, c| {
+            let view = f.engine.views.get(id);
+            if view.is_some_and(|v| v.lens.is_none()) {
+                self.shut.extend(c.around.take().map(|a| (*id, a)));
+            }
+            view.is_some_and(|v| v.lens.is_some())
+        });
         let taken = self.glass.values_mut().filter_map(|c| c.taken.as_mut());
         self.turns.settle(taken, f.now);
         // (Of those, the ones that move by themselves before the ones that are only drawn again for their neighbours.)
@@ -694,12 +714,17 @@ impl Painter {
             again |= self.one(id, f, busy);
         }
         // Pictures that waited while something moved (or were taken then) are taken once all is still.
-        for c in self.glass.values_mut() {
-            let Some(a) = c.around.as_mut().filter(|a| a.busy && !f.moving) else {
+        let drawn = self
+            .glass
+            .values_mut()
+            .filter_map(|c| c.around.as_mut())
+            .map(|a| (a, true));
+        for (a, drawn) in drawn.chain(self.shut.values_mut().map(|a| (a, false))) {
+            if !a.busy || moves(f) {
                 continue;
-            };
+            }
             (a.busy, a.due, a.at) = (false, true, f64::NEG_INFINITY);
-            again = true;
+            again |= drawn;
         }
         again
     }
@@ -723,7 +748,7 @@ impl Painter {
                 out: self.blank.clone(),
                 back: self.blank.clone(),
                 front: None,
-                around: None,
+                around: self.shut.remove(&id),
                 sent: Vec::new(),
                 cut: Vec::new(),
                 shows: [0; 2],
@@ -1122,7 +1147,7 @@ impl Painter {
                 a.since = None;
             }
             (a.size, a.reach, a.at, a.place) = (size, reach, f.now, [m.left, m.top]);
-            a.busy |= f.moving;
+            a.busy |= moves(f);
             stale = true;
         }
         if let Some(begun) = a.since {
@@ -1409,12 +1434,12 @@ impl Painter {
                 }
                 Item::Close | Item::Leave => {}
                 Item::Enter(owner) => {
-                    let out = !w.page
-                        && match owner {
-                            Owner::Skip => w.page_to.is_none() || !w.skip.is_empty(),
-                            Owner::Host(id) => w.skip.contains(id),
-                            Owner::Part(_) => false,
-                        };
+                    let out = match owner {
+                        Owner::Gone => w.page,
+                        Owner::Skip => !w.page && (w.page_to.is_none() || !w.skip.is_empty()),
+                        Owner::Host(id) => !w.page && w.skip.contains(id),
+                        Owner::Part(_) => false,
+                    };
                     // (What is left out may open and close groups, all of them its own.)
                     let end = end_of(items, i, false);
                     if out {

@@ -13,7 +13,7 @@ use common::n;
 use liquid_glass::components::tabs::{GlassTabs, TabOption, TabsSize};
 use liquid_glass::components::{Component, Event, Tick};
 use liquid_glass::engine::{Engine, Id};
-use liquid_glass::scene::{Item, Paint, Rect, Scene};
+use liquid_glass::scene::{Item, Owner, Paint, Rect, Scene};
 use liquid_glass::surface::Surface;
 use serde_json::Value;
 
@@ -102,6 +102,17 @@ impl Part for One {
         let chosen = options.iter().position(|o| o[7] == 1);
         let said = |i: Option<usize>| i.map_or(-1.0, |i| i as f64);
         styles.hold(ms, "chosen", said(chosen), said(self.0.value()), 0.5);
+        // (What only the glass still sees is not on the page.)
+        if let Some(from) = scene
+            .items
+            .iter()
+            .position(|i| matches!(i, Item::Enter(Owner::Gone)))
+        {
+            let to = scene.items[from..]
+                .iter()
+                .position(|i| matches!(i, Item::Leave));
+            scene.items.drain(from..=from + to.unwrap_or(0));
+        }
         // The highlight is the last fill that is the chosen option's size.
         let theirs = &state["pill"];
         let fills = scene.items.iter().filter_map(|i| match i {

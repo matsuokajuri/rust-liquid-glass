@@ -206,6 +206,9 @@ pub struct Engine {
     /// A press on what has no glass of its own lights the glass around it (a dialog, a card).
     pub around: Option<([f64; 2], Id)>,
     pub last: Option<f64>,
+    /// Nothing of the last frame moved: the next one is only asked for because a colour still changes or a timer runs,
+    /// which in the original are the browser's affair and not its engine's.
+    pub waits: bool,
     /// The time of what the user does, for a component that counts from it (a press that is held): set it before
     /// [`Component::event`], in the seconds of [`Engine::frame`]. Left alone, it is the last frame's.
     pub clock: f64,
@@ -586,6 +589,7 @@ impl Engine {
         if !running {
             self.last = None;
         }
+        self.waits = waiting && !running;
         running || waiting
     }
 
