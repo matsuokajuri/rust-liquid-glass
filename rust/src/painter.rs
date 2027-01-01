@@ -1415,9 +1415,17 @@ impl Painter {
                             Owner::Host(id) => w.skip.contains(id),
                             Owner::Part(_) => false,
                         };
+                    // (What is left out may open and close groups, all of them its own.)
+                    let end = end_of(items, i, false);
                     if out {
-                        // (What is left out may open and close groups, all of them its own.)
-                        i = end_of(items, i, false) + 1;
+                        i = end + 1;
+                    } else if !w.page && matches!(owner, Owner::Host(_)) {
+                        // Like its glass, what moves in another host is no change of the page: no observer of the original's
+                        // tells the glass beside it (the highlight of a bar that is dragged).
+                        let still = self.seen[1];
+                        self.walk(&items[i..end], w, place, layer);
+                        self.seen[1] = still;
+                        i = end + 1;
                     }
                 }
                 Item::Backdrop {

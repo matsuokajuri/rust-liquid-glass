@@ -111,6 +111,8 @@ struct Ink {
     light: Transition,
     /// What the lens saw when it last pictured the labels.
     seen: f64,
+    /// Told between two frames where to go: it sets out with the next one.
+    told: bool,
 }
 
 pub struct GlassTabs {
@@ -149,8 +151,8 @@ pub struct GlassTabs {
     /// The pointer is on the control.
     entered: bool,
     focus: Option<(usize, bool)>,
-    /// The option the pointer went down on: let go there too it is a click.
-    pressed: Option<usize>,
+    /// The pointer went down on the track, and on which of its options: let go there too it is a click.
+    pressed: Option<Option<usize>>,
     /// The last change came by a key, which is pressed often: the lens is there at once.
     by_key: bool,
     /// What a label under the lens looks like, as last read, and when it is to be read again.
@@ -211,6 +213,9 @@ impl GlassTabs {
         let value = value.filter(|v| *v < self.options.len());
         if value != self.value {
             self.value = value;
+            // (The lens measures the options as soon as another one is chosen. So the labels' new colours are seen at
+            // once: from what they were on the last frame, or with no transition if the lens is still there.)
+            self.recolor(true);
             self.sync(!self.by_key && !still && self.lively);
         }
     }
@@ -319,6 +324,20 @@ impl GlassTabs {
         }
     }
 
+    /// The labels' colours, which change at once while the lens is there. `told`: between two frames.
+    fn recolor(&mut self, told: bool) {
+        for i in 0..self.ink.len() {
+            let to = self.ink_of(i);
+            let ink = &mut self.ink[i];
+            if self.motion.moving() {
+                ink.light.set(to);
+            } else if ink.light.target() != to {
+                ink.light.go(to, self.now, RECOLOR.0, RECOLOR.1);
+                ink.told = told;
+            }
+        }
+    }
+
     /// Measures the options, and puts the highlight and the lens where they belong (`sync`).
     fn sync(&mut self, slide: bool) {
         let min = |r: &Rect| r.w.min(r.h) / 2.0;
@@ -342,6 +361,7 @@ impl GlassTabs {
                 .map(|i| Ink {
                     light: Transition::at(self.ink_of(i)),
                     seen: self.ink_of(i),
+                    told: false,
                 })
                 .collect();
         }
@@ -459,7 +479,10 @@ impl GlassTabs {
                 x += side + gap;
             }
             if let Some(words) = &o.label {
-                words.paint([x, middle - words.size[1] / 2.0], color, scene);
+                // (The line stands in the middle, and the letters in the line, by whole px: half-leading is rounded down.)
+                let line = self.size.font()[1];
+                let lead = ((line - words.size[1]) / 2.0).floor();
+                words.paint([x, middle - line / 2.0 + lead], color, scene);
             }
         }
     }
@@ -498,17 +521,18 @@ impl Component for GlassTabs {
                 engine.down(self.lens, at, None);
                 self.entered = true;
                 self.over = self.motion.slot_at(local);
+                self.pressed = Some(self.over);
                 let Some(on) = self.over else { return true };
                 if self.lively && !still {
                     self.motion.down(local, clock);
                 }
                 if !self.options[on].disabled {
-                    self.pressed = Some(on);
                     self.focus = Some((on, false));
                 }
                 true
             }
             Event::Up(at) => {
+                let inside = hit(at);
                 engine.up();
                 // Dragged, the option nearest to the lens is chosen; a click chooses the one under it.
                 let dragged = self.motion.up(clock);
@@ -516,8 +540,13 @@ impl Component for GlassTabs {
                     self.choose(i, still);
                 }
                 let on = self.motion.slot_at(self.inside(at));
-                if let Some(i) = self.pressed.take().filter(|i| on == Some(*i)) {
+                let pressed = self.pressed.take();
+                if let Some(i) = on.filter(|_| pressed == Some(on)) {
                     self.choose(i, still);
+                } else if pressed.is_some() && inside {
+                    // Pressed in one place of the track and let go of in another: that is a click on the track itself,
+                    // which gives the chosen option the focus.
+                    self.focus = self.value.map(|i| (i, false)).or(self.focus);
                 }
                 true
             }
@@ -540,6 +569,11 @@ impl Component for GlassTabs {
     }
 
     fn step(&mut self, tick: Tick, engine: &mut Engine) -> bool {
+        for ink in &mut self.ink {
+            if std::mem::take(&mut ink.told) {
+                ink.light.hold_back(self.now, tick.now - self.now);
+            }
+        }
         self.now = tick.now;
         let surface = self.surface();
         let at = self.rect();
@@ -632,16 +666,7 @@ impl Component for GlassTabs {
         if let Some(view) = engine.views.get_mut(&self.lens) {
             view.lens = self.motion.lens();
         }
-        // The labels' colours, which change at once while the lens is there.
-        for i in 0..self.ink.len() {
-            let to = self.ink_of(i);
-            let ink = &mut self.ink[i].light;
-            if self.motion.moving() {
-                ink.set(to);
-            } else {
-                ink.go(to, self.now, RECOLOR.0, RECOLOR.1);
-            }
-        }
+        self.recolor(false);
         if self.read_at.iter().any(|at| *at <= self.now) {
             self.read_at.retain(|at| *at > self.now);
             if let Some(ink) = self.value.and_then(|i| self.ink.get(i))
@@ -793,6 +818,21 @@ mod tests {
         run(&mut t, &mut e, 1.0, 30);
         t.event(&Event::Up(at), &mut e);
         assert_eq!(t.value(), Some(0));
+    }
+
+    /// Without movement nothing is dragged: pressed on one option and let go of on another is a click on the track.
+    #[test]
+    fn a_press_that_slides_off_chooses_nothing() {
+        let (mut t, mut e) = tabs(&[]);
+        e.still = true;
+        let at = |t: &GlassTabs, i: usize| {
+            let slot = t.motion.slots[i];
+            [t.at[0] + slot.x, t.at[1] + slot.y]
+        };
+        t.event(&Event::Down(at(&t, 2)), &mut e);
+        assert_eq!(t.focused(), Some(2));
+        t.event(&Event::Up(at(&t, 1)), &mut e);
+        assert_eq!((t.value(), t.focused()), (Some(0), Some(0)));
     }
 
     /// Dragged, the lens chooses what it is over when it is let go of, and what it passed is not chosen.

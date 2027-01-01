@@ -465,6 +465,10 @@ impl Component for GlassTabBar {
                 engine.up();
                 if self.finger.take().is_some() {
                     let i = self.motion.release(true);
+                    // (That tab is clicked: it has the focus then, whether its owner lets it be chosen or not.)
+                    if self.value != Some(i) && !self.items[i].disabled {
+                        self.focus = Some(i);
+                    }
                     self.refused |= !self.choose(i, still);
                 } else if let Some(i) = self.clicked.take()
                     && self.tab_under(at) == Some(i)
@@ -761,6 +765,21 @@ mod tests {
         run(&mut b, &mut e, 1.4, 300);
         assert!(b.frame().is_none());
         assert_eq!(b.motion.selected(), 0);
+    }
+
+    /// Dragged past the end, the last tab is chosen, and the focus goes there with it.
+    #[test]
+    fn the_focus_goes_with_what_is_dragged() {
+        let (mut b, mut e) = bar(&[]);
+        b.event(&Event::Down(middle(&b, 0)), &mut e);
+        assert_eq!(b.focused(), Some(0));
+        let past = [b.at[0] + b.rect().w + 60.0, middle(&b, 3)[1]];
+        for i in 0..30 {
+            b.event(&Event::Move(past), &mut e);
+            run(&mut b, &mut e, 1.0 + f64::from(i) / 60.0, 1);
+        }
+        b.event(&Event::Up(past), &mut e);
+        assert_eq!((b.value(), b.focused()), (Some(3), Some(3)));
     }
 
     /// The bar's canvas is stretched with its host, and its glass is drawn as long as at rest.

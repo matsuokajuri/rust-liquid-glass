@@ -16,6 +16,10 @@ use liquid_glass::engine::{Engine, Id};
 use liquid_glass::scene::{Owner, Rect, Rgba, Scene, Words};
 use serde_json::Value;
 
+/// Between one word and the next, and from the start of a loop to its word.
+const GAP: f64 = 12.0;
+const INSET: f64 = 6.0;
+
 /// A badge, and the box it hangs on.
 struct One {
     badge: GlassBadge,
@@ -48,22 +52,25 @@ fn build(g: &Given, pictures: &mut Pictures) -> One {
     let mut badge = GlassBadge::new(g.id, words);
     let at = rect(&told["at"]);
     (badge.at, badge.size) = ([at.x, at.y], [at.w, at.h]);
-    badge.page = g.page;
+    let under = css_hex(&g.css["background"]);
+    badge.page = under.map_or(g.page, |[r, g, b, _]| [r, g, b]);
     badge.ink = css(&told["color"]).unwrap_or([1.0; 4]);
-    badge.fill = css(&told["bg"]).unwrap_or(badge.fill);
     badge.dot = css_hex(&g.props["dotColor"]);
     badge.tint = g.props["tint"].as_f64().unwrap_or(badge.tint);
     badge.speed = g.props["speed"].as_f64().unwrap_or(badge.speed);
     let round = n(&g.css["borderRadius"]);
+    if let Some((x, paint)) = g.flows {
+        badge.fill = css_hex(paint).unwrap_or(badge.fill);
+        let each = badge.text.size[0] + GAP;
+        // (The first of those frames is a 60th of a second long, as all of them are; and so is the recording's own.)
+        let gone = f64::from(g.before + 1) / 60.0 * badge.speed;
+        badge.flow_from((INSET - x - each) / each - gone);
+    }
     badge.parent = Some((g.around, round));
     badge.part = Some(g.id);
     One {
         badge,
-        card: (
-            g.around,
-            round,
-            css_hex(&g.css["background"]).unwrap_or([0.0; 4]),
-        ),
+        card: (g.around, round, under.unwrap_or([0.0; 4])),
     }
 }
 
@@ -90,8 +97,12 @@ impl Part for One {
     fn views(&self) -> Vec<Id> {
         vec![self.badge.id]
     }
+    fn flows(&self) -> Option<f64> {
+        let each = self.badge.text.size[0] + GAP;
+        Some(INSET - each - self.badge.flow()[0].rem_euclid(1.0) * each)
+    }
 }
 
 fn main() {
-    bench::all(build);
+    bench::all("badge", build);
 }

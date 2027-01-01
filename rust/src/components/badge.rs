@@ -81,6 +81,11 @@ impl GlassBadge {
         Rect::new(self.at[0], self.at[1], self.size[0], self.size[1])
     }
 
+    /// Where its text starts, in loops: two badges side by side need not go in step.
+    pub fn flow_from(&mut self, loops: f64) {
+        self.offset = loops;
+    }
+
     /// How many loops the text has gone since the start, and how fast it goes, in its speed at rest.
     pub fn flow(&self) -> [f64; 2] {
         [self.offset, self.rate]

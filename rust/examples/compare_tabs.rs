@@ -37,7 +37,10 @@ fn build(g: &Given, pictures: &mut Pictures) -> One {
         })
         .collect();
     let of = |v: &Value| told.iter().position(|t| t["value"] == *v);
-    let mut tabs = GlassTabs::new(g.id, g.id + 1, options, of(&p["value"]));
+    let mut tabs = GlassTabs::new(g.id, g.id + 1, options, g.chosen.or(of(&p["value"])));
+    if let Some(ring) = g.focus {
+        tabs.focus(true, ring);
+    }
     tabs.at = [g.at.x, g.at.y];
     tabs.page = g.page;
     tabs.dark = Some(g.dark);
@@ -114,8 +117,11 @@ impl Part for One {
                 Some((r, [red, green, blue, a])) => {
                     styles.rect(ms, "highlight", &rect(theirs), &r, 0.04);
                     styles.hold(ms, "highlight opacity", clear, a / base[3], 2e-3);
-                    let ours = [red, green, blue, a / clear.max(1e-6)];
-                    styles.color(ms, "highlight", &theirs[5], ours, 6e-3);
+                    // (What cannot be seen has no colour here.)
+                    if clear > 1e-3 {
+                        let ours = [red, green, blue, a / clear];
+                        styles.color(ms, "highlight", &theirs[5], ours, 6e-3);
+                    }
                 }
                 None => styles.hold(ms, "highlight opacity", clear, 0.0, 2e-3),
             }
@@ -146,5 +152,5 @@ impl Part for One {
 }
 
 fn main() {
-    bench::all(build);
+    bench::all("tabs", build);
 }
