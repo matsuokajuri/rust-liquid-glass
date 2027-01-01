@@ -46,6 +46,8 @@ pub struct View {
     pub share: Option<f64>,
     /// A choice pressed in it (a row of a list) lights it up around the choice. False: its owner brings that light itself.
     pub choices: bool,
+    /// What the host's owner has made of it (`stretchGlass` of the original: the Tab Bar), in place of the pull.
+    pub stretched: Option<Stretch>,
     /// The glass whose host holds this one's: a button on a card. The two never melt together, and a press on this one
     /// is not the other's.
     pub inside: Option<Id>,
@@ -55,6 +57,11 @@ pub struct View {
     pub stack: i32,
     /// How wide the host is laid out, where that is not whole px ([`Host::w`] is): see [`Host::of`].
     pub wide: Option<f64>,
+    /// The same for its height.
+    pub tall: Option<f64>,
+    /// What CSS scales the host by, about its middle, besides what the glass makes of it (a toast down the pile, a
+    /// dialog on its way in).
+    pub size: f64,
 }
 
 /// How to light a glass by itself: see [`Engine::light`].
@@ -89,10 +96,13 @@ impl View {
             disabled: false,
             share: None,
             choices: true,
+            stretched: None,
             inside: None,
             dialog: None,
             stack: 0,
             wide: None,
+            tall: None,
+            size: 1.0,
         }
     }
 
@@ -119,26 +129,11 @@ impl View {
 
     /// Whether `at` (on the page) is on the host as it is now: swollen and pulled, its corners cut.
     pub fn hit(&self, at: [f64; 2]) -> bool {
-        let Some(host) = self.host else { return false };
-        let (c, middle) = (self.carried(), host.middle());
-        let wide = self.wide.unwrap_or(host.w);
-        let half = [wide / 2.0, host.h / 2.0];
-        let off = [
-            (at[0] - middle[0] - c.x) / c.sx.max(1e-6),
-            (at[1] - middle[1] - c.y) / c.sy.max(1e-6),
-        ];
-        if off[0].abs() > half[0] || off[1].abs() > half[1] {
-            return false;
-        }
-        let corner = match (off[0] > 0.0, off[1] > 0.0) {
-            (false, false) => 0,
-            (true, false) => 1,
-            (true, true) => 2,
-            (false, true) => 3,
-        };
-        let r = host.corners[corner].min(half[0]).min(half[1]);
-        let into = [0, 1].map(|i| (off[i].abs() - half[i] + r).max(0.0));
-        into[0].hypot(into[1]) <= r
+        self.host.is_some_and(|host| {
+            let ([w, h], [x, y]) = (self.laid(&host).map(|v| v * self.size), host.middle());
+            let at_rest = super::scene::Rect::new(x - w / 2.0, y - h / 2.0, w, h);
+            at_rest.hit(&host.corners, &self.carry(), at)
+        })
     }
 
     fn share(&self) -> f64 {
@@ -149,12 +144,20 @@ impl View {
         })
     }
 
-    /// Puts the lens where the host's rounded style puts the canvas.
+    /// The host's size as it is laid out.
+    fn laid(&self, host: &Host) -> [f64; 2] {
+        [self.wide.unwrap_or(host.w), self.tall.unwrap_or(host.h)]
+    }
+
+    /// Puts the lens where the host's rounded style puts the canvas, which is as large as the host in whole px and
+    /// begins where the host does.
     fn settle(&self, m: &mut Lens, host: &Host) {
         let c = self.carried();
         let middle = host.middle();
         m.screen = [middle[0] + c.x, middle[1] + c.y];
-        m.scale = c.sx * self.wide.unwrap_or(host.w) / (host.w * self.stretch.sx).max(1e-3);
+        let [wide, tall] = self.laid(host);
+        m.scale = self.size * c.sx / self.stretch.sx.max(1e-3);
+        m.aside = [(wide - host.w) / 2.0, (tall - host.h) / 2.0];
     }
 }
 
@@ -174,6 +177,9 @@ pub struct Engine {
     /// A press on what has no glass of its own lights the glass around it (a dialog, a card).
     pub around: Option<([f64; 2], Id)>,
     pub last: Option<f64>,
+    /// The time of what the user does, for a component that counts from it (a press that is held): set it before
+    /// [`Component::event`], in the seconds of [`Engine::frame`]. Left alone, it is the last frame's.
+    pub clock: f64,
     /// `prefers-reduced-motion`.
     pub still: bool,
     /// The page's tempo (`setGlassTempo`), for every component that has none of its own.
@@ -428,6 +434,7 @@ impl Engine {
             .last
             .map_or(1.0 / 60.0, |last| (now - last).min(1.0 / 30.0));
         self.last = Some(now);
+        self.clock = now;
         let still = self.still;
         let target = f64::from(u8::from(self.active && !still));
         self.pointer.mix += (target - self.pointer.mix) * (dt * 6.0).min(1.0);
@@ -438,6 +445,7 @@ impl Engine {
         let mut waiting = false;
         for part in parts.iter_mut() {
             running |= part.step(Tick { now, dt, still }, self);
+            waiting |= part.waits();
         }
         running |= self.gather.step(now, self.window);
         for (id, (p, _)) in &mut self.popups {
@@ -473,7 +481,7 @@ impl Engine {
                 waiting |= v.layer.waits();
             }
             let (stretch, moving) = v.pulled.step(dt, still, host.middle(), [host.w, host.h]);
-            v.stretch = stretch;
+            v.stretch = v.stretched.unwrap_or(stretch);
             running |= moving | v.light.step(dt, still) | v.flash.step(dt, still);
         }
         for v in self.views.values_mut().filter(|v| v.own) {
@@ -532,6 +540,7 @@ impl Engine {
             return;
         };
         p.host = v.host;
+        p.settle(v.stretch, self.window, self.dpr);
         let shape = p.measure(v.stretch);
         if let Some(s) = &shape {
             self.carries.insert(id, p.carry(s, self.dpr));
@@ -767,7 +776,10 @@ struct Melt {
 impl Melt {
     fn of(v: &View) -> Option<Self> {
         let m = v.lens.as_ref()?;
-        let g = if m.scale > 0.0 { m.scale } else { 1.0 };
+        // (The original measures its scale: the host's box on the screen over its `offsetWidth`.)
+        let host = v.host?;
+        let g = m.scale * v.laid(&host)[0] / host.w.max(1e-3);
+        let g = if g > 0.0 { g } else { 1.0 };
         let radius = m.radius.min(m.hx - 0.5).min(m.hy - 0.5).max(0.0);
         let band = if m.refraction.is_some() {
             m.band * m.unit

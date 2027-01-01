@@ -31,8 +31,7 @@ pub fn ring(at: Rect, corners: f64, scene: &mut Scene) {
     scene.line(around, corners, 2.0, hex(0x32_91ff, 1.0));
 }
 
-/// Whether a pointer is on a box with round corners. Chromium asks it of the square of one CSS px that starts at the
-/// pointer, against the box on whole pixels: a box is hit up to 1 px to the left of and above its edge.
+/// Whether a pointer is on a box with round corners. Chromium asks it of the whole CSS px the pointer is in, against the box on whole pixels: a box is hit up to 1 px to the left of and above its edge.
 pub fn inside(at: Rect, corners: f64, [x, y]: [f64; 2]) -> bool {
     let at = Rect {
         x: at.x.round(),
@@ -40,6 +39,7 @@ pub fn inside(at: Rect, corners: f64, [x, y]: [f64; 2]) -> bool {
         w: (at.x + at.w).round() - at.x.round(),
         h: (at.y + at.h).round() - at.y.round(),
     };
+    let (x, y) = (x.floor(), y.floor());
     if x + 1.0 <= at.x || y + 1.0 <= at.y || x >= at.x + at.w || y >= at.y + at.h {
         return false;
     }
@@ -60,7 +60,7 @@ pub(crate) fn scaled(v: &mut View, r: Rect, middle: [f64; 2], size: f64, corners
         corners: [corners; 4],
         surface: page,
     });
-    v.wide = Some(r.w * size);
+    (v.wide, v.tall, v.size) = (Some(r.w), Some(r.h), size);
     v.visible = true;
 }
 

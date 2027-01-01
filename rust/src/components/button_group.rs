@@ -609,15 +609,8 @@ impl GlassButtonGroup {
     /// The item at a point of the page. (A disabled one lets the pointer through.)
     fn hit(&self, at: [f64; 2], engine: &Engine) -> Option<usize> {
         self.seats().iter().position(|(r, id, off)| {
-            let Some(view) = engine.views.get(id) else {
-                return false;
-            };
-            let m = view.carry().0;
-            let p = [(at[0] - m[4]) / m[0], (at[1] - m[5]) / m[3]];
-            let round = (r.h / 2.0).min(r.w / 2.0);
-            let (middle, half) = (r.middle(), [r.w / 2.0, r.h / 2.0]);
-            let into = [0, 1].map(|i| ((p[i] - middle[i]).abs() - half[i] + round).max(0.0));
-            !off && r.has(p) && into[0].hypot(into[1]) <= round
+            let view = engine.views.get(id);
+            !off && view.is_some_and(|v| r.hit(&[PILL; 4], &v.carry(), at))
         })
     }
 

@@ -744,7 +744,7 @@ impl Component for GlassInput {
             _ => Drops::Merged,
         };
         view.host = Some(Host::of(at, [super::button::PILL; 4], self.page));
-        view.wide = Some(at.w);
+        (view.wide, view.tall) = (Some(at.w), Some(at.h));
         moving
     }
 
