@@ -654,6 +654,7 @@ impl Engine {
         let Some(v) = self.views.get_mut(panel) else {
             return;
         };
+        let was = v.host;
         v.host = p.panel.zip(p.host).map(|(panel, host)| Host {
             x: panel.at.x,
             y: panel.at.y,
@@ -662,12 +663,26 @@ impl Engine {
             corners: [panel.radius; 4],
             ..host
         });
+        // (The lag of `--anchor-height` is a fraction of a px, and the browser lays the canvas on whole ones without it.)
+        v.slip = if p.item.is_some() { p.slip } else { [0.0; 2] };
+        // The surface's glass is drawn while the surface moves, and not for the light of a press alone: once the surface
+        // is there, that stays on it as it was until something has it drawn again. It goes where its host does.
+        let read = v.read;
+        if let (Some(m), Some(from), Some(to)) = (&mut v.lens, was, v.host)
+            && !(p.moves || p.again || v.stirs || self.relit || p.read != read)
+        {
+            let by = [to.x - from.x, to.y - from.y];
+            (m.screen[0], m.screen[1]) = (m.screen[0] + by[0], m.screen[1] + by[1]);
+            if let Some((r, _)) = &mut v.cut {
+                (r.x, r.y) = (r.x + by[0], r.y + by[1]);
+            }
+            return;
+        }
+        p.read = read;
         let drawn = shape.as_ref().and_then(|s| p.panel(s, self.dpr));
         v.cut = drawn.as_ref().and_then(|(_, cut)| cut.map(|c| (c, false)));
         v.light_of = shape.is_some_and(|s| s.together()).then_some(id);
         v.lens = drawn.map(|(m, _)| m);
-        // (The lag of `--anchor-height` is a fraction of a px, and the browser lays the canvas on whole ones without it.)
-        v.slip = if p.item.is_some() { p.slip } else { [0.0; 2] };
     }
 
     /// Buttons near each other run together as two drops do (COHESION).

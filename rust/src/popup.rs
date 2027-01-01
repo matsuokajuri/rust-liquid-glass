@@ -260,6 +260,14 @@ pub struct Popup {
     /// `data-glass-label=in`: when the letters of a morphing control's label began to come back, and what time it is.
     spelt: Option<f64>,
     pub now: f64,
+    /// The surface itself is on its way: its glass is drawn on every frame.
+    pub moves: bool,
+    /// Its control stood elsewhere on the last frame than on the one before it. That changes the style of the surface
+    /// (`--anchor-height` and so on), for which its glass is drawn once more; and the same of this frame.
+    pub again: bool,
+    shifted: bool,
+    /// How often that had been read again when it was last drawn (`View::read`).
+    pub read: u32,
     still: bool,
     /// How many choices were made in the list.
     picks: u32,
@@ -889,8 +897,9 @@ impl Popup {
         if std::mem::take(&mut self.late) {
             self.advance(1.0 / 60.0, snap);
         }
-        let morphing = self.advance(dt, snap);
-        self.step_swell(dt, snap) || morphing
+        self.moves = self.advance(dt, snap);
+        self.again = std::mem::take(&mut self.shifted);
+        self.step_swell(dt, snap) || self.moves
     }
 
     /// How far down a surface over its control is moved by a `transform`, by any part of a px. It is laid out at the
@@ -967,8 +976,9 @@ impl Popup {
         if let Some(item) = self.item_in(anchor) {
             anchor = item;
         }
-        if self.anchor.replace(anchor).is_none() {
-            self.tall = anchor.h;
+        match self.anchor.replace(anchor) {
+            None => self.tall = anchor.h,
+            Some(was) => self.shifted |= was != anchor,
         }
         let tall = self.tall;
         let Some((p, spot)) = self
