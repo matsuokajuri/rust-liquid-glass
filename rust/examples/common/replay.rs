@@ -150,6 +150,12 @@ impl Leaves {
         let mut wrong = false;
         for (kind, (a, b)) in pairs {
             let (what, most) = CLOSE[kind];
+            // (The check is a little shorter than its dash: under 0.29 all of it shows.)
+            let (a, b) = if what == "dash" {
+                (a.max(0.3), b.max(0.3))
+            } else {
+                (a, b)
+            };
             let off = (a - b).abs();
             wrong |= off > most;
             let w = self.worst.entry(what).or_default();

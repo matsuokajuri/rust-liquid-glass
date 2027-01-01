@@ -205,6 +205,13 @@ impl GlassActionButton {
         }
     }
 
+    /// It takes no presses while it is not idle, from the moment it is not: no frame has to show it first.
+    fn refuse(&self, engine: &mut Engine) {
+        if let Some(view) = engine.views.get_mut(&self.id) {
+            view.disabled = self.disabled || self.state != ActionState::Idle;
+        }
+    }
+
     fn shown(&self) -> &Shown {
         match self.state {
             ActionState::Pending => self.pending_label.as_ref(),
@@ -296,14 +303,12 @@ impl GlassActionButton {
 
 impl Component for GlassActionButton {
     fn event(&mut self, event: &Event, engine: &mut Engine) -> bool {
+        self.refuse(engine);
         let [wanted, click] = self.pressing.event(event, engine, self.id, false);
         if click && self.state == ActionState::Idle {
             (self.touched, self.failed, self.started) = (true, false, true);
             self.turn(ActionState::Pending);
-            // It takes no presses from now on, before any frame has shown it.
-            if let Some(view) = engine.views.get_mut(&self.id) {
-                view.disabled = true;
-            }
+            self.refuse(engine);
         }
         wanted
     }
@@ -526,4 +531,90 @@ fn check(middle: [f64; 2], size: f64, drawn: f64, color: Rgba, scene: &mut Scene
         }
     }
     stroke(points, 2.5, middle, size, color, scene);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::PictureId;
+
+    fn text(says: &str) -> Shown {
+        let letters = says.chars().enumerate();
+        Shown::Text(Words {
+            size: [says.len() as f64 * 8.0, 20.0],
+            letters: letters
+                .map(|(i, _)| (i as PictureId, Rect::new(i as f64 * 8.0, 0.0, 8.0, 20.0)))
+                .collect(),
+            says: says.to_owned(),
+        })
+    }
+
+    struct Stage {
+        engine: Engine,
+        button: GlassActionButton,
+        now: f64,
+    }
+
+    impl Stage {
+        fn new() -> Self {
+            let mut button = GlassActionButton::new(1, ActionSize::Medium, text("Save"));
+            button.success_label = Some(text("Saved"));
+            button.error_label = Some(text("Retry"));
+            let mut s = Self {
+                engine: Engine::default(),
+                button,
+                now: 0.0,
+            };
+            s.run(0.05);
+            s
+        }
+        fn run(&mut self, time: f64) {
+            let end = self.now + time;
+            while self.now < end {
+                self.now += 0.01;
+                self.engine.frame_with(self.now, &mut [&mut self.button]);
+            }
+        }
+        fn press(&mut self) -> bool {
+            for e in [Event::Down([40.0, 20.0]), Event::Up([40.0, 20.0])] {
+                self.button.event(&e, &mut self.engine);
+            }
+            self.button.started()
+        }
+    }
+
+    #[test]
+    fn the_drop_goes_in_and_comes_out_again() {
+        let mut s = Stage::new();
+        // Label, both ends, the droplet's own room and the border.
+        assert_eq!(s.button.rect().w, 2.0 + 20.0 + 32.0 + 65.0);
+        assert!(
+            s.press() && !s.press(),
+            "one press starts it, and no other while it runs"
+        );
+        s.run(0.5);
+        assert_eq!(s.button.rect().w, 2.0 + 20.0 + 32.0 + 36.0);
+        s.button.reset_after = 1.0;
+        s.button.finish(true, &mut s.engine);
+        s.run(0.5);
+        assert_eq!(
+            (s.button.state(), s.button.rect().w),
+            (ActionState::Success, 2.0 + 20.0 + 40.0 + 36.0)
+        );
+        s.run(0.6);
+        assert_eq!(s.button.state(), ActionState::Idle);
+    }
+
+    #[test]
+    fn a_failure_is_said_until_the_next_press() {
+        let mut s = Stage::new();
+        s.press();
+        s.button.finish(false, &mut s.engine);
+        assert!(s.button.failed() && s.button.shown() == &text("Retry"));
+        assert!(s.press() && !s.button.failed());
+        // What was running when it was reset says nothing any more.
+        s.button.reset();
+        s.button.finish(true, &mut s.engine);
+        assert_eq!(s.button.state(), ActionState::Idle);
+    }
 }

@@ -402,3 +402,78 @@ impl Component for GlassButton {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::Words;
+
+    fn button(engine: &mut Engine) -> GlassButton {
+        let label = Shown::Text(Words::whole(1, [60.0, 22.5], "Save"));
+        let icon = Shown::Piece(Words::whole(2, [18.0; 2], "disk"));
+        let mut b = GlassButton::new(1, ButtonSize::Large, label).with_icon(icon, false);
+        engine.frame_with(0.0, &mut [&mut b]);
+        b
+    }
+
+    #[test]
+    fn a_button_is_as_wide_as_what_it_shows() {
+        let mut b = button(&mut Engine::default());
+        // Label, gap, icon, both ends, and the border that clear glass has in CSS.
+        assert_eq!(
+            b.rect(),
+            Rect::new(0.0, 0.0, 60.0 + 8.0 + 18.0 + 48.0 + 2.0, 48.0)
+        );
+        b.set_icon(Shown::Nothing);
+        b.glass = Glass::tinted(Colors::new([1.0; 4], [0.0; 4]));
+        assert_eq!(b.rect().w, 60.0 + 48.0);
+    }
+
+    #[test]
+    fn a_press_counts_where_it_ends_on_the_button() {
+        let mut engine = Engine::default();
+        let mut b = button(&mut engine);
+        let mut go = |b: &mut GlassButton, all: &[Event]| {
+            for e in all {
+                b.event(e, &mut engine);
+            }
+            b.presses()
+        };
+        let (on, off) = ([60.0, 20.0], [300.0, 20.0]);
+        assert_eq!(
+            go(&mut b, &[Event::Move(on), Event::Down(on), Event::Up(on)]),
+            1
+        );
+        assert_eq!(
+            go(&mut b, &[Event::Down(on), Event::Move(off), Event::Up(off)]),
+            0
+        );
+        // The corner of its box is not on a pill.
+        assert_eq!(go(&mut b, &[Event::Down([1.0; 2]), Event::Up([1.0; 2])]), 0);
+    }
+
+    #[test]
+    fn enter_presses_as_it_goes_down_and_space_as_it_comes_up() {
+        let mut engine = Engine::default();
+        let mut b = button(&mut engine);
+        let key = |key, down| Event::Key {
+            key,
+            down,
+            shift: false,
+        };
+        b.event(&key(Key::Enter, true), &mut engine);
+        assert_eq!(b.presses(), 0, "it has no focus");
+        b.focus(true, true, &mut engine);
+        b.event(&key(Key::Enter, true), &mut engine);
+        assert_eq!(b.presses(), 1);
+        b.event(&key(Key::Enter, false), &mut engine);
+        b.event(&key(Key::Space, true), &mut engine);
+        assert_eq!(b.presses(), 0);
+        b.event(&key(Key::Space, false), &mut engine);
+        assert_eq!(b.presses(), 1);
+        b.link = true;
+        b.event(&key(Key::Space, true), &mut engine);
+        b.event(&key(Key::Space, false), &mut engine);
+        assert_eq!(b.presses(), 0);
+    }
+}
