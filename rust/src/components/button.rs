@@ -4,7 +4,7 @@
 use super::{Component, Event, Key, Tick};
 use crate::engine::{Engine, Id, View};
 use crate::layer::{Host, Make, Painted};
-use crate::scene::{Group, Owner, Rect, Rgba, Scene, hex};
+use crate::scene::{Group, Matrix, Owner, Rect, Rgba, Scene, hex};
 use crate::spring::Tempo;
 use crate::surface::Surface;
 use crate::swap::{Shown, Swap};
@@ -116,9 +116,33 @@ pub(crate) struct Pressing {
     focused: bool,
     /// The focus came by the keyboard: its ring shows.
     pub ring: bool,
+    /// Its host was laid out elsewhere on the last frame.
+    shifted: bool,
 }
 
 impl Pressing {
+    /// What is laid out anew under a resting pointer has a browser look again at what that is on: before the next frame,
+    /// and as the last one stands.
+    pub fn look(&mut self, engine: &mut Engine, id: Id) {
+        if std::mem::take(&mut self.shifted)
+            && engine.points()
+            && let Some(view) = engine.views.get(&id)
+        {
+            let over = view.hit(engine.pointing());
+            self.hover(over, engine, id);
+        }
+    }
+
+    /// [`Placed::put`], which may shift it. Whether there is something to look at again.
+    pub fn put(&mut self, placed: Placed, id: Id, engine: &mut Engine) -> bool {
+        let was = engine.views.get(&id).and_then(|v| v.host);
+        placed.put(id, engine);
+        let is = engine.views.get(&id).and_then(|v| v.host);
+        let at = |h: Option<Host>| h.map(|h| [h.x, h.y, h.w, h.h]);
+        self.shifted = was.is_some() && at(was) != at(is);
+        self.shifted
+    }
+
     /// One thing the user did. Whether it changes anything, and whether it is a press of the button (a click).
     pub fn event(&mut self, event: &Event, engine: &mut Engine, id: Id, link: bool) -> [bool; 2] {
         let Some(view) = engine.views.get(&id) else {
@@ -201,6 +225,8 @@ pub(crate) struct Placed {
     pub pull: bool,
     pub disabled: bool,
     pub over_text: bool,
+    /// See [`View::late`].
+    pub late: bool,
 }
 
 impl Placed {
@@ -211,17 +237,32 @@ impl Placed {
             .entry(id)
             .or_insert_with(|| View::new(Make::default()));
         view.pull = self.pull && self.make.swell;
+        if view.disabled != self.disabled {
+            view.again();
+        }
         (view.make, view.disabled, view.visible) = (self.make, self.disabled, true);
+        view.late = self.late;
         view.layer.over_text = Some(self.over_text);
         view.host = Some(Host::of(self.at, [self.corners; 4], self.page));
         (view.wide, view.tall) = (Some(self.at.w), Some(self.at.h));
     }
 }
 
-/// The ring round a host that has the keyboard's focus: `outline: 2px solid; outline-offset: 2px`.
+/// The ring round a host that has the keyboard's focus: `outline: 2px solid; outline-offset: 2px`. Glass beside it does not
+/// have it in its picture of the page.
 pub(crate) fn ring(at: Rect, corners: f64, scene: &mut Scene) {
     let r = corners.min(at.w / 2.0).min(at.h / 2.0);
-    scene.line(at.grown(4.0), r + 4.0, 2.0, RING);
+    scene.within(Owner::Skip, |s| s.line(at.grown(4.0), r + 4.0, 2.0, RING));
+}
+
+/// The same on a host that is `carried`: the browser has painted it on a layer of its own, as it has a canvas over it.
+pub(crate) fn ring_on(at: Rect, corners: f64, carried: Matrix, scene: &mut Scene) {
+    let on = Group {
+        matrix: carried,
+        layer: Some([at.x - 4.0, at.y - 4.0]),
+        ..Group::default()
+    };
+    scene.group(on, |s| ring(at, corners, s));
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -278,6 +319,8 @@ pub struct GlassButton {
     icon: Swap,
     pressing: Pressing,
     presses: u32,
+    /// It shows something else since the last frame.
+    changed: bool,
 }
 
 impl GlassButton {
@@ -300,6 +343,7 @@ impl GlassButton {
             icon: Swap::default(),
             pressing: Pressing::default(),
             presses: 0,
+            changed: false,
         }
     }
 
@@ -311,11 +355,13 @@ impl GlassButton {
     }
 
     pub fn set_label(&mut self, label: Shown) {
+        self.changed |= *self.label.shown() != label;
         self.label.set(label);
     }
 
     /// An icon that becomes another comes in out of a blur; one where there was none is there at once.
     pub fn set_icon(&mut self, icon: Shown) {
+        self.changed |= *self.icon.shown() != icon;
         if *self.icon.shown() == Shown::Nothing || icon == Shown::Nothing {
             self.icon = Swap::new(icon);
         } else {
@@ -367,9 +413,10 @@ impl Component for GlassButton {
     }
 
     fn step(&mut self, tick: Tick, engine: &mut Engine) -> bool {
+        self.pressing.look(engine, self.id);
         let tempo = engine.tempo_of(self.tempo);
         let make = self.glass.make(self.pressing.over);
-        Placed {
+        let placed = Placed {
             make,
             at: self.rect(),
             corners: self.corners,
@@ -377,9 +424,17 @@ impl Component for GlassButton {
             pull: self.pull,
             disabled: self.disabled,
             over_text: self.glass.over_text,
+            late: true,
+        };
+        let shifted = self.pressing.put(placed, self.id, engine);
+        let changed = std::mem::take(&mut self.changed);
+        if let Some(view) = engine.views.get_mut(&self.id) {
+            view.wordless = self.label.shown().wordless() && self.icon.shown().wordless();
+            if changed {
+                view.again();
+            }
         }
-        .put(self.id, engine);
-        self.label.step(tick, tempo) | self.icon.step(tick, tempo)
+        self.label.step(tick, tempo) | self.icon.step(tick, tempo) | shifted
     }
 
     fn paint(&self, engine: &Engine, scene: &mut Scene) {
@@ -405,10 +460,10 @@ impl Component for GlassButton {
                         part.paint([x, at.y + (at.h - h) / 2.0], ink, s);
                         x += w + gap;
                     }
-                    if self.pressing.ring {
-                        ring(at, self.corners, s);
-                    }
                 });
+                if self.pressing.ring {
+                    ring_on(at, self.corners, view.carry(), s);
+                }
             });
         });
     }

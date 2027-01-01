@@ -90,6 +90,9 @@ impl Rect {
         });
         into[0].hypot(into[1]) <= r
     }
+    pub const fn moved(&self, x: f64, y: f64) -> Self {
+        Self::new(self.x + x, self.y + y, self.w, self.h)
+    }
     /// Larger by this much on every side.
     pub fn grown(&self, by: f64) -> Self {
         Self::new(
@@ -186,7 +189,7 @@ pub struct Group {
     /// `mask-image` over these boxes: only their alpha counts, multiplied where there are several (`mask-composite: intersect`).
     pub mask: Vec<(Rect, Paint)>,
     /// It is an `<svg>`, and this is its box in the group's own px: as a browser does, it is put on whole px of the page,
-    /// and all that is in it with it.
+    /// and all that is in it with it. `matrix` is then its own, and goes about that place.
     pub svg: Option<Rect>,
     /// It is a box with a `transform` (or `scale`, `translate`), and this is its top left in the group's own px. What is
     /// in it, glass too, lies on whole px as it is laid out, and not where the matrix takes it; where it is scaled, its
@@ -204,6 +207,9 @@ pub struct Group {
     /// It is a picture of its own, laid on the page as a whole, as the browser does with what stands before a canvas:
     /// where several things in it are see-through, the page is mixed with them (and rounded) once.
     pub alone: bool,
+    /// It is a box with `will-change: transform`, and this is its top left in the group's own px: a browser puts that on
+    /// whole px of the page, whatever its transform is, and forgets what was left over. `matrix` goes about that place.
+    pub corner: Option<[f64; 2]>,
     /// `clip` is a CSS `clip-path`: the browser leaves it between the px, where it puts the clip of a box
     /// (`overflow: hidden`) on whole ones.
     pub loose: bool,
@@ -226,6 +232,7 @@ impl Default for Group {
             backdrop: None,
             layer: None,
             alone: false,
+            corner: None,
             loose: false,
         }
     }
@@ -392,6 +399,21 @@ impl Scene {
             self.items.push(Item::Line(at, [corners; 4], width, color));
         }
     }
+    /// A ring all round a box: CSS `box-shadow: 0 0 0 width` (Tailwind's `ring`). Not the same as a line there: the box is cut
+    /// out of it, and a browser smooths that edge in another way.
+    pub fn ring(&mut self, at: Rect, corners: f64, width: f64, color: Rgba) {
+        if color[3] > 0.0 && width > 0.0 {
+            self.items.push(Item::Shadow {
+                of: at,
+                corners: [corners; 4],
+                by: [0.0; 2],
+                blur: 0.0,
+                spread: width,
+                color,
+                inset: false,
+            });
+        }
+    }
     /// The glass of a view. It stands where its lens says ([`crate::view::Lens::screen`], `scale`), whatever
     /// the matrices of the groups it is in: their opacity, filter and clip count.
     pub fn glass(&mut self, id: Id) {
@@ -433,6 +455,15 @@ impl Words {
             letters: vec![(picture, Rect::new(0.0, 0.0, size[0], size[1]))],
             says: says.to_owned(),
         }
+    }
+
+    /// An icon: as the `<svg>` it is on the original's page ([`Group::svg`]), in one colour, its top left at `at`.
+    pub fn paint_icon(&self, at: [f64; 2], color: Rgba, scene: &mut Scene) {
+        let svg = Group {
+            svg: Some(Rect::new(at[0], at[1], self.size[0], self.size[1])),
+            ..Group::default()
+        };
+        scene.group(svg, |s| self.paint(at, color, s));
     }
 
     /// In one colour, its top left at `at`.

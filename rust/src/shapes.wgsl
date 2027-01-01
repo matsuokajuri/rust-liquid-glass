@@ -64,6 +64,39 @@ fn covered(m: vec4<f32>, p: vec2<f32>, box_: vec4<f32>, round: vec4<f32>) -> f32
     let e = edge(p, box_, round);
     return clamp(0.5 - e.far / along(m, e.out), 0.0, 1.0);
 }
+// The same for a straight line that is drawn among others: four samples a pixel then, and Skia's box is made of two
+// parts, which meet along its very edge. Both smooth it by the distance from the pixel's middle, but the outer one never
+// covers more than half, and each of the samples is in one of them.
+fn by_four(m: vec4<f32>, p: vec2<f32>, box_: vec4<f32>, round: vec4<f32>) -> vec4<f32> {
+    let here = covered(m, p, box_, round);
+    // (A round end is made of one bent line a quarter, which stands out a little further than a circle; its inside is
+    // smoothed by x² + y² - 1 over the slope of that.)
+    let middle = box_.xy + box_.zw * 0.5;
+    let lies = box_.z > box_.w;
+    let round_ = max(round.x, 1e-6);
+    let off = (abs(p - middle) - box_.zw * 0.5) / round_ + 1.0;
+    let far = length(off);
+    let end = select(off.y, off.x, lies) > 0.0;
+    let bent = clamp(0.5 + (1.0 - far * far) / max(2.0 * far, 1e-6) * round_ / along(m, vec2(1.0, 0.0)), 0.0, 1.0);
+    let s = spots(m, p);
+    var all_ = vec4(0.0);
+    for (var i = 0; i < 4; i++) {
+        let q = vec2(s[0][i], s[1][i]);
+        let at = (abs(q - middle) - box_.zw * 0.5) / round_ + 1.0;
+        let a = select(at.yx, at, lies);
+        let b = 0.5 * (a.y + 1.0 - a.x);
+        let inside = select((edge(q, box_, round).far < 0.0), (b * b < 0.996 - a.x), (a.x > 0.0));
+        all_[i] = select(min(here, 0.5), select(here, bent, (end && (far < 1.0))), inside);
+    }
+    return all_;
+}
+// The same for a box that is cut out of what is drawn: Skia cuts with a mask, and smooths the edge of that by `fwidth`, which
+// makes it wider where it runs aslant.
+fn holed(m: vec4<f32>, p: vec2<f32>, box_: vec4<f32>, round: vec4<f32>) -> f32 {
+    let e = edge(p, box_, round);
+    let wide = abs(m.x * e.out.x + m.y * e.out.y) + abs(m.z * e.out.x + m.w * e.out.y);
+    return clamp(0.5 - e.far / max(wide, 1e-6), 0.0, 1.0);
+}
 
 // The same where the soft edge of a corner lies on a skirt: see `ringed`.
 fn skirted(m: vec4<f32>, p: vec2<f32>, box_: vec4<f32>, round: vec4<f32>) -> f32 {
@@ -166,7 +199,7 @@ fn spots(m: vec4<f32>, p: vec2<f32>) -> array<vec4<f32>, 2> {
 // the way the line goes at each, a fan of straight edges on the outside of each corner, and a whole turn of them around
 // either end, which begins straight above and below. All in device px; the GPU has the corners of its triangles on a grid
 // of 256 to the px.
-fn lined(m: vec4<f32>, t: vec2<f32>, px: vec2<f32>, at: u32, count: u32, r: f32, turns: f32) -> f32 {
+fn lined(m: vec4<f32>, t: vec2<f32>, px: vec2<f32>, at: u32, count: u32, r: f32, turns: f32) -> vec4<f32> {
     let s = spots(vec4(1.0, 0.0, 0.0, 1.0), px);
     let back = undone(m);
     var all_ = vec4<bool>(false);
@@ -176,7 +209,7 @@ fn lined(m: vec4<f32>, t: vec2<f32>, px: vec2<f32>, at: u32, count: u32, r: f32,
         all_ |= one_line(s, back, t, px, begins, k - begins, r, turns);
         begins = k;
     }
-    return dot(select(vec4(0.0), vec4(0.25), all_), vec4(1.0));
+    return select(vec4(0.0), vec4(1.0), all_);
 }
 // One of the lines of a path.
 fn one_line(s: array<vec4<f32>, 2>, back: mat2x2<f32>, t: vec2<f32>, px: vec2<f32>, at: u32, count: u32, r: f32, turns: f32) -> vec4<bool> {
@@ -336,6 +369,18 @@ fn painted(kind: f32, p: vec2<f32>, box_: vec4<f32>, a: vec4<f32>, at: u32, coun
     return stops(length((p - box_.xy - a.xy) / max(a.zw, vec2(1e-6))), at, count);
 }
 
+// The picture as it is once it has been drawn on a grid of `size` px, and those are drawn here.
+fn between(uv: vec2<f32>, size: vec2<f32>) -> vec4<f32> {
+    let at = uv * size - 0.5;
+    let from_ = floor(at);
+    let f = at - from_;
+    let a = (from_ + 0.5) / size;
+    let b = (from_ + 1.5) / size;
+    let up = mix(textureSampleLevel(pic, smooth_, a, 0.0), textureSampleLevel(pic, smooth_, vec2(b.x, a.y), 0.0), f.x);
+    let down = mix(textureSampleLevel(pic, smooth_, vec2(a.x, b.y), 0.0), textureSampleLevel(pic, smooth_, b, 0.0), f.x);
+    return mix(up, down, f.y);
+}
+
 // The integral of a Gaussian.
 fn summed(x: f32) -> f32 {
     let a = abs(x) * 0.70710678;
@@ -385,7 +430,7 @@ fn fs(q: Quad) -> @location(0) vec4<f32> {
     let kind = u32(t.z);
     switch kind {
         // A box, in one colour or a gradient. extra.x: the stops, more.w: how many, more.z: the kind of paint.
-        // more.x: it is painted on a canvas, its corners in so many chords. more.y: then there is another on it (`d`: its
+        // more.x: it is painted on a canvas, its corners in so many chords (less than 0: it is a straight line). more.y: then there is another on it (`d`: its
         // box, corners and colour), and the two are blended sample by sample before the pixel is made of them.
         case 0u: {
             var here: f32;
@@ -399,6 +444,7 @@ fn fs(q: Quad) -> @location(0) vec4<f32> {
                     let left = here - dot(lower * upper, vec4(0.25)) * over.a;
                     return (color * left + over * dot(upper, vec4(0.25))) * (extra.y * keep);
                 }
+            } else if more.x < 0.0 { here = dot(by_four(m, p, box_, round), vec4(0.25));
             } else { here = covered(m, p, box_, round); }
             return painted(more.z, p, box_, color, u32(extra.x), u32(more.w)) * (here * extra.y * keep);
         }
@@ -414,7 +460,8 @@ fn fs(q: Quad) -> @location(0) vec4<f32> {
         // A shadow of `box_`, `more.x` soft, not under the box at `d[extra.x]` (its corners follow).
         case 2u: {
             let at = u32(extra.x);
-            let bare = 1.0 - covered(m, p, d[at], d[at + 1u]);
+            var bare = 1.0 - covered(m, p, d[at], d[at + 1u]);
+            if more.x <= 0.01 && any(d[at + 1u] > vec4(0.0)) { bare = 1.0 - holed(m, p, d[at], d[at + 1u]); }
             if bare <= 0.0 { return vec4(0.0); }
             var a: f32;
             if more.x > 0.01 { a = blurred(p, box_, round, more.x); } else { a = covered(m, p, box_, round); }
@@ -429,11 +476,16 @@ fn fs(q: Quad) -> @location(0) vec4<f32> {
             if more.x > 0.01 { a = blurred(p, box_, round, more.x); } else { a = covered(m, p, box_, round); }
             return color * ((1.0 - a) * here * keep);
         }
-        // A picture; more: its mip level, whether it is drawn in `color`, and how far to keep from its edge.
+        // A picture; more: its mip level, whether it is drawn in `color`, whether an upright one has a hard edge, and how
+        // many px to each of its box the picture in between has that it is laid on first (none: it is laid here straight).
         case 4u: {
             let uv = (p - box_.xy) / box_.zw;
-            let c = textureSampleLevel(pic, smooth_, uv, more.x);
-            let here = covered(m, p, box_, vec4(0.0)) * keep;
+            var c = textureSampleLevel(pic, smooth_, uv, more.x);
+            if more.w > 0.0 { c = between(uv, floor(box_.zw * more.w + 0.5)); }
+            var here = covered(m, p, box_, vec4(0.0)) * keep;
+            if more.z > 0.5 && m.y == 0.0 && m.z == 0.0 {
+                here = select(0.0, keep, all(p >= box_.xy) && all(p < box_.xy + box_.zw));
+            }
             if more.y > 0.5 { return color * (c.a * here); }
             return c * (color.a * here);
         }
@@ -457,7 +509,12 @@ fn fs(q: Quad) -> @location(0) vec4<f32> {
             let one = along(m, select(vec2(1.0, 0.0), out / max(far, 1e-9), far > 1e-9));
             if more.x < one { return color * (min(clamp(0.5 - (far - more.x * 0.5) / one, 0.0, 1.0), more.x / one) * keep); }
             if more.y > 0.0 && more.z > 0.5 { return color * (clamp(0.5 - (far - more.x * 0.5) / one, 0.0, 1.0) * keep); }
-            if more.y > 0.0 { return color * (lined(m, t.xy, px, at, count, more.x * 0.5 / sqrt(abs(m.x * m.w - m.y * m.z)), more.y) * keep); }
+            if more.y > 0.0 {
+                var here = lined(m, t.xy, px, at, count, more.x * 0.5 / sqrt(abs(m.x * m.w - m.y * m.z)), more.y);
+                // (Over a straight one: what both cover of a pixel is told sample by sample.)
+                if extra.y > 0.5 { here += by_four(m, p, d[at + count], d[at + count + 1u]) * (1.0 - here * color.a); }
+                return color * (dot(here, vec4(0.25)) * keep);
+            }
             return color * (ringed(m, p - box_.xy - box_.zw * 0.5, box_.z * 0.5, more.x, one, more.z > 0.5) * keep);
         }
         // A box in one colour with a border in another (`d[extra.x]`), `more.x` wide. Its edge is that of both together:

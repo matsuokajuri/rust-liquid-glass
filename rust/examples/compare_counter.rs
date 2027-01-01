@@ -12,7 +12,7 @@ use common::n;
 use liquid_glass::components::counter::{GlassCounter, Glyphs};
 use liquid_glass::components::{Component, Event, Tick};
 use liquid_glass::engine::{Engine, Id};
-use liquid_glass::scene::{Owner, Scene};
+use liquid_glass::scene::{Owner, Rect, Scene};
 use replay::{Given, Part, Pictures};
 use serde_json::Value;
 
@@ -39,18 +39,25 @@ fn build(g: &Given, pictures: &mut Pictures) -> (Box<dyn Part>, usize) {
         else {
             continue;
         };
+        let tall = glyphs.em * liquid_glass::components::counter::LINE;
         if ch.is_ascii_digit() {
             words.letters[0].0 = pictures.id(&format!("d:{ch}"));
-            glyphs.column = words.size[0];
-            // (The box of a digit in the recording is the whole cell.)
-            words.size[1] = glyphs.em * liquid_glass::components::counter::LINE;
-            (words.letters[0].1.y, words.letters[0].1.h) = (0.0, words.size[1]);
+            // (Every cell is as wide as a nought, and the box of a digit in the recording is the whole cell.)
+            glyphs.column = n(&g.text(0, "0")["wide"]);
+            words.size = [glyphs.column, tall];
+            words.letters[0].1 = Rect::new(0.0, 0.0, glyphs.column, tall);
+        } else {
+            // (Its line is as tall as the drum, and Chrome puts a baseline on a whole px, rounding down.)
+            let letter = &mut words.letters[0].1;
+            letter.y = ((tall - letter.h) / 2.0).floor();
+            words.size[1] = tall;
         }
         glyphs.of.insert(ch, words);
     }
     let text = t["text"].as_str().unwrap_or("");
     let counter = GlassCounter::new(glyphs, n(&t["start"]), text, t["follow"] == true);
-    let at = [n(&t["at"][0]), n(&t["at"][1])];
+    // (It stands on a line of text, which is taller than the number.)
+    let at = g.boxes.first().map_or([0.0; 2], |b| [n(&b[0]), n(&b[1])]);
     (
         Box::new(One {
             counter,
@@ -66,7 +73,10 @@ impl Component for One {
         false
     }
     fn step(&mut self, tick: Tick, _engine: &mut Engine) -> bool {
-        self.counter.step(tick)
+        // (The drum's own steps are whole numbers of the recording's frames: where a drum stands on the very line from
+        // which it lands, the last digit of the time decides. A hair later, ours is over that line as theirs was.)
+        let now = tick.now + 1e-9;
+        self.counter.step(Tick { now, ..tick })
     }
     fn paint(&self, _engine: &Engine, scene: &mut Scene) {
         let color = [120.0 / 255.0, 130.0 / 255.0, 140.0 / 255.0, 1.0];

@@ -3,6 +3,7 @@
 //! the original.
 
 use super::adapt::{Adapting, Levels, labels_on};
+use super::css::read_back;
 use super::press::Stretch;
 use super::scene::Rect;
 use super::spring::{Spring, cohesion, lerp, pull, smooth, springs, unit};
@@ -190,6 +191,24 @@ pub struct Make {
     pub fixed_width: bool,
 }
 
+impl Make {
+    /// The colour of its tint as the original reads it.
+    fn dyed(&self) -> Option<(Rgb, f64)> {
+        self.dye.map(|([r, g, b], alpha)| {
+            let [r, g, b, a] = read_back([r, g, b, alpha]);
+            ([r, g, b], a)
+        })
+    }
+
+    /// The same of a tinted glass's fill and border.
+    fn paints(&self) -> Option<Painted> {
+        self.painted.map(|p| Painted {
+            fill: read_back(p.fill),
+            border: p.border.map(read_back).filter(|b| b[3] > 0.02),
+        })
+    }
+}
+
 impl Default for Make {
     fn default() -> Self {
         Self {
@@ -259,6 +278,12 @@ pub struct Layer {
     /// A lone droplet stands above or beside the host (no row).
     pub side: Side,
     has_droplet: bool,
+    /// How many droplets the last frame had in a row.
+    seated: usize,
+    /// Something of its own has it measure its host again on this frame (`view.dirty` in `step`).
+    pub(crate) poked: bool,
+    /// It answered its page on the last frame, or was given something to read since.
+    answered: bool,
     cover: f64,
     press: Spring,
     grow_x: Spring,
@@ -360,7 +385,7 @@ impl Layer {
     pub fn tone(&self, make: &Make, surface: Rgb) -> bool {
         let called = make
             .looked
-            .then_some(make.dye)
+            .then(|| make.dyed())
             .flatten()
             .and_then(|(c, a)| labels_on(c, a));
         called
@@ -380,6 +405,7 @@ impl Layer {
             self.kick();
         }
         self.settle = hold.unwrap_or(PULSE).max(0.0);
+        self.poked = true;
     }
 
     fn kick(&mut self) {
@@ -419,7 +445,10 @@ impl Layer {
     /// What lies behind glass that answers its page (`Make::adaptive`), at most every
     /// [`READ_EVERY`](super::adapt::READ_EVERY) seconds: see [`Levels::read`].
     pub fn read(&mut self, levels: Levels) -> bool {
-        self.adapting.as_mut().is_some_and(|(a, ..)| a.read(levels))
+        let told = self.adapting.as_mut().is_some_and(|(a, ..)| a.read(levels));
+        self.answered |= told;
+        self.poked |= told;
+        told
     }
 
     /// Whether the cover over text waits to let go: frames are wanted until it has.
@@ -438,8 +467,12 @@ impl Layer {
             (Some(text), None) => {
                 self.cover = f64::from(u8::from(text));
                 self.covering = Some(text);
+                self.poked |= text;
             }
-            (Some(true), _) => (self.covering, self.let_go) = (Some(true), None),
+            (Some(true), was) => {
+                self.poked |= was == Some(false);
+                (self.covering, self.let_go) = (Some(true), None);
+            }
             (Some(false), Some(true)) => {
                 let at = *self.let_go.get_or_insert(self.now + OVER_TEXT_AFTER);
                 if self.now >= at {
@@ -452,6 +485,7 @@ impl Layer {
 
     /// Reads what its host looks like now: a colour that changes cross-fades. Called once a frame, before [`Layer::lens`].
     pub fn look(&mut self, make: &Make, host: &Host) {
+        self.size = [host.w, host.h];
         let dark = Self::is_dark(make, host.surface);
         let adaptive = make.looked && make.adaptive;
         if self.adapting.as_ref().map(|&(_, s, d)| (s, d))
@@ -465,7 +499,7 @@ impl Layer {
                 )
             });
         }
-        let painted = make.painted.or(make.paint.map(|[r, g, b]| Painted {
+        let painted = make.paints().or(make.paint.map(|[r, g, b]| Painted {
             fill: [r, g, b, 1.0],
             border: None,
         }));
@@ -474,7 +508,7 @@ impl Layer {
             return;
         };
         let next = over(host.surface, p.fill);
-        let line = p.border.filter(|b| b[3] > 0.02).map(|b| over(next, b));
+        let line = p.border.map(|b| over(next, b));
         let Some(was) = self.colors else {
             (self.colors, self.lines, self.fade) = (Some([next; 2]), line.map(|l| [l; 2]), 1.0);
             return;
@@ -491,16 +525,32 @@ impl Layer {
         self.fade = if changed { 0.0 } else { 1.0 };
     }
 
+    /// What it has read of the page is still to be answered.
+    pub(crate) fn answers(&self) -> bool {
+        self.answered
+    }
+
+    /// A new colour is still on its way in.
+    pub(crate) fn turns(&self) -> bool {
+        self.fade < 1.0
+    }
+
     pub fn step(&mut self, make: &Make, host: &Host, dt: f64, still: bool, visible: bool) -> bool {
         // The most it grows is measured on the width it was last drawn with; before that it has no limit.
         let moving = self.walk(make, dt, still, visible);
         self.size = [host.w, host.h];
-        moving
+        // (The springs go on before the droplets are looked for: those that have just gone are still drawn in by one
+        // step, and come back from there; those that have just come wait for the next frame.)
+        let (has, row) = (self.drops != Drops::None, self.buds.len());
+        let found = has != self.has_droplet || row != self.seated;
+        (self.has_droplet, self.seated) = (has, row);
+        moving || found
     }
 
     fn walk(&mut self, make: &Make, dt: f64, still: bool, visible: bool) -> bool {
         // The droplet splits off or melts in: the glass swells once, as under a hover.
         let had = self.had.replace(self.drops).unwrap_or(self.drops);
+        self.poked |= had != self.drops;
         if make.swell && had != self.drops && had != Drops::None && self.drops != Drops::None {
             if self.has_droplet && self.drops == Drops::Merged && self.drop.x >= NOD_AT {
                 self.nod_due = true;
@@ -508,7 +558,6 @@ impl Layer {
                 self.play_nod();
             }
         }
-        self.has_droplet = self.drops != Drops::None;
         self.hear_text();
         let to = f64::from(u8::from(self.covering == Some(true)));
         let veiling = self.cover != to;
@@ -517,12 +566,15 @@ impl Layer {
             self.cover += (to - self.cover) * (dt * speed).min(1.0);
             if still || (to - self.cover).abs() < 0.004 {
                 self.cover = to;
+                self.poked = true;
             }
         }
         let answering = self
             .adapting
             .as_mut()
             .is_some_and(|(a, ..)| a.step(dt, still));
+        self.poked |= self.adapting.is_some() && (answering || self.answered);
+        self.answered = answering;
         if still {
             let apart = self.has_droplet && self.drops == Drops::Apart;
             (self.press, self.grow_x, self.grow_y) = Default::default();
@@ -534,6 +586,7 @@ impl Layer {
             (self.settle, self.nod, self.bend) = (0.0, 0.0, 0.0);
             self.nod_due = false;
             self.bent = None;
+            self.poked |= self.fade != 1.0;
             self.fade = 1.0;
             return false;
         }
@@ -560,7 +613,7 @@ impl Layer {
         let d = scale.step(target, springs::PRESS, dt);
         self.scale = Some(scale);
         let apart = self.drops == Drops::Apart && visible && !self.pressed;
-        let row = self.row();
+        let row = self.seated > 0;
         let gone = f64::from(u8::from(apart));
         let mut e = self.has_droplet && {
             let t = match (row, apart) {
@@ -576,8 +629,10 @@ impl Layer {
         } else {
             0.0
         };
-        self.bud_springs.resize(self.buds.len(), Spring::default());
-        for (i, s) in self.bud_springs.iter_mut().enumerate() {
+        if self.bud_springs.len() < self.seated {
+            self.bud_springs.resize(self.seated, Spring::default());
+        }
+        for (i, s) in self.bud_springs.iter_mut().take(self.seated).enumerate() {
             let after = if i == 0 {
                 0.0
             } else {
@@ -660,6 +715,10 @@ impl Layer {
         if w < 2.0 || h < 2.0 {
             return None;
         }
+        // (Nothing there to paint it with: the original leaves such a host to its own CSS.)
+        if (make.paints()).is_some_and(|p| p.fill[3] < 0.02 && p.border.is_none()) {
+            return None;
+        }
         let o = &make.optics;
         let dark = Self::is_dark(make, host.surface);
         let painted = make.paint.is_some() || make.painted.is_some();
@@ -667,7 +726,7 @@ impl Layer {
         let color = match self.colors {
             Some(c) if painted => mix(c, self.fade),
             _ => make
-                .painted
+                .paints()
                 .map(|p| over(host.surface, p.fill))
                 .or(make.paint)
                 .or(o.tint_color)
@@ -792,9 +851,9 @@ impl Layer {
             && make.looked
         {
             face.squircle = true;
-            face.tint = make.dye;
+            face.tint = make.dyed();
             if let Some((a, ..)) = &self.adapting {
-                a.apply(face, make.dye.and_then(|(c, a)| labels_on(c, a)));
+                a.apply(face, make.dyed().and_then(|(c, a)| labels_on(c, a)));
             }
         }
         let face_room = face.as_ref().map_or(0.0, |x| {
@@ -986,7 +1045,8 @@ impl Layer {
             screen: [middle[0] + stretch.x, middle[1] + stretch.y],
             scale: s,
             stretched: [1.0; 2],
-            aside: [0.0; 2],
+            // (The body that reaches up over a droplet has its middle over the host's; the canvas stays.)
+            aside: [0.0, rise / 2.0],
         })
     }
 }
