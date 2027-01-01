@@ -72,8 +72,8 @@ impl Lie {
         }
         let all = 2.0 * self.room + self.count as f64 * self.step() - self.gap;
         // (What is shifted or scaled reaches as far as the next 64th of a px.)
-        let reach = ((all - self.room + past) * 64.0 - 1e-3).ceil() / 64.0;
-        let all = all.max(reach) + pull;
+        let reach = all.max(all - self.room + past) + pull;
+        let all = all.max((reach * 64.0 - 1e-3).ceil() / 64.0);
         (all.round() - self.view).max(0.0)
     }
     /// How far a slide in the middle stands from the window's start.
@@ -404,6 +404,11 @@ impl Rail {
 
     pub fn lie(&self) -> Lie {
         self.lie
+    }
+
+    /// How far all of it is shifted, pulled past an end.
+    pub fn pulled(&self) -> f64 {
+        self.pull
     }
 
     /// Where slide `i` starts, from the window's start.

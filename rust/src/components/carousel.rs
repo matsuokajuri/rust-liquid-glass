@@ -868,7 +868,8 @@ impl GlassCarousel {
 
     /// The first of a group buds off the second, whose glass draws both.
     fn budding(&self, group: usize) -> bool {
-        self.written()[group].1 && self.arrivals[group].stage != Stage::Done
+        let stage = self.arrivals[group].stage;
+        self.written()[group].1 && matches!(stage, Stage::Waiting | Stage::Coming)
     }
 
     /// The droplet's element as it arrives, and the opacity, the scale and the blur of the icon in it: play's, or the
@@ -1113,7 +1114,8 @@ impl GlassCarousel {
         // (The first slide's length is measured where it is on the screen, in numbers of 24 binary digits. While the row
         // is pulled past its end that may be a hair more than it is, and there is a px less room for the glass.)
         let [base, _] = self.ways([w.x, w.y]);
-        let (base, from) = (base as f32, self.rail.slide(0));
+        let (base, pull) = (base as f32, self.rail.pulled());
+        let from = self.rail.slide(0) - pull + f64::from(pull as f32);
         let to = base + (from + self.places.slide) as f32;
         let long = f64::from(to - (base + from as f32));
         cut(self.ways([w.w, w.h]), long, o.bend, soft, self.dpr)
@@ -1562,7 +1564,6 @@ impl GlassCarousel {
     fn dress(&mut self, engine: &mut Engine) {
         let p = &self.places;
         let o = &self.options;
-        let all = self.written();
         let second = self.group_of(Part::Next);
         let side = if o.vertical {
             Side::Above
@@ -1571,7 +1572,7 @@ impl GlassCarousel {
         };
         let drops = |group: usize| {
             let a = &self.arrivals[group];
-            if !all[group].1 || a.stage == Stage::Done {
+            if !self.budding(group) {
                 Drops::None
             } else if a.told {
                 Drops::Apart
@@ -1621,7 +1622,7 @@ impl GlassCarousel {
             view.stack = i32::from(o.vertical && matches!(k, PLAY | PREVIOUS));
             let whole = Host::of(host, [PILL; 4], self.page);
             view.host = Some(whole);
-            view.wide = Some(at.w);
+            (view.wide, view.tall) = (Some(at.w), Some(at.h));
             let layer = &mut view.layer;
             layer.side = side;
             let (is, stand, border) = match k {
@@ -2065,7 +2066,7 @@ impl Component for GlassCarousel {
         // Who is there to be seen for the first time.
         let (screen, still) = (self.screen, tick.still);
         let buds = self.written().map(|(_, buds)| buds);
-        let mut glass = false;
+        let (mut glass, mut begins) = (false, false);
         for (i, buds) in buds.into_iter().enumerate() {
             let done = self.arrivals[i].stage == Stage::Done;
             glass |= self.arrivals[i].step(tick, buds);
@@ -2081,7 +2082,7 @@ impl Component for GlassCarousel {
                     Stage::Coming
                 };
                 self.arrivals[i].parted = !buds;
-                glass = true;
+                begins = true;
             }
         }
         self.dress(engine);
@@ -2097,7 +2098,7 @@ impl Component for GlassCarousel {
         let unseen = waits.fold(false, |a, (b, g)| {
             a || (g.is_some() && b.stage == Stage::Waiting && self.held_back)
         });
-        self.moves = dots || swaps || self.rail.busy() || unseen || self.wheel.is_some();
+        self.moves = begins || dots || swaps || self.rail.busy() || unseen || self.wheel.is_some();
         glass
     }
 

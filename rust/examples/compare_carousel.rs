@@ -353,9 +353,9 @@ fn hold(s: &mut Styles, ms: f64, o: &Value, c: &GlassCarousel, engine: &Engine) 
         let (Some(host), true) = (view.host, h["vis"] == "visible") else {
             continue;
         };
-        let wide = view.wide.unwrap_or(host.w);
+        let (wide, tall) = (view.wide.unwrap_or(host.w), view.tall.unwrap_or(host.h));
         let m = host.middle();
-        let rest = Rect::new(m[0] - wide / 2.0, host.y, wide, host.h);
+        let rest = Rect::new(m[0] - wide / 2.0, m[1] - tall / 2.0, wide, tall);
         let c0 = view.carried();
         let (w, hh) = (rest.w * c0.sx, rest.h * c0.sy);
         let now = Rect::new(m[0] + c0.x - w / 2.0, m[1] + c0.y - hh / 2.0, w, hh);
@@ -583,6 +583,14 @@ fn play(path: &str, show: usize) -> [usize; 6] {
         engine.frame_with(ms / 1e3, &mut [c as &mut dyn Component])
     };
     for i in (1..200).rev() {
+        // (The page has seen them before its first frame.)
+        let first = log
+            .iter()
+            .find(|l| l[1] == "tick")
+            .map_or(start, |l| n(&l[0]));
+        if i == 1 && comes.is_some_and(|t| t <= first) {
+            c.held_back = false;
+        }
         step(&mut c, &mut engine, start - f64::from(i) * 11.0);
     }
     let mut glass = Check::default();

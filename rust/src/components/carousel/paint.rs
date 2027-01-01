@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use super::bend::{Cut, Ends, LAYERS};
 use super::{
-    DISABLED, DOTS, Disc, GLYPH, GlassCarousel, ICON, NEXT, PLAY, PREVIOUS, Part, RING, Stage, TWIN,
+    DISABLED, DOTS, Disc, GLYPH, GlassCarousel, ICON, NEXT, PLAY, PREVIOUS, Part, RING, TWIN,
 };
 use crate::engine::{Engine, Id, View};
 use crate::layer::Drops;
@@ -248,7 +248,7 @@ impl GlassCarousel {
                 continue;
             }
             // (Where the first buds off the second, that one's glass draws both until they are at rest.)
-            let budding = *buds && arrival.stage != Stage::Done;
+            let budding = *buds && self.budding(group);
             let steps = group == 1;
             scene.group(clear(clarity), |s| {
                 // (In a column the upper of two lies over the lower one's shadow.)
