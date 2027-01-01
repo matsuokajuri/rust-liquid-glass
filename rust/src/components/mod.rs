@@ -5,17 +5,36 @@
 //! [`Component::shape`] (the glass of this frame is set), then the light and the melting of
 //! neighbours are worked out over all glass, and the caller asks for [`Component::paint`].
 
+pub mod accordion;
 pub mod action_button;
 pub mod badge;
 pub mod button;
 pub mod button_group;
+pub mod card;
+pub mod carousel;
+pub mod checkbox;
 pub mod counter;
+pub mod date_reel;
+pub mod dialog;
+pub mod dropdown_menu;
+pub mod field;
+pub mod gather;
+pub mod input;
 pub mod menu;
 pub mod opener;
+pub mod parts;
+pub mod popover;
+pub mod range_slider;
 pub mod rows;
+pub mod search;
+pub mod select;
+pub mod slide_to_confirm;
+pub mod sweep;
+pub mod switch;
 pub mod tab_bar;
 pub mod tab_bar_motion;
 pub mod tabs;
+pub mod toast;
 
 use crate::engine::Engine;
 use crate::scene::Scene;

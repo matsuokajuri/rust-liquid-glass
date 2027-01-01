@@ -67,6 +67,14 @@ fn round(v: f64) -> f64 {
     (v + 0.5).floor()
 }
 
+/// The box of an anchor as CSS sees it: the 64ths of a px it touches.
+fn enclosing(r: Rect) -> Rect {
+    let low = |v: f64| (f64::from(v as f32) * 64.0).floor() / 64.0;
+    let high = |v: f64| (f64::from(v as f32) * 64.0).ceil() / 64.0;
+    let (x, y) = (low(r.x), low(r.y));
+    Rect::new(x, y, high(r.right()) - x, high(r.bottom()) - y)
+}
+
 /// `min` wins over `max`, as in UI SDK.
 fn held(v: f64, low: f64, high: f64) -> f64 {
     v.max(low).min(high.max(low))
@@ -82,6 +90,11 @@ impl Spot {
         window: [f64; 2],
         dpr: f64,
     ) -> (Rect, Side) {
+        let anchor = if self.by_script {
+            anchor
+        } else {
+            enclosing(anchor)
+        };
         let side = if self.over == Some(Over::Center) {
             self.side
         } else {

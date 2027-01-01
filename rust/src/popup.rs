@@ -479,7 +479,11 @@ impl Popup {
         } else {
             self.pressed || self.held || self.glow_hold > 0.0
         };
-        self.glow_hold = (self.glow_hold - dt).max(0.0);
+        self.glow_hold -= dt;
+        // (Steps that add up to the hold exactly end it, whatever their sum is off by.)
+        if self.glow_hold < 1e-9 {
+            self.glow_hold = 0.0;
+        }
         let speed = match (on, opening) {
             (true, _) => t.rise_speed,
             (_, true) => t.cover_fade_speed,
@@ -965,9 +969,10 @@ impl Popup {
         } else {
             [whole(host.w), whole(host.h)]
         };
+        let off = |w: f64, o: f64, k: f64| if rests { 0.0 } else { noise(w, o, sc * k) };
         let a = Rect {
-            x: host.x + stretch.x + (host.w - w) / 2.0,
-            y: host.y + stretch.y + (host.h - h) / 2.0,
+            x: host.x + stretch.x + (host.w - w) / 2.0 + off(host.w, host.x, stretch.sx),
+            y: host.y + stretch.y + (host.h - h) / 2.0 + off(host.h, host.y, stretch.sy),
             w,
             h,
         };
@@ -1472,7 +1477,7 @@ impl Popup {
         let mut k = Carry {
             sway: s.sway,
             out: self.out,
-            items: self.reveal.min(shown),
+            items: fixed(self.reveal.min(shown), 3),
             arriving: self.opening == Opening::Stretch
                 && self.panel.is_some()
                 && (self.wanted || self.rewind.is_some())
@@ -1524,7 +1529,7 @@ impl Popup {
                 k.clip =
                     Some(clip(g, l, middle, [z; 2])).filter(|c| c[..4].iter().any(|v| *v > 0.5));
                 if self.out < 1.0 {
-                    k.soft = soft(menu::CONTENT_BLUR * (1.0 - self.out));
+                    k.soft = fixed(soft(menu::CONTENT_BLUR * (1.0 - self.out)), 1);
                 }
             }
             Opening::Morph => {
@@ -1613,6 +1618,17 @@ fn fit_in(g: Shaped, [ox, oy]: [f64; 2], [w, h]: [f64; 2]) -> f64 {
 /// Whole px, as `offsetWidth` gives a length.
 fn whole(v: f64) -> f64 {
     (v + 0.5).floor()
+}
+
+/// How far off a browser measures the near side of a length `w` at `o` that is scaled around its middle
+/// (`getBoundingClientRect`, in single precision), once the length is taken back to its own size. A hair; but it
+/// decides on which px the control's canvas begins.
+fn noise(w: f64, o: f64, scale: f64) -> f64 {
+    let (w, o, scale) = (w as f32, o as f32, scale as f32);
+    let t = w / 2.0 - w / 2.0 * scale;
+    let near = t + o;
+    let far = w * scale + t + o;
+    f64::from(near) + (f64::from(far - near) - f64::from(w)) / 2.0 - f64::from(o)
 }
 
 fn smallness(w: f64, h: f64) -> f64 {

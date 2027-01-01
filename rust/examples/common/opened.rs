@@ -1,0 +1,731 @@
+//! Plays a recording of something that opens out of its control through a component of this crate, and holds the two
+//! against each other: the shader's parameters of every draw, every box, letter and light on every frame, and the
+//! pictures, where there are any.
+//!
+//! The recorder writes after every frame what has changed (`part`, name, index): `b` the box on the page, `o` the
+//! opacity, `f` the filter, `c` the clip path, `g` the background, `k` the text colour, `w` what sticks out is cut off,
+//! `y` how far it is scrolled. `extra` has the boxes of everything at rest.
+#![allow(dead_code)]
+
+use std::collections::BTreeMap;
+
+use liquid_glass::components::opener::Opener;
+use liquid_glass::components::{Component, Event, Key};
+use liquid_glass::engine::{Engine, Id};
+use liquid_glass::scene::{Item, Matrix, PictureId, Rect, Scene, Words};
+use serde_json::Value;
+
+use crate::common::{Check, Trace, n};
+use crate::pixels::Shots;
+
+pub const TRIGGER: Id = 1;
+pub const PANEL: Id = 2;
+/// The glass of the first submenu; those after it count on.
+pub const SUBS: Id = 3;
+
+/// The pictures of a recording's words and icons, by name.
+#[derive(Default)]
+pub struct Pictures {
+    names: Vec<String>,
+}
+
+impl Pictures {
+    pub fn id(&mut self, name: &str) -> PictureId {
+        let at = self.names.iter().position(|x| x == name);
+        at.unwrap_or_else(|| {
+            self.names.push(name.to_owned());
+            self.names.len() - 1
+        }) as PictureId
+    }
+
+    /// A text as the recording has it: `[says, x, y, width, height, size, weight, spacing, line height]`.
+    pub fn words(&mut self, told: &Value) -> Words {
+        let says = told[0].as_str().unwrap_or("").trim();
+        let high = told[8].as_str().and_then(|s| s.strip_suffix("px"));
+        let high = high.and_then(|s| s.parse().ok()).unwrap_or(n(&told[4]));
+        Words::whole(self.id(&format!("t:{says}")), [n(&told[3]), high], says)
+    }
+}
+
+/// What there is to build a component from.
+pub struct Given<'a> {
+    pub extra: &'a Value,
+    pub name: &'a str,
+    pub dark: bool,
+    /// The control's box at rest.
+    pub host: Rect,
+}
+
+impl Given<'_> {
+    /// The colour of the recorder's page.
+    pub fn page(&self) -> [f64; 3] {
+        let c = if self.dark {
+            [0x10, 0x10, 0x12]
+        } else {
+            [0xe8, 0xe6, 0xe3]
+        };
+        c.map(|v| f64::from(v) / 255.0)
+    }
+
+    /// A text of the list (`words`), or of the control (`host_words`).
+    pub fn words(&self, list: &str, says: &str, pictures: &mut Pictures) -> Words {
+        let all = self.extra[list].as_array().into_iter().flatten();
+        let found = all
+            .into_iter()
+            .find(|w| w[0].as_str().is_some_and(|s| s.trim() == says));
+        let Some(w) = found else {
+            println!("  no words for {says:?} in {list}");
+            return Words::whole(pictures.id(&format!("t:{says}")), [0.0, 22.5], says);
+        };
+        pictures.words(w)
+    }
+
+    /// The control's letters, each where the recording has it.
+    pub fn letters(&self, says: &str, pictures: &mut Pictures) -> Words {
+        let all: Vec<&Value> = self.extra["host_words"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .collect();
+        let count = says.chars().filter(|c| !c.is_whitespace()).count();
+        let Some(first) = all.first().filter(|_| all.len() == count) else {
+            return self.words("host_words", says, pictures);
+        };
+        let (x, last) = (n(&first[1]), all[all.len() - 1]);
+        let high = 22.5;
+        let mut words = Words {
+            size: [n(&last[1]) + n(&last[3]) - x, high],
+            letters: Vec::new(),
+            says: says.to_owned(),
+        };
+        let mut glyphs = all.iter().enumerate();
+        for c in says.chars() {
+            if c.is_whitespace() {
+                let at = words.letters.last().map_or(0.0, |l| l.1.x + l.1.w);
+                let blank = Rect::new(at, 0.0, 0.0, 0.0);
+                words.letters.push((pictures.id("blank"), blank));
+            } else if let Some((i, w)) = glyphs.next() {
+                let at = Rect::new(n(&w[1]) - x, (high - n(&w[4])) / 2.0, n(&w[3]), n(&w[4]));
+                words.letters.push((pictures.id(&format!("c:{i}")), at));
+            }
+        }
+        words
+    }
+}
+
+/// A component that opens: what it opens with.
+pub trait Opens: Component {
+    fn opener(&self) -> &Opener;
+    /// The names the recording's rows have in the scene: the picture of what each says.
+    fn rows(&self) -> Vec<PictureId>;
+}
+
+/// Something a scene paints, as it is on the page.
+#[derive(Clone, Debug)]
+pub struct Flat {
+    pub what: What,
+    pub at: Rect,
+    /// Opacity, blur, brightness.
+    pub how: [f64; 3],
+    pub color: [f64; 4],
+    pub clip: Option<Rect>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum What {
+    Ink(PictureId),
+    Fill,
+    Shadow,
+    Glass(Id),
+}
+
+pub fn flat(scene: &Scene) -> Vec<Flat> {
+    let mut out = Vec::new();
+    let mut stack = vec![(Matrix::ONE, [1.0, 0.0, 1.0], None::<Rect>)];
+    let on = |m: &Matrix, r: &Rect| {
+        let [a, b] = [m.map([r.x, r.y]), m.map([r.right(), r.bottom()])];
+        Rect::new(a[0], a[1], b[0] - a[0], b[1] - a[1])
+    };
+    for item in &scene.items {
+        let (matrix, how, clip) = *stack.last().expect("a group");
+        let (what, at, color) = match item {
+            Item::Open(g) => {
+                let inner = matrix.then(&g.matrix);
+                let cut = g.clip.as_ref().map(|(r, _)| on(&inner, r)).or(clip);
+                let how = [how[0] * g.opacity, how[1] + g.blur, how[2] * g.brightness];
+                stack.push((inner, how, cut));
+                continue;
+            }
+            Item::Close => {
+                stack.pop();
+                continue;
+            }
+            Item::Ink(id, r, c) => (What::Ink(*id), on(&matrix, r), *c),
+            Item::Fill(r, _, liquid_glass::scene::Paint::Flat(c)) => {
+                (What::Fill, on(&matrix, r), *c)
+            }
+            Item::Shadow { of, color, .. } => (What::Shadow, on(&matrix, of), *color),
+            Item::Glass(id) => (What::Glass(*id), Rect::default(), [0.0; 4]),
+            _ => continue,
+        };
+        out.push(Flat {
+            what,
+            at,
+            how,
+            color,
+            clip,
+        });
+    }
+    out
+}
+
+/// The worst difference of one kind of thing.
+#[derive(Default)]
+struct Worst {
+    off: f64,
+    said: String,
+    seen: usize,
+    bad: usize,
+}
+
+#[derive(Default)]
+pub struct Parts {
+    worst: BTreeMap<String, Worst>,
+    pub show: bool,
+    shown: usize,
+}
+
+impl Parts {
+    /// `most`: what the browser rounds on its own.
+    pub fn hold(&mut self, ms: f64, what: &str, theirs: f64, ours: f64, most: f64) {
+        let w = self.worst.entry(what.to_owned()).or_default();
+        let off = (theirs - ours).abs();
+        w.seen += 1;
+        if off > w.off {
+            (w.off, w.said) = (
+                off,
+                format!("{ms:.0} ms: theirs {theirs:.4}, ours {ours:.4}"),
+            );
+        }
+        if off > most || off.is_nan() {
+            w.bad += 1;
+            self.shown += 1;
+            if self.show && self.shown < 60 {
+                println!("{ms:.0} ms, {what}: theirs {theirs:.4}, ours {ours:.4}");
+            }
+        }
+    }
+
+    pub fn boxes(&mut self, ms: f64, what: &str, theirs: Rect, ours: Rect, most: f64) {
+        for (side, a, b) in [
+            ("x", theirs.x, ours.x),
+            ("y", theirs.y, ours.y),
+            ("right", theirs.right(), ours.right()),
+            ("bottom", theirs.bottom(), ours.bottom()),
+        ] {
+            self.hold(ms, &format!("{what} {side}"), a, b, most);
+        }
+    }
+
+    pub fn sums(&self) -> [usize; 2] {
+        let all = self.worst.values();
+        all.fold([0; 2], |[a, b], w| [a + w.seen, b + w.bad])
+    }
+
+    pub fn report(&self) {
+        let [seen, bad] = self.sums();
+        println!("{seen} boxes and styles, {bad} past the browser's own rounding");
+        for (what, w) in &self.worst {
+            if w.bad > 0 || self.show {
+                println!(
+                    "  {what:18} {} of {} off, {:.4} at {}",
+                    w.bad, w.seen, w.off, w.said
+                );
+            }
+        }
+    }
+}
+
+fn rect(v: &Value) -> Rect {
+    Rect::new(n(&v[0]), n(&v[1]), n(&v[2]), n(&v[3]))
+}
+
+/// A number of a filter: `blur(3px) brightness(0.5)`.
+fn filter(part: &Value, name: &str, none: f64) -> f64 {
+    let all = part["f"].as_str().unwrap_or("");
+    let at = all.find(&format!("{name}("));
+    at.and_then(|i| {
+        let rest = &all[i + name.len() + 1..];
+        let end = rest.find(|c: char| c != '.' && c != '-' && c != 'e' && !c.is_ascii_digit())?;
+        rest[..end].parse().ok()
+    })
+    .unwrap_or(none)
+}
+
+/// A colour of a computed style: its alpha, and its red, green and blue where the notation has them.
+fn alpha(css: &Value) -> Option<f64> {
+    let s = css.as_str()?;
+    let inner = s.split('(').nth(1)?.trim_end_matches(')');
+    if let Some((_, a)) = inner.split_once('/') {
+        return a.trim().parse().ok();
+    }
+    Some(
+        inner
+            .split(',')
+            .nth(3)
+            .map_or(1.0, |a| a.trim().parse().unwrap_or(1.0)),
+    )
+}
+
+fn rgb(css: &Value) -> Option<[f64; 3]> {
+    let s = css.as_str()?.strip_prefix("rgb")?;
+    let inner = s.split('(').nth(1)?.trim_end_matches(')');
+    let mut all = inner
+        .split(',')
+        .map(|v| v.trim().parse::<f64>().unwrap_or(0.0) / 255.0);
+    Some([all.next()?, all.next()?, all.next()?])
+}
+
+/// The rounding of a browser: a box is laid out in 1/64 px, and its edges in the recording in 1/10000.
+const BOX: f64 = 0.04;
+const CLEAR: f64 = 2e-3;
+
+/// Plays one recording.
+pub fn run(
+    path: &str,
+    show: bool,
+    build: impl Fn(&Given, &mut Pictures) -> Box<dyn Opens>,
+) -> [usize; 4] {
+    let trace = Trace::load(path);
+    let extra = &trace.told["extra"];
+    let dark = trace.dark();
+    let mut engine = Engine::default();
+    (engine.dpr, engine.window) = (1.5, [1440.0, 900.0]);
+    engine.still = extra["still"] == true;
+    let mut pictures = Pictures::default();
+    let given = Given {
+        extra,
+        name: extra["name"].as_str().unwrap_or(""),
+        dark,
+        host: rect(&extra["host"]),
+    };
+    let mut part = build(&given, &mut pictures);
+    let log = trace.log();
+    let first = log.iter().map(|l| n(&l[0])).next().unwrap_or(0.0) / 1000.0;
+    engine.pointer([given.host.x - 90.0, given.host.y - 50.0]);
+    let mut shots = Shots::beside(path, engine.dpr);
+    for i in 0..400 {
+        let now = first - f64::from(400 - i) * 0.011;
+        let moving = engine.frame_with(now, &mut [part.as_mut()]);
+        if let Some(shots) = shots.as_mut().filter(|_| i >= 300) {
+            shots.frame(painted(part.as_ref(), &engine), &engine, now, moving, None);
+        }
+    }
+    let mut draws = Check::default();
+    draws.show = show;
+    let mut parts = Parts {
+        show,
+        ..Parts::default()
+    };
+    // The control's canvas is the recording's first, the surface's the one that opens; the rest are submenus.
+    let mut canvases: Vec<(u64, Id)> =
+        vec![(trace.told["views"][0]["id"].as_u64().unwrap_or(0), TRIGGER)];
+    let mut out = false;
+    let rests: Vec<Rect> = boxes_of(
+        extra,
+        "rects",
+        &[
+            "option",
+            "menuitem",
+            "menuitemcheckbox",
+            "menuitemradio",
+            "item",
+        ],
+    );
+    let mut theirs: BTreeMap<(String, usize), Value> = BTreeMap::new();
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut due: Option<f64> = None;
+    let mut let_go = None;
+    let mut undrawn = 0usize;
+    for (i, l) in log.iter().enumerate() {
+        let (ms, kind) = (n(&l[0]), l[1].as_str().unwrap_or(""));
+        if !matches!(
+            kind,
+            "part" | "count" | "draw" | "copy" | "style" | "panel" | "open" | "shot"
+        ) && let Some(at) = due.take()
+        {
+            let scene = flat(&painted(part.as_ref(), &engine));
+            compare(
+                &mut parts,
+                at,
+                &theirs,
+                &counts,
+                &scene,
+                part.as_ref(),
+                &engine,
+                &rests,
+                &pictures,
+                extra,
+            );
+        }
+        match kind {
+            "tick" => {
+                let moving = engine.frame_with(ms / 1000.0, &mut [part.as_mut()]);
+                let_go = None;
+                due = Some(ms);
+                if let Some(shots) = &mut shots {
+                    let rest = log[i + 1..].iter().take_while(|l| l[1] != "tick");
+                    let shot = rest.filter(|l| l[1] == "shot").find_map(|l| l[2].as_str());
+                    shots.frame(
+                        painted(part.as_ref(), &engine),
+                        &engine,
+                        ms / 1000.0,
+                        moving,
+                        shot,
+                    );
+                }
+            }
+            "pointermove" | "pointerdown" | "pointerup" => {
+                let at = [n(&l[2]), n(&l[3])];
+                let event = match kind {
+                    "pointermove" => Event::Move(at),
+                    // (The press that is handed on once the real one is let go: glass-popup.tsx's own doing.)
+                    "pointerdown" if let_go == Some(at) => continue,
+                    "pointerdown" => Event::Down(at),
+                    _ => {
+                        let_go = Some(at);
+                        Event::Up(at)
+                    }
+                };
+                part.event(&event, &mut engine);
+            }
+            "keydown" | "keyup" => {
+                let name = l[5].as_str().or(l[2].as_str()).unwrap_or("");
+                let down = kind == "keydown";
+                if let Some(key) = key(name) {
+                    part.event(
+                        &Event::Key {
+                            key,
+                            down,
+                            shift: false,
+                        },
+                        &mut engine,
+                    );
+                } else if down && name.chars().count() == 1 {
+                    part.event(&Event::Text(name.to_owned()), &mut engine);
+                }
+            }
+            "draw" => {
+                let Some(canvas) = trace.owner[i].map(u64::from) else {
+                    continue;
+                };
+                let id = canvases
+                    .iter()
+                    .find(|c| c.0 == canvas)
+                    .map(|c| c.1)
+                    .unwrap_or_else(|| {
+                        let id = SUBS + canvases.iter().filter(|c| c.1 >= SUBS).count() as Id;
+                        canvases.push((canvas, id));
+                        id
+                    });
+                if let Some(u) = engine.uniforms(id) {
+                    draws.draw(ms, id, &l[5], &u);
+                } else {
+                    undrawn += 1;
+                    if show && undrawn < 6 {
+                        println!("{ms:.0} ms: the glass {id} is not drawn here");
+                    }
+                }
+            }
+            "open" => {
+                let (canvas, opens) = (l[2].as_u64().unwrap_or(0), l[3] == true);
+                let known = canvases.iter().find(|c| c.0 == canvas).map(|c| c.1);
+                // (A surface that was gone comes back with a canvas of its own.)
+                let id = known.unwrap_or_else(|| {
+                    let sub = SUBS + canvases.iter().filter(|c| c.1 >= SUBS).count() as Id;
+                    let id = if out { sub } else { PANEL };
+                    canvases.push((canvas, id));
+                    id
+                });
+                if id == PANEL {
+                    out = opens;
+                }
+            }
+            "part" => {
+                let at = (l[2].as_str().unwrap_or("").to_owned(), n(&l[3]) as usize);
+                theirs.insert(at, l[4].clone());
+            }
+            "count" => {
+                let (name, count) = (l[2].as_str().unwrap_or("").to_owned(), n(&l[3]) as usize);
+                theirs.retain(|k, _| k.0 != name || k.1 < count);
+                counts.insert(name, count);
+            }
+            _ => {}
+        }
+    }
+    draws.report();
+    if undrawn > 0 {
+        println!("{undrawn} draws of glass that is not there here");
+    }
+    parts.report();
+    if let Some(shots) = &shots {
+        shots.report();
+    }
+    let [seen, bad] = parts.sums();
+    [draws.draws, draws.bad + undrawn, seen, bad]
+}
+
+/// The boxes of the rows at rest: what has one of these roles, in the page's order.
+fn boxes_of(extra: &Value, list: &str, roles: &[&str]) -> Vec<Rect> {
+    let all = extra[list].as_array().into_iter().flatten();
+    all.filter(|r| r[1].as_str().is_some_and(|s| roles.contains(&s)))
+        .map(|r| Rect::new(n(&r[2]), n(&r[3]), n(&r[4]), n(&r[5])))
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compare(
+    parts: &mut Parts,
+    ms: f64,
+    theirs: &BTreeMap<(String, usize), Value>,
+    counts: &BTreeMap<String, usize>,
+    scene: &[Flat],
+    part: &dyn Opens,
+    engine: &Engine,
+    rests: &[Rect],
+    pictures: &Pictures,
+    extra: &Value,
+) {
+    let of = |name: &str, i: usize| theirs.get(&(name.to_owned(), i)).unwrap_or(&Value::Null);
+    let o = |v: &Value| v["o"].as_f64().unwrap_or(1.0);
+    let opener = part.opener();
+    let host = of("host", 0);
+    if let Some((p, _)) = engine.popups.get(&opener.trigger) {
+        let stretch = engine
+            .views
+            .get(&opener.trigger)
+            .map_or_else(Default::default, |v| v.stretch);
+        if let Some(r) = p.anchor(stretch) {
+            parts.boxes(ms, "control", rect(&host["b"]), r, BOX);
+        }
+    }
+    let there = counts.get("panel").copied().unwrap_or(0) > 0;
+    let sheet = opener.sheet(engine);
+    parts.hold(
+        ms,
+        "surface there",
+        f64::from(u8::from(there)),
+        f64::from(u8::from(sheet.is_some())),
+        0.0,
+    );
+    // The label's letters and icons.
+    let inside = o(of("label", 0)) * o(host);
+    let soft = filter(of("label", 0), "blur", 0.0);
+    let light = filter(of("label", 0), "brightness", 1.0);
+    let ink = |name: &str| {
+        let id = pictures.names.iter().position(|x| x == name)? as PictureId;
+        scene.iter().find(|f| f.what == What::Ink(id))
+    };
+    for (name, count) in [("icon", 1), ("char", 40)] {
+        for i in 0..count {
+            let t = of(name, i);
+            if t.is_null() || t["b"][2] == 0 {
+                continue;
+            }
+            let ours = ink(&match name {
+                "icon" => "i:host".to_owned(),
+                _ => format!("c:{i}"),
+            });
+            let clear = o(t) * inside;
+            let ours_clear = ours.map_or(0.0, |f| f.how[0] * f.color[3]);
+            parts.hold(ms, &format!("{name} opacity"), clear, ours_clear, CLEAR);
+            if let Some(f) = ours.filter(|_| clear > 0.0) {
+                parts.boxes(ms, name, rect(&t["b"]), f.at, BOX);
+                let blur = filter(t, "blur", 0.0) + soft;
+                parts.hold(ms, &format!("{name} blur"), blur, f.how[1], 2e-2);
+                let bright = filter(t, "brightness", 1.0) * light;
+                parts.hold(ms, &format!("{name} light"), bright, f.how[2], 2e-3);
+                if let Some(c) = rgb(&t["k"]) {
+                    parts.hold(ms, &format!("{name} colour"), c[0], f.color[0], 3e-3);
+                }
+            }
+        }
+    }
+    let Some(sheet) = sheet.filter(|_| there) else {
+        return;
+    };
+    // (Hidden for the frame on which it is taken off the page.)
+    let stands = rect(&of("panel", 0)["b"]);
+    if stands.w == 0.0 {
+        return;
+    }
+    parts.boxes(ms, "surface", stands, sheet, BOX);
+    // The shadow: its opacity is on the element, ours in its colour.
+    let t = of("shadow", 0);
+    if !t.is_null() {
+        let ours = scene.iter().find(|f| f.what == What::Shadow);
+        let full = t["h"]
+            .as_str()
+            .and_then(|h| alpha(&Value::from(h.split(')').next().unwrap_or(""))));
+        let clear = o(t) * full.unwrap_or(1.0);
+        parts.hold(
+            ms,
+            "shadow opacity",
+            clear,
+            ours.map_or(0.0, |f| f.color[3]),
+            CLEAR,
+        );
+        if let Some(f) = ours.filter(|_| clear > 0.0) {
+            parts.boxes(ms, "shadow", rect(&t["b"]), f.at, BOX);
+        }
+    }
+    // The list, by what each of its rows says: where the words lie at rest in their row, they lie in it as it moves.
+    let list = of("list", 0);
+    let (clear, soft, light) = (
+        o(list),
+        filter(list, "blur", 0.0),
+        filter(list, "brightness", 1.0),
+    );
+    let words: Vec<&Value> = extra["words"].as_array().into_iter().flatten().collect();
+    let rows = part.rows();
+    for (i, rest) in rests.iter().enumerate() {
+        let t = of("item", i);
+        if t.is_null() || rest.w <= 0.0 {
+            continue;
+        }
+        let now = rect(&t["b"]);
+        let (kx, ky) = (now.w / rest.w, now.h / rest.h);
+        let row_clear = clear * o(t);
+        let lit = scene.iter().find(|f| {
+            f.what == What::Fill
+                && (f.at.x - now.x).abs() < 0.5
+                && (f.at.y - now.y).abs() < 0.5
+                && (f.at.h - now.h).abs() < 1.0
+        });
+        let marked = alpha(&t["g"]).unwrap_or(0.0);
+        parts.hold(
+            ms,
+            "highlight",
+            marked * row_clear,
+            lit.map_or(0.0, |f| f.color[3] * f.how[0]),
+            CLEAR,
+        );
+        let Some(w) = words.iter().find(|w| {
+            let (x, y) = (n(&w[1]), n(&w[2]));
+            x >= rest.x && y >= rest.y && y < rest.bottom()
+        }) else {
+            continue;
+        };
+        // (The letters stand in their line by whole px: the line's middle is what they are off by.)
+        let high = w[8].as_str().and_then(|s| s.strip_suffix("px"));
+        let high = high.and_then(|s| s.parse().ok()).unwrap_or(n(&w[4]));
+        let middle = n(&w[2]) + n(&w[4]) / 2.0 + ((high - n(&w[4])) / 2.0).fract();
+        let want = Rect::new(
+            now.x + (n(&w[1]) - rest.x) * kx,
+            now.y + (middle - rest.y) * ky,
+            n(&w[3]) * kx,
+            0.0,
+        );
+        let ours = rows
+            .get(i)
+            .and_then(|id| scene.iter().find(|f| f.what == What::Ink(*id)));
+        parts.hold(
+            ms,
+            "row opacity",
+            row_clear,
+            ours.map_or(0.0, |f| f.how[0]),
+            CLEAR,
+        );
+        if let Some(f) = ours.filter(|_| row_clear > 0.0) {
+            let line = Rect::new(f.at.x, f.at.y + f.at.h / 2.0, f.at.w, 0.0);
+            parts.boxes(ms, "row", want, line, BOX);
+            parts.hold(ms, "row blur", soft, f.how[1], 2e-2);
+            parts.hold(ms, "row light", light, f.how[2], 2e-3);
+            if let Some(c) = rgb(&t["k"]) {
+                for (j, name) in ["red", "green", "blue"].iter().enumerate() {
+                    parts.hold(ms, &format!("row {name}"), c[j], f.color[j], 3e-3);
+                }
+            }
+        }
+    }
+    // (The cut of a list: `inset(top right bottom left round …)`, in its own px.)
+    if let Some(cut) = list["c"].as_str().filter(|_| clear > 0.0)
+        && let Some(f) = rows
+            .iter()
+            .find_map(|id| scene.iter().find(|f| f.what == What::Ink(*id)))
+    {
+        let px: Vec<f64> = cut
+            .trim_start_matches("inset(")
+            .split(' ')
+            .take_while(|v| *v != "round")
+            .filter_map(|v| v.trim_end_matches(')').trim_end_matches("px").parse().ok())
+            .collect();
+        let at = |i: usize| {
+            px.get(i)
+                .or(px.get(i.saturating_sub(2)))
+                .or(px.first())
+                .copied()
+                .unwrap_or(0.0)
+        };
+        let now = rect(&list["b"]);
+        let k: Vec<f64> = list["s"]
+            .as_str()
+            .unwrap_or("1")
+            .split(' ')
+            .filter_map(|v| v.parse().ok())
+            .collect();
+        let (kx, ky) = (
+            k.first().copied().unwrap_or(1.0),
+            k.get(1).or(k.first()).copied().unwrap_or(1.0),
+        );
+        let want = Rect::new(
+            now.x + at(3) * kx,
+            now.y + at(0) * ky,
+            now.w - (at(1) + at(3)) * kx,
+            now.h - (at(0) + at(2)) * ky,
+        );
+        parts.boxes(ms, "cut", want, f.clip.unwrap_or_default(), 0.06);
+    }
+}
+
+fn painted(part: &dyn Opens, engine: &Engine) -> Scene {
+    let mut scene = Scene::default();
+    part.paint(engine, &mut scene);
+    scene
+}
+
+fn key(name: &str) -> Option<Key> {
+    Some(match name {
+        "Enter" => Key::Enter,
+        " " => Key::Space,
+        "Tab" => Key::Tab,
+        "Escape" => Key::Escape,
+        "ArrowLeft" => Key::Left,
+        "ArrowRight" => Key::Right,
+        "ArrowUp" => Key::Up,
+        "ArrowDown" => Key::Down,
+        "Home" => Key::Home,
+        "End" => Key::End,
+        "PageUp" => Key::PageUp,
+        "PageDown" => Key::PageDown,
+        "Backspace" => Key::Backspace,
+        "Delete" => Key::Delete,
+        _ => return None,
+    })
+}
+
+/// Runs every recording named on the command line.
+pub fn all(build: impl Fn(&Given, &mut Pictures) -> Box<dyn Opens>) {
+    let show = std::env::var("SHOW").is_ok();
+    let mut sum = [0; 4];
+    for path in std::env::args().skip(1) {
+        println!("== {}", path.rsplit(['/', '\\']).next().unwrap_or(&path));
+        for (s, v) in sum.iter_mut().zip(run(&path, show, &build)) {
+            *s += v;
+        }
+    }
+    println!(
+        "all: {} draws, {} bad; {} boxes and styles, {} bad",
+        sum[0], sum[1], sum[2], sum[3]
+    );
+}
