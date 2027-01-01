@@ -413,6 +413,24 @@ pub fn run(
     let start = spot.map_or([5.0; 2], |_| [5.0; 2]);
     engine.pointer(start);
     let mut shots = Shots::beside(path, engine.dpr);
+    if let Some(shots) = &mut shots {
+        // (Wherever a host ever is, and the digits of a drum go past the line they stand on.)
+        let hosts = log.iter().filter(|l| l[1] == "leaf" && l[3] == "host");
+        let mut near: BTreeMap<String, Rect> = BTreeMap::new();
+        for (id, r) in hosts.map(|l| (l[2].to_string(), rect(&l[4]))) {
+            let r = r.grown(r.h);
+            near.entry(id)
+                .and_modify(|all| {
+                    let (x, y) = (all.x.min(r.x), all.y.min(r.y));
+                    let right = (all.x + all.w).max(r.x + r.w);
+                    let bottom = (all.y + all.h).max(r.y + r.h);
+                    *all = Rect::new(x, y, right - x, bottom - y);
+                })
+                .or_insert(r);
+        }
+        let near: Vec<Rect> = near.into_values().collect();
+        shots.letters(|name| pictures.id(name), &near);
+    }
     // (Recorded with only the words and the caller's icons hidden: what the kit itself draws in their colour is held
     // against theirs too.)
     let inked = trace.told["extra"]["inked"] == true;

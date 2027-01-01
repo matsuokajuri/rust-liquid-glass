@@ -536,6 +536,15 @@ impl Walk<'_> {
         snapped(&r.moved(x, y), self.f.grid).moved(-x, -y)
     }
 
+    /// By how much a group is moved for its corner to lie on whole px of the page ([`Group::corner`]).
+    fn put(&self, g: &Group) -> Matrix {
+        let Some([x, y]) = g.corner.filter(|_| self.page) else {
+            return Matrix::ONE;
+        };
+        let to = self.snapped(&Rect::new(x, y, 0.0, 0.0));
+        Matrix::shift(to.x - x, to.y - y)
+    }
+
     /// Where glass lies. A layer of one's own takes other glass from where its canvas is laid out (`style.left` and so
     /// on, as glass-tab-bar.tsx does): how its owner has stretched it is not known there.
     fn stands(&self, m: &Lens) -> Rect {
@@ -1893,7 +1902,7 @@ impl Painter {
             matrix = matrix.then(&Matrix([x, 0.0, 0.0, y, to.x - r.x * x, to.y - r.y * y]));
         }
         // (A transform of the `<svg>` itself goes about where its box has been put.)
-        matrix = matrix.then(&g.matrix);
+        matrix = matrix.then(&w.put(g)).then(&g.matrix);
         if undone(&matrix).is_none() {
             return;
         }
@@ -2364,7 +2373,7 @@ impl Painter {
                 ),
                 Item::Open(g) => {
                     let end = end_of(items, i, true);
-                    let inner = matrix.then(&g.matrix);
+                    let inner = matrix.then(&w.put(g)).then(&g.matrix);
                     let found = self.extent(&items[i..end], &inner, w);
                     i = end + 1;
                     let Some(mut r) = found else { continue };

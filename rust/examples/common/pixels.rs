@@ -29,6 +29,8 @@ pub struct Shots {
     pub everywhere: bool,
     /// Where else the two are held against each other than around glass, in CSS px: what has none.
     pub around: Vec<Rect>,
+    /// The letters to paint words with: see [`Shots::letters`].
+    letters: Vec<Letter>,
     found: Vec<Found>,
     last: Vec<u8>,
 }
@@ -51,6 +53,15 @@ fn shapes(folder: &str, name: &str, size: [u32; 2], rgba: &[u8], dpr: f64) -> Op
         Some(of(Rect::new(*x, *y, *w, *h), *round, color))
     });
     Some(all.into_iter().chain(told).collect())
+}
+
+/// A letter as the browser paints it: which of the scene's pictures it stands for and how tall a box it has there, its
+/// own picture, and where that lies from the corner of the box.
+struct Letter {
+    of: PictureId,
+    tall: f64,
+    picture: PictureId,
+    at: Rect,
 }
 
 /// What came out of one picture: the mean and the largest difference of its channels around the glass (of 255), and how
@@ -83,6 +94,7 @@ impl Shots {
             bare: true,
             everywhere: false,
             around: Vec::new(),
+            letters: Vec::new(),
             found: Vec::new(),
             last: Vec::new(),
         })
@@ -93,6 +105,27 @@ impl Shots {
         let (size, rgba) = load(&format!("{}/{name}", self.folder));
         self.behind = self.painter.picture(size, &rgba);
         self.stage = shapes(&self.folder, name, size, &rgba, self.dpr);
+    }
+
+    /// Paints words too, where the recording shows them: `glyphs.json` in its folder is a list of `[name, tall, file, x, y,
+    /// w, h]`, each a letter cut out of a picture of the browser's (in `glyphs/`), and `id` tells the scene's picture of
+    /// that name. `near`: where the words are, for there may be no glass around them.
+    pub fn letters(&mut self, mut id: impl FnMut(&str) -> PictureId, near: &[Rect]) {
+        let Ok(told) = std::fs::read(format!("{}/glyphs.json", self.folder)) else {
+            return;
+        };
+        let told: Vec<(String, f64, String, f64, f64, f64, f64)> =
+            serde_json::from_slice(&told).unwrap_or_default();
+        for (name, tall, file, x, y, w, h) in told {
+            let (size, rgba) = load(&format!("{}/glyphs/{file}", self.folder));
+            self.letters.push(Letter {
+                of: id(&name),
+                tall,
+                picture: self.painter.picture(size, &rgba),
+                at: Rect::new(x, y, w, h),
+            });
+        }
+        self.around.extend(near);
     }
 
     /// A picture of one colour, for a scene to paint with.
@@ -109,7 +142,17 @@ impl Shots {
         moving: bool,
         shot: Option<&str>,
     ) {
-        if self.bare {
+        if !self.letters.is_empty() {
+            for i in &mut scene.items {
+                let Item::Ink(id, r, color) = i else {
+                    continue;
+                };
+                let same = |l: &&Letter| l.of == *id && (l.tall - r.h).abs() < 0.02;
+                if let Some(l) = self.letters.iter().find(same) {
+                    *i = Item::Ink(l.picture, l.at.moved(r.x, r.y), *color);
+                }
+            }
+        } else if self.bare {
             scene.items.retain(|i| {
                 !matches!(
                     i,
