@@ -492,7 +492,7 @@ pub fn run(
                     );
                 }
             }
-            "state" | "focusin" | "focusout" | "told" => {
+            "state" | "focusin" | "focusout" | "told" | "read" | "lit" => {
                 let id = ours(
                     l[2].as_i64()
                         .and_then(|v| u32::try_from(v).ok())
