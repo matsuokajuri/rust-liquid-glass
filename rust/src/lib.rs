@@ -21,4 +21,5 @@ pub mod scene;
 pub mod spring;
 pub mod surface;
 pub mod tabs;
+pub mod transition;
 pub mod view;
