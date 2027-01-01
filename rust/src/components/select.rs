@@ -283,6 +283,8 @@ impl GlassSelect {
 
     fn shut(&mut self) {
         self.opener.turn(false);
+        // (A text field shows that it has the keyboard, however it came by it, and so does what gets it from one.)
+        self.opener.ring |= self.find.is_some();
         (self.here, self.pressed) = (None, None);
     }
 
@@ -608,6 +610,7 @@ impl Component for GlassSelect {
                     engine.down(self.opener.panel, *at, self.pressed.map(|_| [wide, ROW]));
                 } else if self.opener.down(engine, *at) == Turn::Shut {
                     self.shut();
+                    self.opener.ring &= self.opener.on_control(engine, *at);
                 }
             }
             Event::Up(at) => {

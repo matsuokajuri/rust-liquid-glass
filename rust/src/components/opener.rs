@@ -93,6 +93,8 @@ pub struct Opener {
     open: bool,
     /// Whether what last pressed anything on the page was a key (`byKey`), and whether the focus shows for it.
     by_key: bool,
+    /// A ring shows that the keyboard is on it (`:focus-visible`).
+    pub ring: bool,
     hovered: bool,
     /// Pressed while shut: it opens when let go on the control.
     waiting: bool,
@@ -118,6 +120,7 @@ impl Opener {
             focused: false,
             open: false,
             by_key: false,
+            ring: false,
             hovered: false,
             waiting: false,
             pointer: None,
@@ -131,12 +134,15 @@ impl Opener {
     /// Opens or shuts it. `by_key`: at once, without the motion.
     pub fn turn(&mut self, open: bool) {
         self.open = open;
+        // (What opens takes the keyboard, and gives it back with a ring only if a key has shut it.)
+        self.ring &= !open;
         self.waiting = false;
     }
 
     /// Gives it the keyboard, or takes it away. `shown`: it came by a key, so a ring shows it.
     pub fn focus(&mut self, on: bool, shown: bool) {
         self.focused = on;
+        self.ring = on && shown;
         if on {
             self.by_key = shown;
         }
@@ -144,7 +150,7 @@ impl Opener {
 
     /// Any key anywhere: what opens or shuts next does so without motion.
     pub fn keyed(&mut self) {
-        self.by_key = true;
+        (self.by_key, self.ring) = (true, true);
     }
 
     pub fn by_key(&self) -> bool {
@@ -326,6 +332,7 @@ impl Opener {
     pub fn down(&mut self, engine: &mut Engine, at: [f64; 2]) -> Turn {
         self.pointed(engine, at);
         let on = !self.disabled && self.on_control(engine, at);
+        self.ring &= on;
         if on {
             engine.down(self.trigger, at, None);
         }
@@ -406,7 +413,7 @@ impl Opener {
                 };
                 scene.group(moved, |scene| {
                     inside(scene);
-                    if self.focused && self.by_key && !self.open && !self.disabled {
+                    if self.focused && self.ring && !self.open && !self.disabled {
                         scene.line(self.at.grown(4.0), corner + 4.0, 2.0, FOCUS);
                     }
                 });

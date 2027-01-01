@@ -80,10 +80,16 @@ fn build(g: &Given, p: &mut Pictures) -> Box<dyn Opens> {
             let found = typed.iter().find(|w| w.says == s);
             found.cloned().unwrap_or_default()
         });
+        // (`text-sm`: lines of 20 px.)
+        let mut none = g.spelt("No results", 14.0, 400.0, p);
+        none.size[1] = 20.0;
+        for (_, r) in &mut none.letters {
+            r.h = 20.0;
+        }
         m = m.with_search(Find::new(
             write,
             g.spelt("Search cities", 15.0, 400.0, p),
-            g.spelt("No results", 14.0, 400.0, p),
+            none,
             p.id("i:glass"),
             p.id("i:check"),
         ));
@@ -95,6 +101,7 @@ fn build(g: &Given, p: &mut Pictures) -> Box<dyn Opens> {
         "sel_liquid" => m.opener.surface = Surface::Liquid,
         "sel_frosted" => m.opener.surface = Surface::Frosted,
         "sel_keys" => m.opener.focus(true, true),
+        "sel_search" => m.opener.focus(true, false),
         _ => {}
     }
     Box::new(m)
@@ -109,6 +116,15 @@ impl Opens for GlassSelect {
         let first = |i: usize| self.choices[i].label.letters.first().map(|l| l.0);
         let shown = shown.map(|i| first(i).unwrap_or(PictureId::MAX));
         shown.collect()
+    }
+    fn names(&self) -> Vec<String> {
+        let shown = self.shown().into_iter();
+        let mut names: Vec<String> = shown
+            .filter_map(|i| self.choices[i].group.as_ref())
+            .map(|g| g.says.clone())
+            .collect();
+        names.dedup();
+        names
     }
 }
 

@@ -165,6 +165,10 @@ pub trait Opens: Component {
     fn inner(&self) -> Vec<PictureId> {
         Vec::new()
     }
+    /// The names of groups that stand in a list with a search field, from its top.
+    fn names(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// An `opacity-…` of its own on what says this, which is not in the recording.
     fn faint(&self, _says: &str) -> f64 {
         1.0
@@ -200,6 +204,8 @@ struct AtRest {
     /// `[says, its box, its row]`; the box's height is none, its top the middle of the line.
     words: Vec<(String, Rect, Option<usize>)>,
     icons: Vec<Rect>,
+    /// The names of its groups, where they are something of their own.
+    names: Vec<Rect>,
 }
 
 impl AtRest {
@@ -235,7 +241,9 @@ impl AtRest {
             (w[0].as_str().unwrap_or("").trim().to_owned(), at, row)
         });
         let words = words.collect();
+        let names = boxes_of(extra, rects, &["select-group-label"]);
         Self {
+            names,
             sheet,
             list,
             row,
@@ -836,7 +844,20 @@ fn compare(
     let inside: Vec<Rect> = (0..count("subitem"))
         .map(|i| rect(&of("subitem", i)["b"]))
         .collect();
-    let own = (0..count(rest.row)).filter(|i| !inside.contains(&rect(&of(rest.row, *i)["b"])));
+    // (The field of a searched list and its names arrive like its rows.)
+    let row = if count("option") > 0 {
+        "option"
+    } else {
+        rest.row
+    };
+    // (What the search leaves out stays in the page without a box. What is scrolled out of the list is not painted.)
+    let boxed = |name: &str, i: usize| n(&of(name, i)["b"][2]) > 0.0;
+    let window = rect(&of("list", 1)["b"]);
+    let seen = |r: &Rect| window.h == 0.0 || r.bottom() > window.y && r.y < window.bottom();
+    let own = (0..count(row)).filter(|i| {
+        let searched = row == "option" && !boxed(row, *i);
+        !searched && !inside.contains(&rect(&of(row, *i)["b"]))
+    });
     let sub = engine.views.get(&SUBS).and_then(|v| v.host.as_ref());
     let there = f64::from(u8::from(sub.is_some()));
     parts.hold(ms, "submenu there", count("sub") as f64, there, 0.0);
@@ -851,7 +872,7 @@ fn compare(
     }
     let all = own
         .enumerate()
-        .map(|(i, at)| (rest, rest.row, [i, at], &rows, clear));
+        .map(|(i, at)| (rest, row, [i, at], &rows, clear));
     let all = all.chain((0..inside.len()).map(|i| (sub_rest, "subitem", [i; 2], &inner, 1.0)));
     for (rest, kind, [i, at], rows, clear) in all {
         let t = of(kind, at);
@@ -860,6 +881,9 @@ fn compare(
         }
         let now = rect(&t["b"]);
         let now = if kind == "subitem" { now } else { dropped(now) };
+        if !seen(&now) {
+            continue;
+        }
         let row_clear = clear * o(t);
         let lit = scene.iter().find(|f| {
             f.what == What::Fill
@@ -913,7 +937,34 @@ fn compare(
             parts.boxes(ms, "row icon", want, found.unwrap_or_default(), BOX);
         }
     }
-    for (s, at, _) in rest.words.iter().filter(|w| w.2.is_none()) {
+    let (named, mut names) = (part.names(), Vec::new());
+    if !rest.names.is_empty() {
+        let all = (0..count("name")).filter(|i| boxed("name", *i));
+        names.extend(all);
+        let (n, ours) = (names.len() as f64, named.len() as f64);
+        parts.hold(ms, "names there", n, ours, 0.0);
+    }
+    for (i, s) in names.iter().zip(&named) {
+        let t = of("name", *i);
+        if !seen(&rect(&t["b"])) {
+            continue;
+        }
+        let at = rest.words.iter().find(|w| w.0 == *s).map(|w| w.1);
+        let Some((at, from)) = at.and_then(|at| {
+            let from = rest.names.iter().find(|r| r.has([at.x, at.y]))?;
+            Some((at, *from))
+        }) else {
+            continue;
+        };
+        let want = moved(at, from, dropped(rect(&t["b"])));
+        hold(parts, "name", &inks(s), want, clear * o(t));
+    }
+    if count("input") > 0 && clear > 0.0 {
+        search(parts, ms, &of, &count, scene, pictures, clear);
+    }
+    let mut loose = rest.words.clone();
+    loose.retain(|w| w.2.is_none() && !named.contains(&w.0) && rest.names.is_empty());
+    for (s, at, _) in &loose {
         let ours = inks(s);
         if list["b"].is_null() || rest.list.w == 0.0 {
             continue;
@@ -961,9 +1012,116 @@ fn compare(
     }
 }
 
+/// The field over a list, and what it does to the list's words.
+fn search<'a>(
+    parts: &mut Parts,
+    ms: f64,
+    of: &dyn Fn(&str, usize) -> &'a Value,
+    count: &dyn Fn(&str) -> usize,
+    scene: &[Flat],
+    pictures: &Pictures,
+    clear: f64,
+) {
+    let name = |f: &Flat| match f.what {
+        What::Ink(id) => pictures.names.get(id as usize).map_or("", |s| s.as_str()),
+        _ => "",
+    };
+    let opacity = |v: &Value| v["o"].as_f64().unwrap_or(1.0);
+    let field = rect(&of("input", 0)["b"]);
+    let inside = clear * opacity(of("item", 0));
+    let glass = scene.iter().find(|f| name(f) == "i:glass");
+    parts.hold(
+        ms,
+        "glass opacity",
+        inside * 0.6,
+        glass.map_or(0.0, |f| f.how[0] * f.color[3]),
+        CLEAR,
+    );
+    if let Some(f) = glass.filter(|_| inside > 0.0) {
+        let want = Rect::new(field.x - 26.0, field.y + 12.0, 16.0, 16.0);
+        parts.boxes(ms, "glass", want, f.at, BOX);
+    }
+    // (What is typed, or stands there instead, is the one line in the middle of the field.)
+    let line = scene
+        .iter()
+        .find(|f| name(f).starts_with("t:") && (f.at.middle()[1] - field.middle()[1]).abs() < 6.0);
+    if let Some(f) = line.filter(|_| inside > 0.0) {
+        parts.hold(ms, "field x", field.x, f.at.x, BOX);
+        parts.hold(ms, "field y", field.middle()[1], f.at.middle()[1], BOX);
+    }
+    // The letters that stand back, run by run.
+    let all: Vec<Rect> = (0..count("mute"))
+        .map(|i| rect(&of("mute", i)["b"]))
+        .collect();
+    let mut runs: Vec<(Rect, String)> = Vec::new();
+    for f in scene.iter().filter(|f| (f.color[3] - 0.6).abs() < 1e-3) {
+        let Some((word, _)) = name(f).split_once('\u{1}') else {
+            continue;
+        };
+        if line.is_some_and(|l| (l.at.y - f.at.y).abs() < 1.0) {
+            continue;
+        }
+        match runs.last_mut() {
+            Some((r, w)) if w == word && (r.right() - f.at.x).abs() < 0.1 => {
+                r.w = f.at.right() - r.x;
+            }
+            _ => runs.push((f.at, word.to_owned())),
+        }
+    }
+    for (r, _) in &runs {
+        let off = |a: &Rect| {
+            let [a, b] = [a.middle(), r.middle()];
+            (a[0] - b[0]).hypot(a[1] - b[1])
+        };
+        let near = all.iter().copied().min_by(|a, b| off(a).total_cmp(&off(b)));
+        let want = near.unwrap_or_default();
+        parts.hold(ms, "faint x", want.x, r.x, BOX);
+        parts.hold(ms, "faint right", want.right(), r.right(), BOX);
+        // (Its letters stand in their line by whole px.)
+        parts.hold(ms, "faint y", want.middle()[1] + 0.25, r.middle()[1], BOX);
+    }
+    parts.hold(
+        ms,
+        "faint there",
+        f64::from(u8::from(!all.is_empty())),
+        f64::from(u8::from(!runs.is_empty())),
+        0.0,
+    );
+    let check = scene.iter().find(|f| name(f) == "i:check");
+    let want = count("tick") > 0;
+    let there = f64::from(u8::from(check.is_some()));
+    parts.hold(ms, "tick there", f64::from(u8::from(want)), there, 0.0);
+    if let Some(f) = check.filter(|f| want && f.how[0] > 0.0) {
+        parts.boxes(ms, "tick", rect(&of("tick", 0)["b"]), f.at, BOX);
+    }
+    let t = of("empty", 0);
+    let none = rect(&t["b"]);
+    let ours: Vec<&Flat> = scene
+        .iter()
+        .filter(|f| name(f).starts_with("t:No results"))
+        .collect();
+    let shown = none.h > 0.0;
+    parts.hold(
+        ms,
+        "empty opacity",
+        if shown { clear * opacity(t) } else { 0.0 },
+        ours.first().map_or(0.0, |f| f.how[0] * f.color[3]),
+        CLEAR,
+    );
+    if let (true, Some(a), Some(b)) = (shown, ours.first(), ours.last()) {
+        let [x, y] = none.middle();
+        parts.hold(ms, "empty x", x, f64::midpoint(a.at.x, b.at.right()), BOX);
+        parts.hold(ms, "empty y", y, a.at.middle()[1], BOX);
+    }
+}
+
 fn painted(part: &dyn Opens, engine: &Engine) -> Scene {
     let mut scene = Scene::default();
     part.paint(engine, &mut scene);
+    // (The pictures were taken without the caret of a search field.)
+    scene
+        .items
+        .retain(|i| !matches!(i, Item::Fill(r, ..) if r.w == 1.0 && r.h > 20.0));
     scene
 }
 
