@@ -24,6 +24,8 @@ pub struct Shots {
     dpr: f64,
     /// Words and icons are left out on both sides.
     pub bare: bool,
+    /// The whole page is held against theirs, not only what is around the glass.
+    pub everywhere: bool,
     found: Vec<Found>,
     last: Vec<u8>,
 }
@@ -54,6 +56,7 @@ impl Shots {
             size,
             dpr,
             bare: true,
+            everywhere: false,
             found: Vec::new(),
             last: Vec::new(),
         })
@@ -110,7 +113,11 @@ impl Shots {
         let (size, ours) = self.gpu.read(self.painter.page().expect("a page"));
         let (theirs_size, theirs) = load(&format!("{}/{name}", self.folder));
         assert_eq!(size, theirs_size, "the pictures' sizes");
-        let near = self.near(&scene, engine);
+        let near = if self.everywhere {
+            vec![[0, 0, size[0], size[1]]]
+        } else {
+            self.near(&scene, engine)
+        };
         let mut diff = vec![0u8; ours.len()];
         let (mut sum, mut most, mut off, mut count) = (0u64, 0u8, 0u64, 0u64);
         for (i, ((a, b), d)) in ours

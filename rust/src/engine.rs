@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use super::components::gather::{Gather, Page};
 use super::components::{Component, Tick};
 use super::layer::{Host, Layer, Make, fixed};
 use super::popup::{Carry, Popup, Rect};
@@ -65,6 +66,9 @@ pub struct View {
     pub wide: Option<f64>,
     /// The same for its height.
     pub tall: Option<f64>,
+    /// What CSS scales the host by, about its middle, besides what the glass makes of it (a toast down the pile, a
+    /// dialog on its way in).
+    pub size: f64,
 }
 
 /// How to light a glass by itself: see [`Engine::light`].
@@ -107,6 +111,7 @@ impl View {
             stack: 0,
             wide: None,
             tall: None,
+            size: 1.0,
         }
     }
 
@@ -134,7 +139,7 @@ impl View {
     /// Whether `at` (on the page) is on the host as it is now: swollen and pulled, its corners cut.
     pub fn hit(&self, at: [f64; 2]) -> bool {
         self.host.is_some_and(|host| {
-            let ([w, h], [x, y]) = (self.laid(&host), host.middle());
+            let ([w, h], [x, y]) = (self.laid(&host).map(|v| v * self.size), host.middle());
             let at_rest = super::scene::Rect::new(x - w / 2.0, y - h / 2.0, w, h);
             at_rest.hit(&host.corners, &self.carry(), at)
         })
@@ -160,7 +165,7 @@ impl View {
         let middle = host.middle();
         m.screen = [middle[0] + c.x, middle[1] + c.y];
         let [wide, tall] = self.laid(host);
-        m.scale = c.sx / self.stretch.sx.max(1e-3);
+        m.scale = self.size * c.sx / self.stretch.sx.max(1e-3);
         m.aside = [(wide - host.w) / 2.0, (tall - host.h) / 2.0];
     }
 }
@@ -195,9 +200,32 @@ pub struct Engine {
     pub tempo: Tempo,
     pub dpr: f64,
     pub window: [f64; 2],
+    /// The one field of the page: it leans in towards what arrives.
+    pub gather: Gather,
+    /// The last toast that arrived anywhere on the page: see [`News`].
+    pub news: News,
+}
+
+/// One place on the page has news at a time: how many toasts have arrived so far, and the toaster and the place of
+/// the last one. Toasters that stand elsewhere with a queue of their own clear themselves (`useOneStand` of glass-toast.tsx).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct News {
+    pub count: u64,
+    pub of: Id,
+    pub place: u8,
 }
 
 impl Engine {
+    /// The page as a lean of it is begun on ([`Gather::gather_page`]).
+    pub fn page(&self, now: f64) -> Page {
+        Page {
+            now,
+            window: self.window,
+            dpr: self.dpr,
+            still: self.still,
+        }
+    }
+
     pub fn pointer(&mut self, at: [f64; 2]) {
         (self.pointer.x, self.pointer.y) = (at[0], at[1]);
         (self.active, self.moved) = (true, true);
@@ -447,6 +475,7 @@ impl Engine {
             running |= part.step(Tick { now, dt, still }, self);
             waiting |= part.waits();
         }
+        running |= self.gather.step(now, self.window);
         for (id, (p, _)) in &mut self.popups {
             let Some(v) = self.views.get_mut(id) else {
                 continue;
