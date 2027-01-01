@@ -726,8 +726,10 @@ impl Painter {
 
     /// Every glass in its turn: buttons come last, as they are measured against each other first.
     fn glasses(&mut self, f: &Frame<'_>) -> bool {
-        let busy = f.moving || self.moved;
-        self.moved = f.moving;
+        // (A clock that only runs, as a band of light over a label does, keeps no picture waiting.)
+        let moving = f.moving && f.engine.last.is_some();
+        let busy = moving || self.moved;
+        self.moved = moving;
         self.glass
             .retain(|id, _| f.engine.views.get(id).is_some_and(|v| v.lens.is_some()));
         // (Of those, the ones that move by themselves before the ones that are only drawn again for their neighbours.)
@@ -751,7 +753,7 @@ impl Painter {
         }
         // Pictures that waited while something moved (or were taken then) are taken once all is still.
         for c in self.glass.values_mut() {
-            let Some(a) = c.around.as_mut().filter(|a| a.busy && !f.moving) else {
+            let Some(a) = c.around.as_mut().filter(|a| a.busy && !moving) else {
                 continue;
             };
             (a.busy, a.due, a.at) = (false, true, f64::NEG_INFINITY);
@@ -1101,7 +1103,8 @@ impl Painter {
             glass_to: to,
         };
         // Something of the page has changed around it: on the original, its observers say so.
-        let look = !a.due && f.now - a.looked >= PAGE_EVERY - 1e-9;
+        let blind = f.engine.views.get(&id).is_some_and(|v| v.blind);
+        let look = !a.due && !blind && f.now - a.looked >= PAGE_EVERY - 1e-9;
         if look {
             a.looked = f.now;
             let mark = self.book.mark();
@@ -1162,7 +1165,7 @@ impl Painter {
                 a.since = None;
             }
             (a.size, a.reach, a.at, a.place) = (size, reach, f.now, [m.left, m.top]);
-            a.busy |= f.moving;
+            a.busy |= f.moving && f.engine.last.is_some();
             stale = true;
         }
         if let Some(begun) = a.since {
@@ -1600,11 +1603,14 @@ impl Painter {
             return;
         }
         // By how much of a px a layer of the browser's lies beside where it was painted.
-        let Matrix([.., left, top]) = matrix;
-        let beside = if g.layer && w.page {
-            [left - left.round(), top - top.round()].map(|v| if v.abs() < 1e-3 { 0.0 } else { v })
-        } else {
-            [0.0; 2]
+        let beside = match g.layer {
+            Some(o) if w.page => {
+                let Matrix([a, b, c, d, e, f]) = matrix;
+                [a * o[0] + c * o[1] + e, b * o[0] + d * o[1] + f]
+                    .map(|v| v - v.round())
+                    .map(|v| if v.abs() < 1e-3 { 0.0 } else { v })
+            }
+            _ => [0.0; 2],
         };
         if !stands_alone(g, w.page) && beside == [0.0; 2] {
             clipped.opacity *= g.opacity;
@@ -1612,13 +1618,12 @@ impl Painter {
         }
         // A layer that turns was painted upright, once.
         let [_, b, c, ..] = matrix.0;
-        let upright = (g.layer && w.page && b.hypot(c) > 1e-9).then(|| {
+        let upright = (g.layer.is_some() && w.page && b.hypot(c) > 1e-9).then(|| {
             let k = grown(&matrix);
             Matrix([k, 0.0, 0.0, k, 0.0, 0.0])
         });
         let lies = matrix;
-        let matrix =
-            upright.unwrap_or_else(|| Matrix::shift(-beside[0], -beside[1]).then(&matrix));
+        let matrix = upright.unwrap_or_else(|| Matrix::shift(-beside[0], -beside[1]).then(&matrix));
         // Painted by itself, as large as what is in it shows.
         let sigma = if w.page { g.blur * grown(&matrix) } else { 0.0 };
         let bloom = g.bloom.filter(|b| w.page && b[0] > 0.0 && b[1] > 0.0);

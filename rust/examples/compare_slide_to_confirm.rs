@@ -142,7 +142,7 @@ fn replay(path: &str) -> usize {
             s.mark = if let Some(v) = p["square"].as_array() {
                 Some(Mark::Square(n(&v[0]), n(&v[1])))
             } else {
-                p["icon"].is_string().then_some(Mark::Square(16.0, 2.0))
+                p["icon"].is_string().then_some(Mark::Square(16.0, 0.0))
             };
             s.dark = trace.dark();
             s.surface = match extra["surface"].as_str() {
@@ -167,7 +167,12 @@ fn replay(path: &str) -> usize {
         })
         .collect();
     let from = [n(&extra["from"][0]), n(&extra["from"][1])];
-    for s in &mut slides {
+    // (Where the pointer had not come to this page before, the light begins with the first move in the recording.)
+    let came = log
+        .iter()
+        .find(|l| l[1] == "draw")
+        .is_none_or(|l| n(&l[5]["uLightMix"][0]) > 0.5);
+    for s in slides.iter_mut().filter(|_| came) {
         s.event(&Event::Move(from), &mut e);
     }
     let frame = |e: &mut Engine, slides: &mut [SlideToConfirm], now: f64| {
@@ -179,14 +184,15 @@ fn replay(path: &str) -> usize {
     if let Some(shots) = &mut shots {
         shots.bare = false;
     }
-    for i in (0..200).rev() {
+    // Long before the recording begins: the pictures of the surroundings are older than what the next waits for.
+    for i in (0..400).rev() {
         for s in &mut slides {
             s.nudge_at(f64::INFINITY);
         }
         let now = first - 0.011 * f64::from(i);
         let moving = frame(&mut e, &mut slides, now);
-        // (As long as a picture of the surroundings takes to come and to fade in.)
-        if let Some(shots) = shots.as_mut().filter(|_| i < 120) {
+        // (The first picture and the one at rest are taken and fade in, and then a few more frames.)
+        if let Some(shots) = shots.as_mut().filter(|_| i > 240 && i % 3 == 0 || i < 12) {
             let mut scene = Scene::default();
             slides.iter().for_each(|s| s.paint(&e, &mut scene));
             shots.frame(controls::wordless(scene), &e, now, moving, None);
@@ -276,6 +282,12 @@ fn replay(path: &str) -> usize {
                     turning[i] = spins;
                     compare(&mut seen, ms, &entry[2][i], s);
                     s.paint(&e, &mut Scene::default());
+                }
+            }
+            // (A picture of the page that the browser had to wait for has come: the original measures everything again.)
+            "measured" => {
+                if let Some(s) = entry[2].as_u64().and_then(|i| slides.get_mut(i as usize)) {
+                    s.measure();
                 }
             }
             "shot" => {}

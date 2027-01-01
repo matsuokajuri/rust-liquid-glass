@@ -177,8 +177,9 @@ pub struct Group {
     /// and all that is in it with it.
     pub svg: Option<Rect>,
     /// The browser keeps a layer for it, as it does for what moves over a canvas: it is painted on whole px, and that
-    /// picture is laid where the matrix has it, smoothed.
-    pub layer: bool,
+    /// picture is laid where the matrix has it, smoothed. This is the layer's top left in the group's own px: where
+    /// the group is scaled, whole px are counted from there.
+    pub layer: Option<[f64; 2]>,
     /// `clip` is a CSS `clip-path`: the browser leaves it between the px, where it puts the clip of a box
     /// (`overflow: hidden`) on whole ones.
     pub loose: bool,
@@ -197,7 +198,7 @@ impl Default for Group {
             path: None,
             mask: Vec::new(),
             svg: None,
-            layer: false,
+            layer: None,
             loose: false,
         }
     }

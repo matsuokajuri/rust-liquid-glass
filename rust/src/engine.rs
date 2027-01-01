@@ -40,6 +40,9 @@ pub struct View {
     /// How often its sizes and colours have been read again (`dirty` of the original): the pointer came or went, or its
     /// host became another one. What its rim mirrors is then pictured again.
     pub read: u32,
+    /// Nobody watches what surrounds it: its rim goes on mirroring an older picture of the page until it is read again
+    /// (the original has no observer on this one).
+    pub blind: bool,
     /// Only this part is drawn (`true`), or all but this part (`false`): the seam between a control
     /// and the surface it opens.
     pub cut: Option<(Rect, bool)>,
@@ -103,6 +106,7 @@ impl View {
             near_of: Vec::new(),
             stirs: false,
             read: 0,
+            blind: false,
             cut: None,
             light_of: None,
             disabled: false,
