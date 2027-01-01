@@ -39,17 +39,19 @@ fn css_hex(v: &Value) -> Option<Rgba> {
 fn build(g: &Given, pictures: &mut Pictures) -> One {
     let told = &g.labels[0];
     // Its text as a canvas draws it: 2 px from the left, its middle 12 px down.
-    let text = told["png"].as_str().unwrap_or("");
-    let (size, rgba) = bench::inline(text);
-    let id = pictures.give(size, &rgba);
-    let k = pictures.dpr;
-    let of = Rect::new(-2.0, 0.0, f64::from(size[0]) / k, 24.0);
-    let words = Words {
-        size: [n(&told["wide"]), 24.0],
-        letters: vec![(id, of)],
-        says: g.props["children"].as_str().unwrap_or("").to_owned(),
+    let mut words = |png: &Value| {
+        let (size, rgba) = bench::inline(png.as_str().unwrap_or(""));
+        let id = pictures.give(size, &rgba);
+        let of = Rect::new(-2.0, 0.0, f64::from(size[0]) / pictures.dpr, 24.0);
+        Words {
+            size: [n(&told["wide"]), 24.0],
+            letters: vec![(id, of)],
+            says: g.props["children"].as_str().unwrap_or("").to_owned(),
+        }
     };
-    let mut badge = GlassBadge::new(g.id, words);
+    let mut badge = GlassBadge::new(g.id, words(&told["png"]));
+    let steps = told["steps"].as_array();
+    badge.steps = steps.into_iter().flatten().map(words).collect();
     let at = rect(&told["at"]);
     (badge.at, badge.size) = ([at.x, at.y], [at.w, at.h]);
     let under = css_hex(&g.css["background"]);

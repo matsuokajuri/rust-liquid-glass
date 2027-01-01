@@ -114,12 +114,11 @@ pub fn new(mut kit: Kit<'_>) -> Box<dyn Sheet> {
 
     let badges = [("Live", 64.0), ("New in 3.4", 96.0), ("Beta", 64.0)];
     let mut badges = badges.map(|(t, wide)| {
-        let mut words = kit.words(t, 12.0, true);
-        // (A badge has the middle of the em square in its middle. That of a line of text is a tenth of the size lower.)
-        for (_, at) in &mut words.letters {
-            at.y -= 1.2;
-        }
-        let mut b = GlassBadge::new(kit.id(), words);
+        let mut b = GlassBadge::new(kit.id(), kit.words(t, 12.0, true));
+        b.steps = kit.steps(t, 12.0, true);
+        // (A badge has the middle of the em square in its middle. In a line of text that is a tenth of the size above
+        // the middle of the line. So the line counts as higher, by room under it.)
+        b.text.size[1] += 2.4;
         b.size[0] = wide;
         b.page = kit.page;
         b
@@ -131,8 +130,10 @@ pub fn new(mut kit: Kit<'_>) -> Box<dyn Sheet> {
         b.fill = hex(color, 1.0);
     }
     badges[1].dot = Some(hex(0x00ff_d60a, 1.0));
-    // Clear, so that more of the card is seen through it.
-    badges[2].tint = 0.4;
+    // Clear, so that more of the card is seen through it; and slower.
+    badges[2].tint = 0.35;
+    badges[2].speed = 0.25;
+    badges[2].at = [CARDS[2].0.x + 20.0, CARDS[2].0.y + 20.0];
 
     let places = [
         ("Home", icons::HOME),
@@ -217,6 +218,7 @@ impl Sheet for Bars {
             (470.0, h - 88.0, 130.0, 20.0, 0x0022_c55e),
             (440.0, TOP + 60.0, 60.0, 60.0, 0x00a8_55f7),
             (110.0, TOP + 190.0, 90.0, 24.0, 0x0016_a34a),
+            (704.0, TOP + 188.0, 90.0, 20.0, 0x00dc_2626),
         ] {
             s.fill(Rect::new(x, y, w, h), h / 2.0, hex(color, 1.0));
         }
