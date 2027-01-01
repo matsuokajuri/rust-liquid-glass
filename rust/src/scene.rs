@@ -198,6 +198,7 @@ pub enum Item {
     },
     /// In [`Scene::backs`]: the page as this glass would take its picture (its own host and what is skipped
     /// left out), over the whole canvas. Taken this many times smaller, and enlarged again smoothly.
+    /// In a [`Sheet`]: the page so pictured, its CSS px being the list's own here.
     Page(f64),
     /// A component that has shaders of its own draws by itself.
     Own(Rc<dyn Own>),
@@ -277,6 +278,8 @@ pub struct Scene {
     /// bends, in the canvas's own CSS px. [`Item::Page`] puts the page in, and [`Item::Glass`] another view's
     /// glass where it is on the page.
     pub backs: std::collections::BTreeMap<Id, Vec<Item>>,
+    /// `live`: glass over something that moves by itself reads the page behind it on every frame.
+    pub live: std::collections::BTreeSet<Id>,
 }
 
 impl Scene {
