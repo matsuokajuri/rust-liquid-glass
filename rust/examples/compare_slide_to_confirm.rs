@@ -116,7 +116,12 @@ fn replay(path: &str) -> usize {
             ids.push(id);
             let at = &el["at"];
             let text = p["children"].as_str().unwrap_or("");
-            let mut s = SlideToConfirm::new(id, [n(&at[0]), n(&at[1])], n(&at[2]), words(text, el));
+            let mut s = SlideToConfirm::new(
+                id,
+                [controls::px(&at[0]), controls::px(&at[1])],
+                controls::px(&at[2]),
+                words(text, el),
+            );
             s.size = match p["size"].as_str() {
                 Some("sm") => Size::Sm,
                 Some("lg") => Size::Lg,
@@ -146,7 +151,9 @@ fn replay(path: &str) -> usize {
                 _ => Surface::Hybrid,
             };
             s.fill_ink = rgb(computed(el["fillc"][0].as_str().unwrap_or("")));
-            s.fill_color = rgb(computed(el["fillc"][1].as_str().unwrap_or("")));
+            // (The original asks a canvas for the colour it gives its glass, and is told in whole numbers.)
+            s.fill_color = rgb(computed(el["fillc"][1].as_str().unwrap_or("")))
+                .map(|v| (v * 255.0).round() / 255.0);
             // (The page's colour is nowhere in the recording but in the draws.)
             if let Some((_, l)) = log
                 .iter()

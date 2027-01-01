@@ -284,6 +284,8 @@ pub struct Canvas {
     /// A press does not light it.
     pub disabled: bool,
     dirty: bool,
+    /// It stands elsewhere than it did (the page was scrolled): its light is aimed again, and nothing else.
+    carried: bool,
     dpr: f64,
     back: Vec<Item>,
     uniforms: KnobUniforms,
@@ -308,6 +310,7 @@ impl Default for Canvas {
             surface: None,
             disabled: false,
             dirty: true,
+            carried: false,
             dpr: 0.0,
             back: Vec::new(),
             uniforms: KnobUniforms::zeroed(),
@@ -330,9 +333,10 @@ impl Canvas {
 
     /// Where it stands and how large its unit is. (A control that has moved under a still pointer is lit from another side.)
     pub fn place(&mut self, at: Rect, unit: f64) {
-        if (at, unit) != (self.at, self.unit) {
-            (self.at, self.unit, self.dirty) = (at, unit, true);
-        }
+        let size = |r: Rect, unit: f64| (r.w, r.h, unit);
+        self.dirty |= size(at, unit) != size(self.at, self.unit);
+        self.carried |= (at.x, at.y) != (self.at.x, self.at.y);
+        (self.at, self.unit) = (at, unit);
     }
 
     pub fn theme(&mut self, dark: bool, surface: Option<Rgb>) {
@@ -391,9 +395,10 @@ impl Canvas {
             self.back = back;
             self.set(&shape);
             self.turn(runtime);
-        } else if runtime.relight {
+        } else if runtime.relight || self.carried {
             self.turn(runtime);
         }
+        self.carried = false;
         runtime.running |= moving | shining;
         runtime.running
     }

@@ -553,6 +553,10 @@ impl SlideToConfirm {
 
     /// The words beside the spinner or the check: how far they have come in, 0 to 1.
     pub fn said(&self) -> Option<(&Words, f64)> {
+        // (Confirmed on this frame: React has the new word in the page already, not come in yet.)
+        if let (Some((State::Pending, _)), Some(words)) = (self.next, &self.pending_label) {
+            return Some((words, 0.0));
+        }
         let (words, since) = self.status.as_ref()?;
         let (time, ease) = if self.still {
             (0.15, css::EASE_OUT)

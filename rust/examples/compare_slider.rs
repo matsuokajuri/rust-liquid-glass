@@ -53,8 +53,8 @@ fn main() {
             .map(|(el, p)| {
                 let at = &el["at"];
                 let mut s = RangeSlider::new(
-                    [n(&at[0]), n(&at[1])],
-                    n(&at[2]),
+                    [controls::px(&at[0]), controls::px(&at[1])],
+                    controls::px(&at[2]),
                     p["value"].as_f64().unwrap_or(50.0),
                 );
                 let get = |k: &str, or: f64| p[k].as_f64().unwrap_or(or);
@@ -95,6 +95,7 @@ fn main() {
                 s
             })
             .collect();
+        let log = told["log"].as_array().expect("log");
         off += controls::replay(
             &path,
             &told,
@@ -104,6 +105,14 @@ fn main() {
                 // Only the first is reached with the Tab key here, and it is one that shows its focus.
                 if entry[1] == "keydown" && entry[5] == "Tab" {
                     sliders[0].focus(true);
+                }
+                // The page scrolls under its keys, and what is on it goes along.
+                if entry[1] == "scroll" {
+                    let t = n(&entry[0]);
+                    let next = log.iter().find(|l| l[1] == "state" && n(&l[0]) >= t);
+                    for (i, s) in sliders.iter_mut().enumerate() {
+                        s.at[1] = next.map_or(s.at[1], |l| controls::px(&l[2][i]["at"][1]));
+                    }
                 }
             },
             |seen, ms, el, s| {
