@@ -362,6 +362,22 @@ struct Walk<'a> {
     glass_to: Matrix,
 }
 
+impl Walk<'_> {
+    /// Where glass lies. A layer of one's own takes other glass from where its canvas is laid out (`style.left` and so
+    /// on, as glass-tab-bar.tsx does): how its owner has stretched it is not known there.
+    fn stands(&self, m: &Lens) -> Rect {
+        if self.page_to.is_none() {
+            return stands(m);
+        }
+        Rect::new(
+            m.screen[0] - (m.cx + m.aside[0]) * m.scale,
+            m.screen[1] - (m.cy + m.aside[1]) * m.scale,
+            m.width * m.scale,
+            m.height * m.scale,
+        )
+    }
+}
+
 /// A picture that is being painted.
 struct Layer {
     to: Tex,
@@ -1310,7 +1326,8 @@ impl Painter {
                     let Some(m) = f_lens(w.f.engine, *id) else {
                         continue;
                     };
-                    if !w.page && w.skip.contains(id) {
+                    // (What a layer of one's own puts in by itself is there, whatever its picture of the page leaves out.)
+                    if !w.page && w.page_to.is_none() && w.skip.contains(id) {
                         continue;
                     }
                     let Some((tex, times)) = self
@@ -1319,10 +1336,10 @@ impl Painter {
                         .filter(|c| c.times > 0)
                         .map(|c| (c.out.clone(), c.times))
                     else {
-                        self.lacks |= !empty(meet(around(&w.glass_to, &stands(m)), place.room));
+                        self.lacks |= !empty(meet(around(&w.glass_to, &w.stands(m)), place.room));
                         continue;
                     };
-                    let mut r = stands(m);
+                    let mut r = w.stands(m);
                     if w.page && m.scale == 1.0 && m.stretched == [1.0; 2] {
                         r = snapped(&r, w.f.grid);
                     }
@@ -1839,7 +1856,7 @@ impl Painter {
                     )
                 }
                 Item::Glass(id) => match f_lens(w.f.engine, *id) {
-                    Some(m) => around(&w.glass_to, &stands(m)),
+                    Some(m) => around(&w.glass_to, &w.stands(m)),
                     None => continue,
                 },
                 Item::Small(s) => around(

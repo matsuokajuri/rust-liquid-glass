@@ -50,7 +50,9 @@ pub struct View {
     pub share: Option<f64>,
     /// A choice pressed in it (a row of a list) lights it up around the choice. False: its owner brings that light itself.
     pub choices: bool,
-    /// What the host's owner has made of it (`stretchGlass` of the original: the Tab Bar), in place of the pull.
+    /// What the host's owner has made of it (the Tab Bar), in place of the pull. Its canvas is stretched with it:
+    /// `stretchGlass` is there to have the glass drawn as long as that instead, but the engine writes `pulled` anew
+    /// (`stepPull`) after the owner did and before the glass is drawn.
     pub stretched: Option<Stretch>,
     /// The glass whose host holds this one's: a button on a card. The two never melt together, and a press on this one
     /// is not the other's.
@@ -489,9 +491,13 @@ impl Engine {
                 continue;
             };
             v.layer.look(&v.make, &host);
-            let mut lens = v.layer.lens(&v.make, &host, v.stretch);
+            let drawn = v.stretched.map_or(v.stretch, |_| Stretch::default());
+            let mut lens = v.layer.lens(&v.make, &host, drawn);
             if let Some(m) = &mut lens {
                 v.settle(m, &host);
+                if let Some(s) = v.stretched {
+                    m.stretched = [s.sx, s.sy].map(|k| fixed(k, 5));
+                }
             }
             v.lens = lens;
         }
