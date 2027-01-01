@@ -1,5 +1,5 @@
-//! 分段选择里滑来滑去的那块玻璃：选了别的就滑过去，路上鼓起来、透过它看字；按住能拖着走。
-//! 逐行照搬 liquid-glass 的 glass-lens.tsx。
+//! The glass that travels between the options of a segmented control: it slides to a new choice, swells on the way and
+//! shows the labels through itself, and can be held and dragged. Line by line from liquid-glass's glass-lens.tsx.
 
 use super::popup::Rect;
 use super::spring::{Spring, lerp, springs, unit};
@@ -10,20 +10,20 @@ const OPTION_UNITS: f64 = 80.0;
 const OPTICS: f64 = (OPTION_UNITS * 1.35) / 120.0;
 const TRAVEL_W: f64 = 0.12;
 const TRAVEL_H: f64 = 0.35;
-/// 按住没选中的那一格多久，玻璃才在那儿冒出来；松手后多久才收回去（秒）。
+/// How long an option that is not the chosen one is held before the glass comes up there, and how long it stays after the release (seconds).
 const HOLD: f64 = 0.1;
 const GRACE: f64 = 0.08;
-/// 冒出来时原来的底色多久淡掉。
+/// How long the highlight takes to fade when the glass comes up somewhere else.
 const FADE: f64 = 0.14;
 
-/// 一格：正中在哪（相对整条的左上角）、多大。
+/// An option: where its middle is (from the corner of the whole control) and how large it is.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Slot {
     pub x: f64,
     pub y: f64,
     pub w: f64,
     pub h: f64,
-    /// 圆角；`None` 是两头全圆。
+    /// Corner radius; `None` is a pill.
     pub r: Option<f64>,
     pub off: bool,
 }
@@ -35,7 +35,7 @@ pub struct Tabs {
     pub root: Option<Rect>,
     pub slots: Vec<Slot>,
     pub vertical: bool,
-    /// 选中那格的底色。
+    /// The colour of the highlight.
     pub color: Rgb,
     pub surface: Rgb,
     selected: Option<usize>,
@@ -43,7 +43,7 @@ pub struct Tabs {
     active: bool,
     pressed: bool,
     drag: [Option<f64>; 2],
-    /// 在别的格子上冒出来的那块（不是从选中的那格滑过来的）。
+    /// The glass came up on another option (it did not travel there from the chosen one).
     apart: bool,
     leaving: bool,
     hold_at: Option<f64>,
@@ -62,13 +62,13 @@ pub struct Tabs {
     drawn: bool,
 }
 
-/// 这一步之后要做的。
+/// What follows from a step.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Went {
     pub moving: bool,
-    /// 没在动，但到点要做点什么：还得再来一帧。
+    /// Nothing moves, but something is due at a later time: another frame is needed.
     pub waiting: bool,
-    /// 滑到了：亮一下。
+    /// It has arrived: a short light.
     pub landed: bool,
 }
 
@@ -77,7 +77,7 @@ impl Tabs {
         self.selected
     }
 
-    /// 选中那格自己的底色还剩几成。
+    /// How much of the highlight is left.
     pub fn highlight(&self) -> f64 {
         if self.apart {
             1.0 - ease_out(self.fade)
@@ -112,7 +112,7 @@ impl Tabs {
         }
     }
 
-    /// 选了第几格。`slide`：滑过去；用键盘选的、第一次显示的直接到位。
+    /// The option chosen. `slide`: travel there; a choice made by key and the first one shown are simply in place.
     pub fn select(&mut self, index: Option<usize>, slide: bool) {
         self.selected = index;
         let (old, next) = (self.target, index.and_then(|i| self.slots.get(i).copied()));
@@ -168,7 +168,7 @@ impl Tabs {
             .position(|o| (x - o.x).abs() <= o.w / 2.0 && (y - o.y).abs() <= o.h / 2.0)
     }
 
-    /// 在 `at`（相对整条的左上角）按下。
+    /// Pressed at `at` (from the corner of the whole control).
     pub fn down(&mut self, at: [f64; 2], now: f64) {
         let Some(over) = self.slot_at(at).filter(|_| self.target.is_some()) else {
             return;
@@ -200,7 +200,7 @@ impl Tabs {
         }
     }
 
-    /// 松手。拖到了另一格上就返回它是第几格。
+    /// Let go. The option it was dragged to, if that is another one.
     pub fn up(&mut self, now: f64) -> Option<usize> {
         if !self.pressed {
             return None;
@@ -238,7 +238,7 @@ impl Tabs {
         self.drag = [Some(x), Some(y)];
     }
 
-    /// 走一步。`lit`：玻璃上还有光没散完。
+    /// One step. `lit`: there is still light on the glass.
     pub fn step(&mut self, dt: f64, still: bool, now: f64, lit: bool) -> Went {
         if self.hold_at.is_some_and(|at| now >= at) {
             self.hold_at = None;
@@ -404,7 +404,7 @@ impl Tabs {
     }
 }
 
-/// CSS 的 `ease-out`：三次贝塞尔 (0, 0, .58, 1)。
+/// CSS `ease-out`: cubic-bezier(0, 0, .58, 1).
 fn ease_out(x: f64) -> f64 {
     let (mut lo, mut hi) = (0.0, 1.0);
     let at = |t: f64, b: f64| 3.0 * (1.0 - t) * t * t * b + t * t * t;
