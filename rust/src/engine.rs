@@ -172,6 +172,8 @@ pub struct Engine {
     pub carries: BTreeMap<Id, Carry>,
     /// The lens that slides over tabs.
     pub tabs: BTreeMap<Id, Tabs>,
+    /// What the slider, the switch and the checkbox share: their glass has a loop and a pointer of its own.
+    pub knobs: super::knob::Runtime,
     pointer: Pointer,
     active: bool,
     /// It has moved since the last frame, and whether it had before this one, or its light came or went on it.
