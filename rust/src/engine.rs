@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use super::components::gather::{Gather, Page};
 use super::components::{Component, Tick};
 use super::layer::{Host, Layer, Make};
 use super::popup::{Carry, Popup, Rect};
@@ -86,9 +87,21 @@ pub struct Engine {
     pub still: bool,
     pub dpr: f64,
     pub window: [f64; 2],
+    /// The one field of the page: it leans in towards what arrives.
+    pub gather: Gather,
 }
 
 impl Engine {
+    /// The page as a lean of it is begun on ([`Gather::gather_page`]).
+    pub fn page(&self, now: f64) -> Page {
+        Page {
+            now,
+            window: self.window,
+            dpr: self.dpr,
+            still: self.still,
+        }
+    }
+
     pub fn pointer(&mut self, at: [f64; 2]) {
         (self.pointer.x, self.pointer.y) = (at[0], at[1]);
         self.active = true;
@@ -247,6 +260,7 @@ impl Engine {
         for part in parts.iter_mut() {
             running |= part.step(Tick { now, dt, still }, self);
         }
+        running |= self.gather.step(now, self.window);
         for (id, (p, _)) in &mut self.popups {
             let Some(v) = self.views.get_mut(id) else {
                 continue;
