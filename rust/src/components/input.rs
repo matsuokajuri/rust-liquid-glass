@@ -664,7 +664,9 @@ impl Component for GlassInput {
                 engine.down(self.id, at, None);
                 self.press = Some(droplet);
                 if droplet {
-                    self.focus(Some(Spot::Droplet), false);
+                    // (A press on what has the focus changes nothing: the ring stays.)
+                    let on = Some(Spot::Droplet);
+                    self.focus(on, self.ring && self.focus == on);
                 } else {
                     // A press anywhere on the glass is one on the text.
                     self.focus(Some(Spot::Text), false);

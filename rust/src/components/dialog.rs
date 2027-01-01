@@ -332,11 +332,12 @@ impl GlassDialog {
             return false;
         };
         (s.closing, s.gone) = (true, None);
+        // (What is hovered stays so until the pointer moves: nothing is laid out anew.)
         for b in &mut s.buttons {
-            (b.pending, b.hovered) = (false, false);
+            b.pending = false;
         }
         self.told = true;
-        (self.press, self.key, self.focus) = (None, None, None);
+        (self.press, self.key) = (None, None);
         self.said.push(Said::Closed(why));
         true
     }
@@ -522,7 +523,8 @@ impl GlassDialog {
 
     fn hover(&mut self, engine: &mut Engine) {
         let at = self.pointer.filter(|_| !self.inert);
-        let on = at.filter(|_| self.shown.is_some());
+        // (A pane on its way out is not there for the pointer.)
+        let on = at.filter(|_| self.is_open());
         let on = on.and_then(|at| self.hit(at));
         if std::mem::replace(&mut self.over, on.is_some()) != on.is_some() {
             if on.is_some() {
@@ -533,7 +535,7 @@ impl GlassDialog {
         }
         let on = on.flatten();
         let answers = &self.answers;
-        if let Some(s) = self.shown.as_mut().filter(|s| !s.closing) {
+        if let Some(s) = &mut self.shown {
             for (i, b) in s.buttons.iter_mut().enumerate() {
                 let free = answers.get(i).is_some_and(|a| !a.disabled);
                 b.hovered = free && on == Some(Spot::Answer(i));
@@ -846,7 +848,9 @@ impl Component for GlassDialog {
                     // A press lights the pane where it lands, as a choice in a menu does.
                     engine.down(self.id, at, answer.map(|r| [r.w, r.h]));
                     if spot.is_some() {
-                        (self.focus, self.by_key) = (spot, false);
+                        // (A press on what has the focus changes nothing: the ring stays.)
+                        self.by_key &= self.focus == spot;
+                        self.focus = spot;
                     }
                 }
             }
@@ -861,6 +865,10 @@ impl Component for GlassDialog {
                 }
                 if open && outside && on.is_none() && self.dismissible && !self.alert {
                     self.leave(Why::Outside);
+                }
+                if open && !self.is_open() {
+                    // (The pane stays hovered as it was: only the pointer's next move tells that it is no longer there.)
+                    return true;
                 }
             }
             Event::Key { key, down, shift } if open => {
@@ -891,6 +899,10 @@ impl Component for GlassDialog {
             Start::Made => Start::Framed,
             _ => Start::Done,
         };
+        if s.closing && !told {
+            // (The focus goes back to the page once the first frame of the closing was there.)
+            self.focus = None;
+        }
         let moving = self.styles(if told { last } else { self.now });
         if std::mem::replace(&mut self.laid, self.inert) && !self.inert {
             self.hover(engine);

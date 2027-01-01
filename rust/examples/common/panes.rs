@@ -78,10 +78,10 @@ pub fn rect(v: &Value) -> Rect {
     Rect::new(n(&at[0]), n(&at[1]), n(&at[2]), n(&at[3]))
 }
 
-/// The numbers in a CSS value: `blur(1.5px)`, `0px 8px`, `none`.
+/// The numbers in a CSS value: `blur(1.5px)`, `0px 8px`. (The recording has 0 for `none`.)
 pub fn numbers(v: &Value) -> Vec<f64> {
     if v.is_number() {
-        return vec![n(v)];
+        return Vec::new();
     }
     let s = v.as_str().unwrap_or("");
     s.split(|c: char| !(c.is_ascii_digit() || "+-.e".contains(c)))
@@ -212,6 +212,11 @@ pub trait Part {
     fn gone(&mut self, _name: &str) {}
     /// A key the component's trait does not have.
     fn key(&mut self, _name: &str, _engine: &mut Engine) {}
+    /// The browser has seen by itself that something else is under a pointer that rests. (When it looks is its own affair:
+    /// 11 to 77 ms after a dialog came up. Here it is done on the next frame.)
+    fn noticed(&mut self, at: [f64; 2], engine: &mut Engine) {
+        self.on().event(&Event::Move(at), engine);
+    }
     /// The frame is over: holds what the browser had against what is painted here.
     fn compare(&self, ms: f64, said: &Said, all: &[Flat], styles: &mut Styles);
     /// A draw that is not of this crate's lens. True if it was for this.
@@ -325,6 +330,13 @@ pub fn play(path: &str, trace: &Trace, show: bool, it: &mut dyn Part) {
         let at = [n(&l[2]), n(&l[3])];
         match kind {
             "pointermove" => drop(it.on().event(&Event::Move(at), &mut engine)),
+            "pointerenter" | "pointerleave" => {
+                let moves = |x: &&Value| x[1] == "pointermove" && x[0] == l[0];
+                let near = &log[i.saturating_sub(12)..(i + 12).min(log.len())];
+                if near.iter().find(moves).is_none() {
+                    it.noticed(at, &mut engine);
+                }
+            }
             "pointerdown" => drop(it.on().event(&Event::Down(at), &mut engine)),
             "pointerup" => drop(it.on().event(&Event::Up(at), &mut engine)),
             "told" => it.told(

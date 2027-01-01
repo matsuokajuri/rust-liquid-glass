@@ -36,6 +36,8 @@ struct One {
     pane: Option<String>,
     parts: Vec<String>,
     dim: Option<String>,
+    /// It has come up under a pointer that rests, and the browser has not looked yet.
+    unseen: bool,
 }
 
 struct Stage {
@@ -79,6 +81,7 @@ fn stage(trace: &Trace) -> Stage {
             pane: None,
             parts: Vec::new(),
             dim: None,
+            unseen: false,
         }
     };
     let all = extra["parts"].as_array();
@@ -126,8 +129,8 @@ impl Component for Stage {
 impl Stage {
     fn stack(&mut self) {
         let over = self.all.get(1).is_some_and(|e| e.it.is_open());
-        if let Some(d) = self.all.first_mut() {
-            d.it.inert = over;
+        for (i, one) in self.all.iter_mut().enumerate() {
+            one.it.inert = one.unseen || (i == 0 && over);
         }
     }
 }
@@ -180,6 +183,13 @@ impl Part for Stage {
         self
     }
 
+    fn noticed(&mut self, at: [f64; 2], engine: &mut Engine) {
+        for one in &mut self.all {
+            one.unseen = false;
+        }
+        self.event(&Event::Move(at), engine);
+    }
+
     fn told(&mut self, entry: &[Value], rest: &[Value], _engine: &mut Engine) {
         let what = entry[3].as_str().unwrap_or("");
         let name = entry.get(4).and_then(Value::as_str).unwrap_or("d");
@@ -222,6 +232,10 @@ impl Part for Stage {
                     k.starts_with("answer#") && l[3]["outlineStyle"] == "solid"
                 });
                 one.it.open(ring);
+                let until = ["pointermove", "pointerdown", "keydown", "told"];
+                let mut rest = rest.iter().skip(1).filter_map(|l| l[1].as_str());
+                let mut rest = rest.by_ref().take_while(|k| !until.contains(k));
+                one.unseen = rest.any(|k| k == "pointerenter");
             }
             "close" => one.it.close(),
             "settle" => {

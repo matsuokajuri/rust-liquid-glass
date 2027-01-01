@@ -1219,7 +1219,8 @@ impl Toaster {
     fn press_down(&mut self, at: [f64; 2], engine: &mut Engine) -> bool {
         let (spot, region) = self.hit(at);
         self.press = Some(Press { at, spot, region });
-        self.look_at(spot, false);
+        // (A press on what has the focus changes nothing: the ring stays.)
+        self.look_at(spot, self.by_key && spot == self.focus);
         let (Some(spot), Some(view)) = (spot, self.view_at(spot)) else {
             return region;
         };
