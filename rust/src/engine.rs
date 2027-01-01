@@ -1,5 +1,6 @@
-//! 一帧里所有玻璃怎么走：先各自的弹簧，再拉扯，再光，最后看挨近的按钮要不要融在一起。
-//! 照搬 liquid-glass 的 engine.ts（`frame`、`cohere`、指针和键盘的处理）。
+//! One frame of all the glass: each view's springs, then the pull, then the lights, and last the
+//! melting of buttons that are near each other. From engine.ts of the original (`frame`, `cohere`
+//! and what it does with the pointer and the keys).
 
 use std::collections::BTreeMap;
 
@@ -13,25 +14,27 @@ use super::view::{Around, Lens, NEAR, Near, Pointer, Uniforms};
 
 pub type Id = u32;
 
-/// 一块玻璃：它是什么做的、贴在谁身上、现在动到哪了。
+/// One glass: what it is made of, what it lies on, and where its motion is.
 pub struct View {
     pub make: Make,
     pub host: Option<Host>,
     pub visible: bool,
-    /// 自己管自己的样子；弹出面板和它的按钮归 [`Popup`] 管。
+    /// It works out its own lens. That of a popup and its control is [`Popup`]'s, that of a
+    /// component with `shape` the component's.
     pub own: bool,
     pub layer: Layer,
     pub flash: Flash,
     pub light: Lit,
     pub pulled: Pulled,
     pub stretch: Stretch,
-    /// 能被拖着走一点。
+    /// A pointer that holds it pulls it along (PULL).
     pub pull: bool,
     pub lens: Option<Lens>,
     pub near: Vec<Near>,
-    /// 只画这一块（`true`），或者这一块不画（`false`）：按钮和它打开的面板在这儿接缝。
+    /// Only this part is drawn (`true`), or all but this part (`false`): the seam between a control
+    /// and the surface it opens.
     pub cut: Option<(Rect, bool)>,
-    /// 用谁的光：面板还连着按钮时，光是按钮的。
+    /// Whose light it takes: that of its control, while a surface still hangs on to it.
     pub light_of: Option<Id>,
 }
 
@@ -55,7 +58,7 @@ impl View {
         }
     }
 
-    /// 宿主整个要挪多少、放大多少（字和图标跟着走）。
+    /// What the host as a whole is moved and scaled by (its label and icon ride along).
     pub fn carried(&self) -> Stretch {
         let g = self.layer.grow();
         Stretch {
@@ -69,20 +72,20 @@ impl View {
 #[derive(Default)]
 pub struct Engine {
     pub views: BTreeMap<Id, View>,
-    /// 打开的面板和它的按钮：键是按钮，值里记着面板是哪块玻璃。
+    /// The surfaces that open: by their control, and with each the view that is its panel.
     pub popups: BTreeMap<Id, (Popup, Id)>,
-    /// 这一帧字和列表跟着玻璃怎么动。
+    /// How the label and the list move with the glass on this frame.
     pub carries: BTreeMap<Id, Carry>,
-    /// 分段选择里滑动的那块玻璃。
+    /// The lens that slides over tabs.
     pub tabs: BTreeMap<Id, Tabs>,
     pointer: Pointer,
     active: bool,
-    /// 按着的鼠标：在哪、按在哪块玻璃上。
+    /// The pointer that is held: where it is and which glass it pressed.
     beam: Option<([f64; 2], Option<Id>)>,
-    /// 按的地方里面没有会亮的玻璃：亮的是装着它的那块（对话框、卡片）。
+    /// A press on what has no glass of its own lights the glass around it (a dialog, a card).
     pub around: Option<([f64; 2], Id)>,
     pub last: Option<f64>,
-    /// 不要动画。
+    /// `prefers-reduced-motion`.
     pub still: bool,
     pub dpr: f64,
     pub window: [f64; 2],
@@ -100,12 +103,12 @@ impl Engine {
         }
     }
 
-    /// 鼠标在哪。
+    /// Where the pointer is.
     pub fn pointing(&self) -> [f64; 2] {
         [self.pointer.x, self.pointer.y]
     }
 
-    /// 光有几成跟着鼠标。
+    /// How much the rim light leans to the pointer.
     pub fn leaning(&self) -> f64 {
         self.pointer.mix
     }
@@ -114,7 +117,7 @@ impl Engine {
         self.active = false;
     }
 
-    /// `at` 在不在这块玻璃原来的位置里。
+    /// Whether `at` is inside this glass at its rest.
     pub fn within(&self, id: Id, at: [f64; 2]) -> bool {
         let host = self.views.get(&id).and_then(|v| v.host);
         host.is_some_and(|h| (h.x..h.x + h.w).contains(&at[0]) && (h.y..h.y + h.h).contains(&at[1]))
@@ -139,7 +142,7 @@ impl Engine {
         }
     }
 
-    /// 在 `id` 上按下。`choice`：按的是玻璃里的一行，给它的大小。
+    /// A press on `id`. `choice`: the size of the row, when it lands on a choice inside the glass.
     pub fn down(&mut self, id: Id, at: [f64; 2], choice: Option<[f64; 2]>) {
         self.pointer(at);
         self.beam = Some((at, Some(id)));
@@ -192,7 +195,8 @@ impl Engine {
         }
     }
 
-    /// 从一条玻璃上刚鼓出来的一滴，按下的时候还没有它：补上按着的那一小会儿（`held` 秒），再松开。
+    /// For glass that came out of another after the press that made it: it is pressed for the `held`
+    /// seconds it missed, and let go.
     pub fn bud(&mut self, id: Id, at: [f64; 2], held: f64) {
         let (Some((p, _)), Some(v)) = (self.popups.get_mut(&id), self.views.get_mut(&id)) else {
             return;
@@ -210,7 +214,7 @@ impl Engine {
         (p.pressed, v.light.press) = (false, false);
     }
 
-    /// 用键盘按下或松开。
+    /// Space or Enter on the focused control, down or up.
     pub fn key(&mut self, id: Id, down: bool) {
         let Some(v) = self.views.get_mut(&id) else {
             return;
@@ -225,7 +229,7 @@ impl Engine {
         v.flash.held = down;
     }
 
-    /// 走一帧；还有东西在动就是 `true`。`now` 是秒。
+    /// Goes on by one frame, at `now` seconds; true while anything still moves.
     pub fn frame(&mut self, now: f64) -> bool {
         self.frame_with(now, &mut [])
     }
@@ -265,7 +269,7 @@ impl Engine {
             let lit = v.flash.glow.x > 0.004 || v.light.glow.x > 0.004;
             let went = t.step(dt, still, now, lit);
             if went.landed {
-                // 不是按钮的，自己亮一下按“选了一项”算：`select` 那么亮。
+                // A surface that lands by itself takes the soft light of a choice (`light`).
                 let all = v.host.map(|h| [h.w, h.h]);
                 v.strike(None, all, false, true);
             }
@@ -321,7 +325,7 @@ impl Engine {
         running || waiting
     }
 
-    /// 面板和它的按钮现在是什么形状。位置变了也叫它。
+    /// The shape of a control and its surface now. Called again when their place changes.
     pub fn remeasure(&mut self, id: Id) {
         let Some((p, panel)) = self.popups.get_mut(&id) else {
             return;
@@ -354,7 +358,7 @@ impl Engine {
         v.lens = drawn.map(|(m, _)| m);
     }
 
-    /// 挨近的按钮像两滴水一样连起来。
+    /// Buttons near each other run together as two drops do (COHESION).
     pub fn cohere(&mut self) {
         let pool: Vec<(Id, Melt)> = self
             .views
@@ -465,7 +469,7 @@ impl Engine {
         )
     }
 
-    /// 着色器这一帧的参数。
+    /// The shader's parameters on this frame.
     pub fn uniforms(&self, id: Id) -> Option<Uniforms> {
         let v = self.views.get(&id)?;
         let m = v.lens.as_ref()?;
@@ -491,7 +495,7 @@ impl Engine {
 }
 
 impl View {
-    /// 亮一下。`at` 是窗口里的位置（`None` 是正中）。
+    /// Lights it once. `at`: where in the window; `None` is its middle.
     pub fn strike(
         &mut self,
         at: Option<[f64; 2]>,
@@ -519,7 +523,7 @@ fn with([r, g, b]: [f64; 3], a: f64) -> [f64; 4] {
     [r, g, b, a]
 }
 
-/// 一块按钮玻璃在屏幕上的形状（融合时用）。
+/// A button's body on screen, as melting sees it.
 struct Melt {
     g: f64,
     sx: f64,

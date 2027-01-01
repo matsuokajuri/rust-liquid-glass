@@ -1,5 +1,6 @@
-//! 按钮、卡片、输入框这一类玻璃怎么动：悬停微微鼓起，按下陷进去变清，松手弹回，水滴分出去又融回来。
-//! 逐行照搬 liquid-glass 的 glass-layer.tsx。
+//! The glass of a button, a card or a field: it swells under the pointer, grows and clears when
+//! pressed, wobbles back, and lets droplets out and back in. Line by line from glass-layer.tsx of
+//! the original.
 
 use super::press::Stretch;
 use super::spring::{Spring, cohesion, lerp, pull, smooth, springs, unit};
@@ -11,10 +12,10 @@ const HOVER_SCALE: f64 = 1.04;
 const HOVER_GROW: f64 = 0.08;
 const MAX_GROW_PX: f64 = 6.0;
 const DROPLET_GAP: f64 = 0.25;
-/// 盖在文字上时铺得更实：颜色、糊度、来去的快慢。
+/// Over text it covers more (OVER_TEXT): tint, blur, and how fast it does and lets go.
 const OVER_TEXT: [f64; 4] = [0.85, 3.0, 14.0, 7.0];
 
-/// 一排水滴一颗颗分出去（BUD）。
+/// A row of droplets let out one after the other (BUD).
 mod bud {
     pub const WAIT: f64 = 0.117;
     pub const LEAD: f64 = 0.05;
@@ -31,12 +32,11 @@ mod bud {
 pub enum Drops {
     #[default]
     None,
-    #[allow(dead_code)] // 原版有，界面暂时用不到
     Merged,
     Apart,
 }
 
-/// 一颗水滴停在哪：离玻璃正中多远，多大。
+/// Where a droplet rests, from the middle of the glass, and its radius.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bud {
     pub x: f64,
@@ -49,15 +49,14 @@ pub enum Bend {
     #[default]
     Edge,
     Radial,
-    #[allow(dead_code)] // 原版有，界面暂时用不到
     Bezel,
 }
 
-/// 原项目的 `optics`：没写的用玻璃本来的。
+/// `GlassOptics`. What is left out is the glass's own.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Optics {
     pub tune: Tuning,
-    /// 暗色页面上的底色（亮色页面上是白）。
+    /// The tint's colour on a dark page (white on a light one).
     pub dark_color: Rgb,
     pub border: Option<(Rgb, f64)>,
     pub border_width: f64,
@@ -114,27 +113,27 @@ impl Default for Optics {
     }
 }
 
-/// 这块玻璃是什么做的、会不会动。
+/// What a glass is made of, and whether it moves.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Make {
     pub surface: Surface,
     pub floating: bool,
     pub amount: f64,
     pub dye: Option<(Rgb, f64)>,
-    /// 整块染成这个颜色，不透（`tinted`）。
+    /// `material="tinted"`: painted in this colour.
     pub paint: Option<Rgb>,
-    /// 用 [`Surface::Frosted`]、[`Surface::Clear`] 而且另外说了怎么做（卡片）：边角更圆顺。
+    /// [`Surface::Frosted`] or [`Surface::Clear`] with a `look` (a card): squircle corners.
     pub looked: bool,
     pub tint: f64,
     pub blur: f64,
-    /// 盖在文字上要不要铺实。
+    /// Whether it covers more over text: its owner gives neither `tint` nor `blur`.
     pub covers: bool,
     pub optics: Optics,
     pub rest_height: Option<f64>,
-    /// 悬停、按下会鼓起来，也会和旁边的融在一起。
+    /// It swells under the pointer, grows when pressed, and melts into its neighbours.
     pub swell: bool,
     pub slack: [f64; 2],
-    /// 宽度从不变：旁边不留凑整的余地。
+    /// Its width never changes: no spare columns beside it.
     pub fixed_width: bool,
 }
 
@@ -159,7 +158,8 @@ impl Default for Make {
     }
 }
 
-/// 玻璃贴在谁身上：那个东西不动时在窗口里的位置、大小、四个圆角，和它背后的底色。
+/// What the glass lies on: where it is in the window at rest, its size and corners, and the colour
+/// of the page behind it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Host {
     pub x: f64,
@@ -180,12 +180,12 @@ impl Host {
 pub struct Layer {
     pub hovered: bool,
     pub pressed: bool,
-    /// 被拖着。
+    /// A pointer holds it and may be pulling it.
     pub held: bool,
     pub over_text: Option<bool>,
     pub drops: Drops,
     pub buds: Vec<Bud>,
-    /// 单颗水滴在按钮上面或者旁边（不是一排）。
+    /// A lone droplet stands above or beside the host (no row).
     pub side: Side,
     has_droplet: bool,
     cover: f64,
@@ -204,9 +204,7 @@ pub struct Layer {
 pub enum Side {
     #[default]
     Row,
-    #[allow(dead_code)] // 原版有，界面暂时用不到
     Above,
-    #[allow(dead_code)] // 原版有，界面暂时用不到
     Beside,
 }
 
@@ -219,7 +217,7 @@ impl Layer {
         1.0 + (2.0 * MAX_GROW_PX) / self.size[0].max(1.0)
     }
 
-    /// 宿主整个放大多少（字也跟着放大）。
+    /// The host's scale, its label included.
     pub fn grow(&self) -> f64 {
         self.scale().x
     }
@@ -229,7 +227,7 @@ impl Layer {
     }
 
     pub fn step(&mut self, make: &Make, host: &Host, dt: f64, still: bool, visible: bool) -> bool {
-        // 放大的上限按上一次画时量到的宽度算；还没画过就不设限。
+        // The most it grows is measured on the width it was last drawn with; before that it has no limit.
         let moving = self.walk(make, dt, still, visible);
         self.size = [host.w, host.h];
         moving
@@ -321,7 +319,7 @@ impl Layer {
         (x, size, d)
     }
 
-    /// 这一帧的镜片。`stretch` 是被拖成的样子。
+    /// The lens of this frame. `stretch`: what a pull makes of it.
     pub fn lens(&self, make: &Make, host: &Host, stretch: Stretch) -> Option<Lens> {
         let (w, h) = (host.w, host.h);
         if w < 2.0 || h < 2.0 {
