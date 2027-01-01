@@ -249,6 +249,8 @@ pub struct GlassSearch {
     /// How tall the results have been on the last frames.
     listed: VecDeque<f64>,
     driven: bool,
+    /// It has got to its height on this frame, and has the glass measured once more.
+    landed: bool,
     pad: Transition,
     line: Transition,
     /// It was on the page on the last frame.
@@ -323,6 +325,7 @@ impl GlassSearch {
             goal: (HEIGHT, false),
             listed: VecDeque::new(),
             driven: false,
+            landed: false,
             pad: Transition::at(END),
             line: Transition::at(0.0),
             lined: false,
@@ -998,6 +1001,7 @@ impl GlassSearch {
     fn land(&mut self) {
         self.tall = Spring::at(self.goal.0);
         (self.height, self.cut, self.driven) = (self.goal.0, self.goal.0, false);
+        self.landed = true;
         if !self.open {
             self.leaving = false;
         }
@@ -1173,6 +1177,9 @@ impl Component for GlassSearch {
         }
         let quick = engine.tempo_of(self.tempo) == Tempo::Quick;
         self.grow(tick.dt, quick);
+        if std::mem::take(&mut self.landed) {
+            engine.wake();
+        }
         let room = self.fit() as f64 * (HEIGHT + APART);
         let (pad, time) = match (self.apart, quick) {
             (true, false) => (room + APART, ROW),

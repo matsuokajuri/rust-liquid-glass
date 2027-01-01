@@ -501,12 +501,15 @@ impl GlassPopover {
             let ink = opener::ink(dark);
             (with_alpha(ink, 0.1 + 0.05 * hover), ink)
         };
-        // (One that is pressed has a layer to itself, whose outermost px are smoothed twice.)
-        let own =
-            self.pressed == Some(i) || self.touches.get(i).is_some_and(|t| t.scale.moving(now));
+        // (One that is pressed has a layer to itself: its outermost px are smoothed twice, and only the first ones where
+        // it is scaled, as the layer then ends beyond it.)
+        let scaled = scale != 1.0 || self.touches.get(i).is_some_and(|t| t.scale.moving(now));
+        let own = scaled || self.pressed == Some(i);
+        let past = if scaled { 9.0 } else { 0.0 };
+        let layer = Rect::new(r.x, r.y, r.w + past, r.h + past);
         let pressed = Group {
             matrix: Matrix::about(r.middle(), [scale; 2], [0.0; 2]),
-            clip: (own && self.ring() != Some(i)).then_some((r, [0.0; 4])),
+            clip: (own && self.ring() != Some(i)).then_some((layer, [0.0; 4])),
             ..Group::default()
         };
         scene.group(pressed, |scene| {

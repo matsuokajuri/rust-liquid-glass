@@ -299,6 +299,8 @@ pub struct Engine {
     pub last: Option<f64>,
     /// The last frame's time, also where all has been still since.
     rested: Option<f64>,
+    /// One more frame was asked for during the last one ([`Engine::wake`]).
+    woken: bool,
     /// Nothing of the last frame moved: the next one is only asked for because a colour still changes or a timer runs,
     /// which in the original are the browser's affair and not its engine's.
     pub waits: bool,
@@ -589,7 +591,8 @@ impl Engine {
         let since = |last: f64| (now * 1000.0 - last * 1000.0) / 1000.0;
         // (Glass that read something new as it was drawn on the last frame asked for this one before that was over: the
         // loop has not stopped in between.)
-        let answers = self.views.values().any(|v| v.layer.answers());
+        let woken = std::mem::take(&mut self.woken);
+        let answers = woken || self.views.values().any(|v| v.layer.answers());
         let rested = self.rested.filter(|at| answers && since(*at) <= 1.0 / 30.0);
         let dt = self
             .last
@@ -721,7 +724,13 @@ impl Engine {
             self.last = None;
         }
         self.waits = waiting && !running;
-        running || waiting
+        running || waiting || self.woken
+    }
+
+    /// Asks for one more frame while one is being worked out, as a host does that has its glass measured again
+    /// (`glass-measure`): the loop does not stop in between, so what begins on the next frame goes on from this one.
+    pub fn wake(&mut self) {
+        self.woken = true;
     }
 
     /// The glass of a control and its surface is read again.
