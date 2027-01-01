@@ -90,13 +90,16 @@ fn skirted(m: vec4<f32>, p: vec2<f32>, box_: vec4<f32>, round: vec4<f32>) -> f32
 }
 
 // The same as a canvas cuts it (`roundRect`, then `fill`): four samples a pixel (1 where one is inside), and each
-// corner `n` chords.
-fn cut(m: vec4<f32>, p: vec2<f32>, box_: vec4<f32>, round: vec4<f32>, n: f32) -> vec4<f32> {
+// corner `n` chords, whose ends are on the GPU's grid.
+fn cut(m: vec4<f32>, px: vec2<f32>, p: vec2<f32>, box_: vec4<f32>, round: vec4<f32>, n: f32) -> vec4<f32> {
     let e = edge(p, box_, round);
     let far = e.far / along(m, e.out);
     if far > 1.5 { return vec4(0.0); }
     if far < -1.5 { return vec4(1.0); }
     let s = spots(m, p);
+    let on = spots(vec4(1.0, 0.0, 0.0, 1.0), px);
+    let back = undone(m);
+    let ways = array(vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
     var all_ = vec4(0.0);
     for (var i = 0; i < 4; i++) {
         let lo = vec2(s[0][i], s[1][i]) - box_.xy;
@@ -107,11 +110,15 @@ fn cut(m: vec4<f32>, p: vec2<f32>, box_: vec4<f32>, round: vec4<f32>, n: f32) ->
         var inside = 1.0;
         for (var k = 0; k < 4; k++) {
             if any(c[k] <= vec2(0.0)) { continue; }
-            let q = c[k] / r[k];
-            var a = vec2(1.0, 0.0);
+            let way = ways[k];
+            let round_ = way.x * way.y * sign(m.x * m.w - m.y * m.z);
+            let q = vec2(on[0][i], on[1][i]);
+            // (From the sample to the middle of the corner.)
+            let to = -way * c[k];
+            var a = fine(q + back * (to + way * vec2(r[k], 0.0)));
             for (var j = 1.0; j <= n; j += 1.0) {
-                let b = quarter(j / n);
-                if (b.x - a.x) * (q.y - a.y) < (b.y - a.y) * (q.x - a.x) { inside = 0.0; }
+                let b = fine(q + back * (to + way * quarter(j / n) * r[k]));
+                if ((b.x - a.x) * (q.y - a.y) - (b.y - a.y) * (q.x - a.x)) * round_ < 0.0 { inside = 0.0; }
                 a = b;
             }
         }
@@ -383,12 +390,12 @@ fn fs(q: Quad) -> @location(0) vec4<f32> {
         case 0u: {
             var here: f32;
             if more.x > 0.0 {
-                let lower = cut(m, p, box_, round, more.x);
+                let lower = cut(m, px, p, box_, round, more.x);
                 here = dot(lower, vec4(0.25));
                 if more.y > 0.0 {
                     let at = u32(more.y);
                     let over = d[at + 2u];
-                    let upper = cut(m, p, d[at], d[at + 1u], more.x);
+                    let upper = cut(m, px, p, d[at], d[at + 1u], more.x);
                     let left = here - dot(lower * upper, vec4(0.25)) * over.a;
                     return (color * left + over * dot(upper, vec4(0.25))) * (extra.y * keep);
                 }
