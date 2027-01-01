@@ -998,14 +998,13 @@ impl Accordion {
         for (i, (at, corners)) in self.places().into_iter().enumerate() {
             if let Some(v) = engine.views.get_mut(&self.entries[i].id) {
                 v.host = Some(Host::of(at, corners, surface));
-                (v.wide, v.disabled) = (Some(at.w), self.off(i));
+                (v.wide, v.tall) = (Some(at.w), Some(at.h));
+                v.disabled = self.off(i);
             }
         }
         for k in &self.knobs {
             if let Some(v) = engine.views.get_mut(&k.id) {
                 v.host = Some(Host::of(k.place(), [DISC; 4], surface));
-                // (Its glass is drawn for the size it is laid out at, and scaled with what holds it.)
-                v.wide = Some(DISC * self.control_look(k.what).map_or(1.0, |[_, scale]| scale));
                 v.disabled = !self.usable(k.what);
             }
         }
