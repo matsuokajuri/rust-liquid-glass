@@ -64,7 +64,9 @@ fn drawn(px: vec2<f32>) -> vec4<f32> {
     // The lens: this pixel from its centre, and how far outside its edge (negative inside)
     let local = (p - g.uCenter) / g.uStretch;
     let dist = box(corner(local));
-    let wide = fwidth(dist);
+    // (At the canvas's own edge the pixel beside this one is not drawn, and some software renderers make up what it
+    // would be: no edge is 8 px soft.)
+    let wide = min(fwidth(dist), 8.0 * g.uDevicePx);
 
     // Surface normal from the bevel height field (0 at the rim, 1 across the flat middle)
     let h = rise(dist);
