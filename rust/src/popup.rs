@@ -1282,6 +1282,7 @@ impl Popup {
             pointer_light: true,
             screen: [s.body.cx, s.body.cy],
             scale: 1.0,
+            stretched: [1.0; 2],
             face,
         }
     }

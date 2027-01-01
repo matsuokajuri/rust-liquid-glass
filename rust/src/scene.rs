@@ -124,6 +124,9 @@ pub enum Paint {
 /// A picture the caller has given the painter ([`crate::painter::Painter::picture`]): an image, an icon, a run of text.
 pub type PictureId = u32;
 
+/// A closed outline: its points in turn, curves cut into short lines. Filled non-zero.
+pub type Outline = Rc<[[f64; 2]]>;
+
 /// How a group of items is put on the page, all of it at once (CSS `transform`, `opacity`, `filter`, `overflow`, `mask`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Group {
@@ -135,6 +138,8 @@ pub struct Group {
     pub saturate: f64,
     /// Nothing shows outside it. In the group's own px.
     pub clip: Option<(Rect, Corners)>,
+    /// `clip-path: path()`, in the group's own px.
+    pub path: Option<Outline>,
     /// `mask-image` over this box: only its alpha counts.
     pub mask: Option<(Rect, Paint)>,
 }
@@ -148,6 +153,7 @@ impl Default for Group {
             brightness: 1.0,
             saturate: 1.0,
             clip: None,
+            path: None,
             mask: None,
         }
     }
@@ -174,18 +180,32 @@ pub enum Item {
     Picture(PictureId, Rect),
     /// A picture's alpha, in one colour: an icon or a run of text in `currentColor`.
     Ink(PictureId, Rect, Rgba),
+    /// An open line through these points, with round caps and joins (an SVG or Canvas2D stroke).
+    Stroke {
+        points: Vec<[f64; 2]>,
+        width: f64,
+        color: Rgba,
+    },
     /// What the glass of this view draws. What was painted before it is what it bends.
     Glass(Id),
     /// Everything up to the matching `Close` is put on the page as a [`Group`].
     Open(Box<Group>),
     Close,
-    /// `backdrop-filter: blur() saturate()` on a box.
+    /// `backdrop-filter: blur() saturate()` on a box, over what has been painted in the nearest group
+    /// that stands by itself (one with an opacity, a filter, a clip path or a mask), or on the page.
+    /// Nothing past the box is read: its edge is mirrored, as Chrome does.
     Backdrop {
         at: Rect,
         corners: Corners,
         blur: f64,
         saturate: f64,
+        /// `mask-image` over the box: only its alpha counts.
+        mask: Option<Paint>,
     },
+    /// In [`Scene::backs`]: the page as this glass would take its picture (its own host and what is skipped
+    /// left out), over the whole canvas. Taken this many times smaller, and enlarged again smoothly.
+    /// In a [`Sheet`]: the page so pictured, its CSS px being the list's own here.
+    Page(f64),
     /// A component that has shaders of its own draws by itself.
     Own(Rc<dyn Own>),
     /// Small glass with a renderer of its own (the thumb of a slider, a switch, a checkbox).
@@ -221,10 +241,25 @@ pub struct Small {
     pub front: Vec<Item>,
 }
 
+/// A picture the painter draws for an [`Own`]: `items` on clear ground, `scale` texels for each CSS px,
+/// premultiplied, with all its mip levels. Kept, and drawn again when `version` changes.
+pub struct Sheet {
+    pub size: [u32; 2],
+    pub scale: f64,
+    pub version: u64,
+    pub items: Vec<Item>,
+}
+
 /// See [`Item::Own`].
 pub trait Own {
+    /// The pictures it reads. They are told apart by the `Rc`: keep the same one for as long as it is the same picture.
+    fn pictures(&self) -> Vec<Rc<Sheet>> {
+        Vec::new()
+    }
     /// `page`: what has been painted so far, at the page's size in device px (`RENDER_ATTACHMENT | TEXTURE_BINDING | COPY_SRC`);
-    /// `behind`: a copy of it, to read while `page` is drawn to. `matrix`: from CSS px to device px.
+    /// `behind`: a copy of it, to read while `page` is drawn to. `matrix`: from CSS px to their texels. In a group that
+    /// stands by itself both are that group's. `pictures`: what [`Own::pictures`] asked for, in its order.
+    #[allow(clippy::too_many_arguments)]
     fn draw(
         &self,
         gpu: &wgpu::Device,
@@ -234,6 +269,7 @@ pub trait Own {
         behind: &wgpu::TextureView,
         matrix: Matrix,
         size: [u32; 2],
+        pictures: &[wgpu::TextureView],
     );
 }
 
@@ -244,6 +280,12 @@ pub struct Scene {
     /// `refraction.paint`'s front layer: what rides in the glass of a view and is bent by it, in the
     /// canvas's own CSS px (its origin is the canvas's top left).
     pub fronts: std::collections::BTreeMap<Id, Vec<Item>>,
+    /// `refraction.paint`'s back layer, for glass that paints its own in place of the page's picture: what it
+    /// bends, in the canvas's own CSS px. [`Item::Page`] puts the page in, and [`Item::Glass`] another view's
+    /// glass where it is on the page.
+    pub backs: std::collections::BTreeMap<Id, Vec<Item>>,
+    /// `live`: glass over something that moves by itself reads the page behind it on every frame.
+    pub live: std::collections::BTreeSet<Id>,
 }
 
 impl Scene {
