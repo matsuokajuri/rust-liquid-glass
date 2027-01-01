@@ -234,6 +234,24 @@ struct Canvas {
     taken: Option<Taken>,
     /// Goes up with every drawing.
     times: u64,
+    /// How it lay at the last one.
+    laid: Laid,
+}
+
+/// How large a canvas is, and where in it the middle of its host is, in the page's CSS px.
+#[derive(Clone, Copy, Default)]
+struct Laid {
+    size: [f64; 2],
+    middle: [f64; 2],
+}
+
+impl Laid {
+    fn of(m: &Lens) -> Self {
+        Self {
+            size: [m.width, m.height],
+            middle: [m.cx + m.aside[0], m.cy + m.aside[1]],
+        }
+    }
 }
 
 struct Given {
@@ -547,16 +565,12 @@ impl Walk<'_> {
 
     /// Where glass lies. A layer of one's own takes other glass from where its canvas is laid out (`style.left` and so
     /// on, as glass-tab-bar.tsx does): how its owner has stretched it is not known there.
-    fn stands(&self, m: &Lens) -> Rect {
+    fn stands(&self, m: &Lens, laid: Laid) -> Rect {
         if self.page_to.is_none() {
-            return stands(m);
+            return stands(m, laid);
         }
-        Rect::new(
-            m.screen[0] - (m.cx + m.aside[0]) * m.scale,
-            m.screen[1] - (m.cy + m.aside[1]) * m.scale,
-            m.width * m.scale,
-            m.height * m.scale,
-        )
+        let ([w, h], [x, y]) = (laid.size, laid.middle.map(|v| v * m.scale));
+        Rect::new(m.screen[0] - x, m.screen[1] - y, w * m.scale, h * m.scale)
     }
 }
 
@@ -684,13 +698,13 @@ fn stands_alone(g: &Group, page: bool) -> bool {
 }
 
 /// Where a glass's canvas is on the page, in the page's CSS px.
-fn stands(m: &Lens) -> Rect {
+fn stands(m: &Lens, laid: Laid) -> Rect {
     let [x, y] = [m.scale * m.stretched[0], m.scale * m.stretched[1]];
     Rect::new(
-        m.screen[0] - (m.cx + m.aside[0]) * x,
-        m.screen[1] - (m.cy + m.aside[1]) * y,
-        m.width * x,
-        m.height * y,
+        m.screen[0] - laid.middle[0] * x,
+        m.screen[1] - laid.middle[1] * y,
+        laid.size[0] * x,
+        laid.size[1] * y,
     )
 }
 
@@ -951,6 +965,7 @@ impl Painter {
                 taken: None,
                 late: false,
                 times: 0,
+                laid: Laid::default(),
             },
         };
         // Whether a later frame has something to do though nothing moves.
@@ -1203,6 +1218,7 @@ impl Painter {
         c.sent = bytemuck::bytes_of(&u).to_vec();
         c.cut.clone_from(&cut);
         c.times += 1;
+        c.laid = Laid::of(m);
         let texel = m.frost_texel(dpr, false);
         let parts = m.parts(!v.near.is_empty(), texel > 0.0);
         let front = c
@@ -1664,10 +1680,11 @@ impl Painter {
                         .filter(|c| c.times > 0)
                         .map(|c| (c.out.clone(), c.times))
                     else {
-                        self.lacks |= !empty(meet(around(&w.glass_to, &w.stands(m)), place.room));
+                        let r = w.stands(m, Laid::of(m));
+                        self.lacks |= !empty(meet(around(&w.glass_to, &r), place.room));
                         continue;
                     };
-                    let mut r = w.stands(m);
+                    let mut r = w.stands(m, self.lies(*id, m, w));
                     if w.page {
                         let [x, y] = self.beside(w, *id).unwrap_or(w.beside);
                         r = on_grid(m, &r.moved(x, y), w.f.grid);
@@ -1884,6 +1901,13 @@ impl Painter {
             self.late = true;
         }
         false
+    }
+
+    /// How the canvas of a glass lies. In a picture for other glass, as it was drawn last: one whose turn comes later in the
+    /// same frame has its host where it is now, and its canvas still as large as it was.
+    fn lies(&self, id: Id, m: &Lens, w: &Walk<'_>) -> Laid {
+        let drawn = self.glass.get(&id).filter(|c| !w.page && c.times > 0);
+        drawn.map_or_else(|| Laid::of(m), |c| c.laid)
     }
 
     fn group(&mut self, inside: &[Item], g: &Group, w: &Walk<'_>, place: Place, layer: &mut Layer) {
@@ -2364,7 +2388,7 @@ impl Painter {
                     )
                 }
                 Item::Glass(id) => match f_lens(w.f.engine, *id) {
-                    Some(m) => around(&w.glass_to, &w.stands(m)),
+                    Some(m) => around(&w.glass_to, &w.stands(m, self.lies(*id, m, w))),
                     None => continue,
                 },
                 Item::Small(s) => around(
@@ -3010,7 +3034,7 @@ fn cut_out(
     let Some((r, only)) = cut else {
         return vec![[0, 0, w, h]];
     };
-    let on = stands(m);
+    let on = stands(m, Laid::of(m));
     let at = |v: f64, most: u32| ((v * dpr).round().max(0.0) as u32).min(most);
     let (l, t) = (at(r.x - on.x, w), at(r.y - on.y, h));
     let (r_, b) = (at(r.x + r.w - on.x, w), at(r.y + r.h - on.y, h));
