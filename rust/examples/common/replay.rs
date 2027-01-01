@@ -94,6 +94,8 @@ pub struct Given<'a> {
     pub told: &'a Value,
     /// The texts of the scene, measured in each host's type.
     pub words: &'a Value,
+    /// Where each host was when the recording began: `[x, y, w, h, …]`.
+    pub boxes: &'a [Value],
     pub page: Rgb,
     /// The first of its ids: one for each host, in the page's order.
     pub id: Id,
@@ -370,9 +372,11 @@ pub fn run(
                 .cloned()
                 .collect(),
         );
+        let boxes = extra["hosts"].as_array().map_or(&[][..], |all| &all[..]);
         let given = Given {
             told,
             words: &words,
+            boxes: boxes.get(first..).unwrap_or(&[]),
             page,
             id: ids,
         };

@@ -87,8 +87,23 @@ enum Face {
         /// Under the pointer, or with the keyboard's focus on it; and when that is to end.
         open: bool,
         closing: Option<f64>,
+        /// The word was told to come or go since the last frame.
+        turned: bool,
     },
 }
+
+/// For as long as a word opens or closes, the glass of every body is measured at the start of a frame, before it is
+/// drawn: the browser would say so one frame later (`followGlass`).
+#[derive(Default)]
+struct Follow {
+    /// For how long nothing has moved.
+    still: f64,
+    /// Where each body was last, in hundredths of a pixel.
+    placed: BTreeMap<Id, [f64; 4]>,
+}
+
+/// The measuring stops this long after the last body came to rest.
+const FOLLOWED: f64 = 0.25;
 
 /// One action: a plain button that lies in the group's glass.
 pub struct GroupItem {
@@ -116,6 +131,7 @@ impl GroupItem {
             keep,
             open: false,
             closing: None,
+            turned: false,
         })
     }
 
@@ -151,10 +167,16 @@ impl GroupItem {
 
     /// The pointer or the focus brings the word, or lets it go, `after` seconds from now.
     fn turn(&mut self, to: bool, after: Option<f64>) {
-        if let Face::Word { open, closing, .. } = &mut self.face {
+        if let Face::Word {
+            open,
+            closing,
+            turned,
+            ..
+        } = &mut self.face
+        {
             *closing = after;
             if after.is_none() {
-                *open = to;
+                (*open, *turned) = (to, true);
             }
         }
     }
@@ -170,9 +192,10 @@ impl GroupItem {
                 keep,
                 open,
                 closing,
+                turned,
             } => {
                 if closing.is_some_and(|at| tick.now >= at) {
-                    (*open, *closing) = (false, None);
+                    (*open, *closing, *turned) = (false, None, true);
                 }
                 let show = *open || *keep;
                 let time = if tick.still { 0.0 } else { REVEAL.0 };
@@ -445,6 +468,7 @@ impl Body {
             pull: true,
             disabled: false,
             over_text: self.glass.over_text,
+            late: true,
         }
         .put(self.id, engine);
     }
@@ -552,6 +576,7 @@ pub struct GlassButtonGroup {
     focused: Option<usize>,
     ring: bool,
     pressed: Option<usize>,
+    follow: Option<Follow>,
 }
 
 impl GlassButtonGroup {
@@ -572,6 +597,7 @@ impl GlassButtonGroup {
             focused: None,
             ring: false,
             pressed: None,
+            follow: None,
         }
     }
 
@@ -705,6 +731,35 @@ impl GlassButtonGroup {
     }
 }
 
+impl GlassButtonGroup {
+    fn follow(&mut self, dt: f64, engine: &mut Engine) -> bool {
+        let mut bodies = Vec::new();
+        self.body.bodies(self.rect(), self.now, &mut bodies);
+        let Some(follow) = &mut self.follow else {
+            return false;
+        };
+        let mut moved = false;
+        for (id, at) in bodies {
+            let Some(view) = engine.views.get_mut(&id) else {
+                continue;
+            };
+            let m = view.carry();
+            let (a, b) = (m.map([at.x, at.y]), m.map([at.x + at.w, at.y + at.h]));
+            let here = [a[0], a[1], b[0] - a[0], b[1] - a[1]].map(|v| (v * 100.0).round());
+            if follow.placed.insert(id, here) != Some(here) {
+                view.again();
+                moved = true;
+            }
+        }
+        follow.still = if moved { 0.0 } else { follow.still + dt };
+        let on = follow.still < FOLLOWED;
+        if !on {
+            self.follow = None;
+        }
+        on
+    }
+}
+
 impl Component for GlassButtonGroup {
     fn event(&mut self, event: &Event, engine: &mut Engine) -> bool {
         match *event {
@@ -762,12 +817,20 @@ impl Component for GlassButtonGroup {
 
     fn step(&mut self, tick: Tick, engine: &mut Engine) -> bool {
         self.now = tick.now;
+        let mut turned = false;
         let (tempo, mut moving) = (engine.tempo_of(self.tempo), false);
-        self.body
-            .each(&mut |item, size| moving |= item.step(tick, tempo, size));
+        self.body.each(&mut |item, size| {
+            moving |= item.step(tick, tempo, size);
+            if let Face::Word { turned: t, .. } = &mut item.face {
+                turned |= std::mem::take(t);
+            }
+        });
+        if turned {
+            self.follow.get_or_insert_default();
+        }
         self.body
             .put(self.rect(), self.now, self.page, &self.over, engine);
-        moving
+        moving | self.follow(tick.dt, engine)
     }
 
     fn paint(&self, engine: &Engine, scene: &mut Scene) {

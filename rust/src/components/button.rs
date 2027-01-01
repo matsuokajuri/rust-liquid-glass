@@ -201,6 +201,8 @@ pub(crate) struct Placed {
     pub pull: bool,
     pub disabled: bool,
     pub over_text: bool,
+    /// See [`View::late`].
+    pub late: bool,
 }
 
 impl Placed {
@@ -215,6 +217,7 @@ impl Placed {
             view.again();
         }
         (view.make, view.disabled, view.visible) = (self.make, self.disabled, true);
+        view.late = self.late;
         view.layer.over_text = Some(self.over_text);
         view.host = Some(Host::of(self.at, [self.corners; 4], self.page));
         (view.wide, view.tall) = (Some(self.at.w), Some(self.at.h));
@@ -385,6 +388,7 @@ impl Component for GlassButton {
             pull: self.pull,
             disabled: self.disabled,
             over_text: self.glass.over_text,
+            late: true,
         }
         .put(self.id, engine);
         if std::mem::take(&mut self.changed)

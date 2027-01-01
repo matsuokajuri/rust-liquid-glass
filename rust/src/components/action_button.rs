@@ -392,6 +392,7 @@ impl Component for GlassActionButton {
             pull: true,
             disabled: refuses,
             over_text: self.glass.over_text,
+            late: true,
         }
         .put(self.id, engine);
         if let Some(view) = engine.views.get_mut(&self.id) {

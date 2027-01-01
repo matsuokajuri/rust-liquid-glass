@@ -43,6 +43,12 @@ pub struct View {
     /// Its host's size as it was laid out on the last frame, and whether that was another one than before.
     was: Option<[f64; 2]>,
     resized: bool,
+    /// Nobody but the browser tells this glass that its host has been resized (a label that changes, a `transition`), and
+    /// that is a frame late: a ResizeObserver speaks once the frame has been laid out. Until then it is drawn as large
+    /// as it was. False: its owner resizes the host frame by frame and says so each time (`glass-measure`, `followGlass`).
+    pub late: bool,
+    /// The host's size (`offsetWidth`) as it was last read, and the [`View::read`] of that time.
+    measured: Option<(u32, [f64; 2])>,
     /// Only this part is drawn (`true`), or all but this part (`false`): the seam between a control
     /// and the surface it opens.
     pub cut: Option<(Rect, bool)>,
@@ -108,6 +114,8 @@ impl View {
             read: 0,
             was: None,
             resized: false,
+            late: false,
+            measured: None,
             cut: None,
             light_of: None,
             disabled: false,
@@ -182,6 +190,23 @@ impl View {
     /// The host's size as it is laid out.
     fn laid(&self, host: &Host) -> [f64; 2] {
         [self.wide.unwrap_or(host.w), self.tall.unwrap_or(host.h)]
+    }
+
+    /// The host as the glass has it: as large as when it was last measured, about where the host's middle is now.
+    fn measure(&mut self, host: &Host) -> Host {
+        let size = match self.measured {
+            Some((read, size)) if self.late && read == self.read => size,
+            _ => [host.w, host.h],
+        };
+        self.measured = Some((self.read, size));
+        let [x, y] = host.middle();
+        Host {
+            x: x - size[0] / 2.0,
+            y: y - size[1] / 2.0,
+            w: size[0],
+            h: size[1],
+            ..*host
+        }
     }
 
     /// Puts the lens where the host's rounded style puts the canvas, which is as large as the host in whole px and
@@ -429,6 +454,9 @@ impl Engine {
         let Some(v) = self.views.get_mut(&id) else {
             return;
         };
+        if v.own {
+            v.again();
+        }
         let button = v.make.swell;
         if button || how.press {
             v.strike_on(None, None, how.on, how.press && !button, how.brief);
@@ -469,19 +497,20 @@ impl Engine {
         v.flash.key = down && v.choices && !v.disabled;
     }
 
-    /// Space or Enter on the focused control, down or up.
+    /// Space or Enter on the focused control, down or up. One that only says that it is disabled (`aria-disabled`, as
+    /// an action button that is not idle) still has the focus: it is lit, but does not flash.
     pub fn key(&mut self, id: Id, down: bool) {
-        let Some(v) = self.views.get_mut(&id).filter(|v| !v.disabled || !down) else {
+        let Some(v) = self.views.get_mut(&id) else {
             return;
         };
         if down && !v.light.press && !v.light.key {
             v.light.at = [v.lens.as_ref().map_or(0.0, |m| m.body_x), 0.0];
         }
         v.light.key = down;
-        if down && v.make.swell {
+        if down && v.make.swell && !v.disabled {
             v.strike(None, None, false, false);
         }
-        v.flash.key = down;
+        v.flash.key = down && !v.disabled;
     }
 
     /// Goes on by one frame, at `now` seconds; true while anything still moves.
@@ -549,6 +578,9 @@ impl Engine {
                 running |= v.resized;
                 v.layer.at(now);
                 v.stirs = v.layer.step(&v.make, &host, dt, still, v.visible);
+                if std::mem::take(&mut v.layer.poked) {
+                    v.again();
+                }
                 waiting |= v.layer.waits();
             }
             let (stretch, moving) = v.pulled.step(dt, still, v.home(&host), [host.w, host.h]);
@@ -561,6 +593,7 @@ impl Engine {
                 v.lens = None;
                 continue;
             };
+            let host = v.measure(&host);
             v.layer.look(&v.make, &host);
             let drawn = v.stretched.map_or(v.stretch, |_| Stretch::default());
             let mut lens = v.layer.lens(&v.make, &host, drawn);

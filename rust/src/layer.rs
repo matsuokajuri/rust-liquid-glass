@@ -259,6 +259,10 @@ pub struct Layer {
     /// A lone droplet stands above or beside the host (no row).
     pub side: Side,
     has_droplet: bool,
+    /// Something of its own has it measure its host again on this frame (`view.dirty` in `step`).
+    pub(crate) poked: bool,
+    /// It answered its page on the last frame, or was given something to read since.
+    answered: bool,
     cover: f64,
     press: Spring,
     grow_x: Spring,
@@ -379,6 +383,7 @@ impl Layer {
             self.kick();
         }
         self.settle = hold.unwrap_or(PULSE).max(0.0);
+        self.poked = true;
     }
 
     fn kick(&mut self) {
@@ -418,7 +423,10 @@ impl Layer {
     /// What lies behind glass that answers its page (`Make::adaptive`), at most every
     /// [`READ_EVERY`](super::adapt::READ_EVERY) seconds: see [`Levels::read`].
     pub fn read(&mut self, levels: Levels) -> bool {
-        self.adapting.as_mut().is_some_and(|(a, ..)| a.read(levels))
+        let told = self.adapting.as_mut().is_some_and(|(a, ..)| a.read(levels));
+        self.answered |= told;
+        self.poked |= told;
+        told
     }
 
     /// Whether the cover over text waits to let go: frames are wanted until it has.
@@ -437,8 +445,12 @@ impl Layer {
             (Some(text), None) => {
                 self.cover = f64::from(u8::from(text));
                 self.covering = Some(text);
+                self.poked |= text;
             }
-            (Some(true), _) => (self.covering, self.let_go) = (Some(true), None),
+            (Some(true), was) => {
+                self.poked |= was == Some(false);
+                (self.covering, self.let_go) = (Some(true), None);
+            }
             (Some(false), Some(true)) => {
                 let at = *self.let_go.get_or_insert(self.now + OVER_TEXT_AFTER);
                 if self.now >= at {
@@ -451,6 +463,7 @@ impl Layer {
 
     /// Reads what its host looks like now: a colour that changes cross-fades. Called once a frame, before [`Layer::lens`].
     pub fn look(&mut self, make: &Make, host: &Host) {
+        self.size = [host.w, host.h];
         let dark = Self::is_dark(make, host.surface);
         let adaptive = make.looked && make.adaptive;
         if self.adapting.as_ref().map(|&(_, s, d)| (s, d))
@@ -500,6 +513,7 @@ impl Layer {
     fn walk(&mut self, make: &Make, dt: f64, still: bool, visible: bool) -> bool {
         // The droplet splits off or melts in: the glass swells once, as under a hover.
         let had = self.had.replace(self.drops).unwrap_or(self.drops);
+        self.poked |= had != self.drops;
         if make.swell && had != self.drops && had != Drops::None && self.drops != Drops::None {
             if self.has_droplet && self.drops == Drops::Merged && self.drop.x >= NOD_AT {
                 self.nod_due = true;
@@ -516,12 +530,15 @@ impl Layer {
             self.cover += (to - self.cover) * (dt * speed).min(1.0);
             if still || (to - self.cover).abs() < 0.004 {
                 self.cover = to;
+                self.poked = true;
             }
         }
         let answering = self
             .adapting
             .as_mut()
             .is_some_and(|(a, ..)| a.step(dt, still));
+        self.poked |= self.adapting.is_some() && (answering || self.answered);
+        self.answered = answering;
         if still {
             let apart = self.has_droplet && self.drops == Drops::Apart;
             (self.press, self.grow_x, self.grow_y) = Default::default();
@@ -533,6 +550,7 @@ impl Layer {
             (self.settle, self.nod, self.bend) = (0.0, 0.0, 0.0);
             self.nod_due = false;
             self.bent = None;
+            self.poked |= self.fade != 1.0;
             self.fade = 1.0;
             return false;
         }

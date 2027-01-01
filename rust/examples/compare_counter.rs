@@ -50,7 +50,8 @@ fn build(g: &Given, pictures: &mut Pictures) -> (Box<dyn Part>, usize) {
     }
     let text = t["text"].as_str().unwrap_or("");
     let counter = GlassCounter::new(glyphs, n(&t["start"]), text, t["follow"] == true);
-    let at = [n(&t["at"][0]), n(&t["at"][1])];
+    // (It stands on a line of text, which is taller than the number.)
+    let at = g.boxes.first().map_or([0.0; 2], |b| [n(&b[0]), n(&b[1])]);
     (
         Box::new(One {
             counter,
