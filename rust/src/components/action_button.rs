@@ -407,20 +407,13 @@ impl Component for GlassActionButton {
                         wide + 2.0 * ROOM,
                         text[1] + 2.0 * ROOM,
                     );
-                    let edge = |angle: f64, long: f64| Group {
-                        mask: vec![(label, fade(angle, long))],
-                        ..Group::default()
-                    };
-                    let across = Group {
+                    let faded = Group {
                         matrix: Matrix::about(label.middle(), bend, [0.0; 2]),
                         clip: Some((label, [0.0; 4])),
-                        ..edge(90.0, label.w)
+                        mask: vec![(label, fade(90.0, label.w)), (label, fade(180.0, label.h))],
+                        ..Group::default()
                     };
-                    s.group(across, |s| {
-                        s.group(edge(180.0, label.h), |s| {
-                            self.paint_label([left, label.y + ROOM], ink, s);
-                        });
-                    });
+                    s.group(faded, |s| self.paint_label([left, label.y + ROOM], ink, s));
                     // (The drop's box hangs on the host's padding box: a border moves it in.)
                     let middle = [
                         at.x + at.w - border - m.tall / 2.0,

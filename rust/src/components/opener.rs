@@ -1,0 +1,607 @@
+//! What every control that opens a surface has in common: the press and when it opens, the glass of the two,
+//! where the surface lies, and how the label of the one and the list of the other ride along.
+//! From glass-popup.tsx (`GlassPopupAnchor`, `GlassPopupSurface`) and, for what opens and closes it, UI SDK.
+
+use crate::components::Key;
+use crate::engine::{Engine, Id, View};
+use crate::layer::{Host, Make, fixed};
+use crate::popup::{Carry, Opening, Panel, Popup, letter, lit};
+use crate::press::Stretch;
+use crate::scene::{Group, Matrix, Owner, PictureId, Rect, Rgba, Scene, Words, with_alpha};
+use crate::spring::Tempo;
+use crate::surface::Surface;
+use crate::view::Rgb;
+
+/// What is written on a surface, by how dark that reads.
+pub const fn ink(dark: bool) -> Rgb {
+    if dark { WHITE } else { INK }
+}
+
+/// neutral-900 and white: the two colours of everything written on a surface.
+pub const INK: Rgb = [0x17 as f64 / 255.0; 3];
+pub const WHITE: Rgb = [1.0; 3];
+/// The ring around what the keyboard has focused.
+pub const FOCUS: Rgba = crate::scene::hex(0x0032_91FF, 1.0);
+/// `disabled:opacity-40`, and a list's own disabled rows.
+pub const DISABLED: f64 = 0.4;
+
+/// One thing on a control: an icon (16 px) or a run of text.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Piece {
+    /// A picture, and how opaque it is (`opacity-60` on a chevron).
+    Icon(PictureId, f64),
+    Text(Words),
+}
+
+impl Piece {
+    pub fn size(&self) -> [f64; 2] {
+        match self {
+            Self::Icon(..) => [ICON; 2],
+            Self::Text(w) => w.size,
+        }
+    }
+}
+
+/// `size-4`.
+pub const ICON: f64 = 16.0;
+/// `gap-2` between an icon and its text.
+pub const GAP: f64 = 8.0;
+
+/// How wide and how tall a row of pieces is.
+pub fn extent(face: &[Piece], gap: f64) -> [f64; 2] {
+    let between = gap * face.len().saturating_sub(1) as f64;
+    face.iter().fold([between, 0.0], |[w, h], p| {
+        let [pw, ph] = p.size();
+        [w + pw, h.max(ph)]
+    })
+}
+
+/// What the user's last move means for the surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turn {
+    Stay,
+    Open,
+    Shut,
+}
+
+/// A control, its glass and the glass of the surface it opens.
+#[derive(Clone, Debug)]
+pub struct Opener {
+    /// The glass of the control and of the surface: two ids no other glass has.
+    pub trigger: Id,
+    pub panel: Id,
+    /// The control's box on the page, at rest, and its corners. Out of a button group: the group's.
+    pub at: Rect,
+    pub corners: f64,
+    /// What takes the press, when that is only a part of `at` (an item of a group).
+    pub button: Option<Rect>,
+    /// The colour of the page behind it.
+    pub behind: Rgb,
+    pub opening: Opening,
+    /// `from: 'bottom'`.
+    pub from_bottom: bool,
+    /// Its own tempo, or the page's.
+    pub tempo: Option<Tempo>,
+    pub surface: Surface,
+    /// `data-glass-fill`: the colour the control is painted in.
+    pub fill: Option<Rgb>,
+    pub disabled: bool,
+    /// It has the keyboard: keys act on it. Set by [`Opener::focus`].
+    pub focused: bool,
+    open: bool,
+    /// Whether what last pressed anything on the page was a key (`byKey`), and whether the focus shows for it.
+    by_key: bool,
+    hovered: bool,
+    /// Pressed while shut: it opens when let go on the control.
+    waiting: bool,
+    pointer: Option<[f64; 2]>,
+}
+
+impl Opener {
+    pub fn new(trigger: Id, panel: Id, at: Rect, opening: Opening) -> Self {
+        Self {
+            trigger,
+            panel,
+            at,
+            corners: 999.0,
+            button: None,
+            behind: WHITE,
+            opening,
+            from_bottom: false,
+            tempo: None,
+            surface: Surface::Hybrid,
+            fill: None,
+            disabled: false,
+            focused: false,
+            open: false,
+            by_key: false,
+            hovered: false,
+            waiting: false,
+            pointer: None,
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// Opens or shuts it. `by_key`: at once, without the motion.
+    pub fn turn(&mut self, open: bool) {
+        self.open = open;
+        self.waiting = false;
+    }
+
+    /// Gives it the keyboard, or takes it away. `shown`: it came by a key, so a ring shows it.
+    pub fn focus(&mut self, on: bool, shown: bool) {
+        self.focused = on;
+        if on {
+            self.by_key = shown;
+        }
+    }
+
+    /// Any key anywhere: what opens or shuts next does so without motion.
+    pub fn keyed(&mut self) {
+        self.by_key = true;
+    }
+
+    pub fn by_key(&self) -> bool {
+        self.by_key
+    }
+
+    pub fn pointer(&self) -> Option<[f64; 2]> {
+        self.pointer
+    }
+
+    /// The glass it needs, put into the engine or brought up to date there.
+    pub fn mount(&mut self, engine: &mut Engine) {
+        let corner = self.corners.min(self.at.w / 2.0).min(self.at.h / 2.0);
+        let host = Host {
+            x: self.at.x,
+            y: self.at.y,
+            w: self.at.w,
+            h: self.at.h,
+            corners: [corner; 4],
+            surface: self.behind,
+        };
+        let glass = || {
+            let mut v = View::new(Make {
+                swell: false,
+                ..Make::default()
+            });
+            (v.own, v.pull, v.visible) = (false, false, true);
+            v
+        };
+        let v = engine.views.entry(self.trigger).or_insert_with(glass);
+        v.host = Some(host);
+        v.make.surface = self.surface;
+        v.disabled = self.disabled;
+        let v = engine.views.entry(self.panel).or_insert_with(glass);
+        v.choices = self.opening == Opening::Grow;
+        let quick = engine.tempo_of(self.tempo) == Tempo::Quick;
+        let (p, panel) = engine
+            .popups
+            .entry(self.trigger)
+            .or_insert_with(|| (Popup::default(), self.panel));
+        *panel = self.panel;
+        p.opening = self.opening;
+        p.from_bottom = self.from_bottom;
+        p.quick = quick;
+        p.kind = self.surface;
+        p.fill = self.fill;
+        p.host = Some(host);
+        p.wanted = self.open;
+        p.by_key = self.by_key;
+    }
+
+    /// Takes its glass out of the engine.
+    pub fn unmount(&self, engine: &mut Engine) {
+        for id in [self.trigger, self.panel] {
+            engine.views.remove(&id);
+        }
+        engine.popups.remove(&self.trigger);
+        engine.carries.remove(&self.trigger);
+    }
+
+    /// The surface while it is on the page: from its opening until it is back in the control.
+    pub fn show(&self, engine: &mut Engine, panel: Panel) {
+        let Some((p, _)) = engine.popups.get_mut(&self.trigger) else {
+            return;
+        };
+        if !self.open && (p.gone || p.panel.is_none()) {
+            p.panel = None;
+            return;
+        }
+        let was = p.panel.map(|p| p.at);
+        let mut panel = panel;
+        if let Some(was) = was {
+            // (Its place is the engine's to say.)
+            panel.list.x += was.x - panel.at.x;
+            panel.list.y += was.y - panel.at.y;
+            (panel.at.x, panel.at.y) = (was.x, was.y);
+        }
+        p.panel = Some(panel);
+    }
+
+    /// The surface's box on the page as it is painted, while it is there.
+    pub fn sheet(&self, engine: &Engine) -> Option<Rect> {
+        let (p, _) = engine.popups.get(&self.trigger)?;
+        let at = p.panel?.at;
+        Some(Rect::new(at.x, at.y + p.slip, at.w, at.h))
+    }
+
+    /// Whether `at` is on the open surface.
+    pub fn on_sheet(&self, engine: &Engine, at: [f64; 2]) -> bool {
+        self.open && self.sheet(engine).is_some_and(|r| r.has(at))
+    }
+
+    /// Whether `at` is on the control as it stands: swollen, pulled, with its round corners, and not under the surface.
+    pub fn on_control(&self, engine: &Engine, at: [f64; 2]) -> bool {
+        if self.on_sheet(engine, at) {
+            return false;
+        }
+        let stands = engine.popups.get(&self.trigger).and_then(|(p, _)| {
+            p.anchor(
+                engine
+                    .views
+                    .get(&self.trigger)
+                    .map_or(Stretch::default(), |v| v.stretch),
+            )
+        });
+        let r = stands.unwrap_or(self.at);
+        let corner = self.corners.min(r.w / 2.0).min(r.h / 2.0);
+        round_has(r, corner, at)
+    }
+
+    fn on_button(&self, engine: &Engine, at: [f64; 2]) -> bool {
+        self.on_control(engine, at) && self.button.is_none_or(|b| b.has(at))
+    }
+
+    /// The pointer is at `at` now, or gone.
+    pub fn moved(&mut self, engine: &mut Engine, at: Option<[f64; 2]>) {
+        self.pointer = at;
+        match at {
+            Some(at) => engine.pointer(at),
+            None => engine.pointer_gone(),
+        }
+        self.hover(engine);
+    }
+
+    /// Whether the pointer is over the control, which also changes when something opens over it.
+    pub fn hover(&mut self, engine: &mut Engine) {
+        let over = self.pointer.is_some_and(|at| self.on_control(engine, at));
+        if over != self.hovered {
+            self.hovered = over;
+            if over && !self.disabled {
+                engine.enter(self.trigger);
+            } else {
+                engine.leave(self.trigger);
+            }
+        }
+    }
+
+    /// A press on the open surface, or on one that came out of it: the pointer has the say again.
+    pub fn pointed(&mut self, engine: &mut Engine, at: [f64; 2]) {
+        self.by_key = false;
+        self.moved(engine, Some(at));
+        if let Some((p, _)) = engine.popups.get_mut(&self.trigger) {
+            p.by_key = false;
+        }
+    }
+
+    /// A press anywhere but on the open surface. (The one that shuts it does nothing else on the page.)
+    pub fn down(&mut self, engine: &mut Engine, at: [f64; 2]) -> Turn {
+        self.pointed(engine, at);
+        let on = !self.disabled && self.on_control(engine, at);
+        if on {
+            engine.down(self.trigger, at, None);
+        }
+        if self.open {
+            return Turn::Shut;
+        }
+        // The surface opens when the press is let go, not when it lands: until then the control is a button
+        // under the pointer, pressed and pulled about.
+        self.waiting = on && self.on_button(engine, at);
+        Turn::Stay
+    }
+
+    /// The pointer is let go.
+    pub fn up(&mut self, engine: &mut Engine, at: [f64; 2]) -> Turn {
+        engine.up();
+        self.moved(engine, Some(at));
+        if std::mem::take(&mut self.waiting) && self.on_button(engine, at) {
+            Turn::Open
+        } else {
+            Turn::Stay
+        }
+    }
+
+    /// Space or Enter on the focused control, and the arrows where they open it.
+    pub fn opens(&self, key: Key) -> bool {
+        self.focused && !self.disabled && !self.open && matches!(key, Key::Enter | Key::Space)
+    }
+
+    /// How its label and list ride on this frame.
+    pub fn carry(&self, engine: &Engine) -> Carry {
+        engine
+            .carries
+            .get(&self.trigger)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Whether the glass reads as dark, so what is written on it is white.
+    pub fn dark(&self, engine: &Engine) -> bool {
+        engine
+            .popups
+            .get(&self.trigger)
+            .is_some_and(|(p, _)| p.dark())
+    }
+
+    pub fn ink(&self, engine: &Engine) -> Rgb {
+        ink(self.dark(engine))
+    }
+
+    /// The control: its glass, and what `inside` paints on it, which swells and is pulled with it.
+    pub fn paint(&self, engine: &Engine, scene: &mut Scene, inside: impl FnOnce(&mut Scene)) {
+        let stands = engine.popups.get(&self.trigger).and_then(|(p, _)| {
+            p.anchor(
+                engine
+                    .views
+                    .get(&self.trigger)
+                    .map_or(Stretch::default(), |v| v.stretch),
+            )
+        });
+        let (from, to) = (self.at.middle(), stands.unwrap_or(self.at));
+        let [x, y] = to.middle();
+        let by = Matrix::about(
+            from,
+            [to.w / self.at.w.max(1e-6), to.h / self.at.h.max(1e-6)],
+            [x - from[0], y - from[1]],
+        );
+        let corner = self.corners.min(self.at.w / 2.0).min(self.at.h / 2.0);
+        let dim = Group {
+            opacity: if self.disabled { DISABLED } else { 1.0 },
+            ..Group::default()
+        };
+        scene.within(Owner::Host(self.trigger), |scene| {
+            scene.group(dim, |scene| {
+                scene.glass(self.trigger);
+                let moved = Group {
+                    matrix: by,
+                    ..Group::default()
+                };
+                scene.group(moved, |scene| {
+                    inside(scene);
+                    if self.focused && self.by_key && !self.open && !self.disabled {
+                        scene.line(self.at.grown(4.0), corner + 4.0, 2.0, FOCUS);
+                    }
+                });
+            });
+        });
+    }
+
+    /// The surface, where it is on the page: its shadow, its glass, and what `inside` paints in the list, whose top
+    /// left is given to it. `list`: the list's box in the surface.
+    pub fn paint_sheet(
+        &self,
+        engine: &Engine,
+        scene: &mut Scene,
+        list: Rect,
+        inside: impl FnOnce(&mut Scene, [f64; 2]),
+    ) {
+        let (Some(sheet), Some((p, _))) = (self.sheet(engine), engine.popups.get(&self.trigger))
+        else {
+            return;
+        };
+        let k = self.carry(engine);
+        let shown = p.panel.map_or(sheet, |p| p.at);
+        scene.within(Owner::Skip, |scene| {
+            scene.within(Owner::Host(self.panel), |scene| {
+                if let Some((at, r, out)) = k.shadow {
+                    cast(scene, sheet, shown, at, r, out, p.dark());
+                }
+                scene.glass(self.panel);
+                let at = Rect::new(sheet.x + list.x, sheet.y + list.y, list.w, list.h);
+                ride(scene, &k, at, |scene| inside(scene, [at.x, at.y]));
+            });
+        });
+    }
+}
+
+/// Whether a box with round corners has this point: the browser lets a pointer through at the corners.
+fn round_has(r: Rect, corner: f64, at: [f64; 2]) -> bool {
+    if !r.has(at) {
+        return false;
+    }
+    let x = (r.x + corner - at[0])
+        .max(at[0] - (r.right() - corner))
+        .max(0.0);
+    let y = (r.y + corner - at[1])
+        .max(at[1] - (r.bottom() - corner))
+        .max(0.0);
+    x * x + y * y <= corner * corner
+}
+
+/// `data-glass-card-shadow`: the surface's drop shadow is CSS, and follows the surface as it swells out of the
+/// control. `sheet`: the surface as painted; `shown`: where its glass was worked out.
+fn cast(
+    scene: &mut Scene,
+    sheet: Rect,
+    shown: Rect,
+    glass: Rect,
+    corner: f64,
+    out: f64,
+    dark: bool,
+) {
+    let out = fixed(out, 3);
+    let [top, right, bottom, left] = [
+        glass.y - shown.y,
+        shown.right() - glass.right(),
+        shown.bottom() - glass.bottom(),
+        glass.x - shown.x,
+    ]
+    .map(|v| fixed(v, 1));
+    let of = Rect::new(
+        sheet.x + left,
+        sheet.y + top,
+        sheet.w - left - right,
+        sheet.h - top - bottom,
+    );
+    if out <= 0.0 || of.w <= 0.0 || of.h <= 0.0 {
+        return;
+    }
+    let corners = [fixed(corner, 1).min(of.w / 2.0).min(of.h / 2.0); 4];
+    let black = |a: f64| with_alpha([0.0; 3], a * out);
+    let mut shadow = |down: f64, blur: f64, a: f64| {
+        scene.items.push(crate::scene::Item::Shadow {
+            of,
+            corners,
+            by: [0.0, down],
+            blur,
+            spread: 0.0,
+            color: black(a),
+            inset: false,
+        });
+    };
+    if dark {
+        shadow(22.0, 55.0, 0.34);
+    } else {
+        // (The first of CSS's list lies on top.)
+        shadow(3.0, 10.0, 0.045);
+        shadow(20.0, 48.0, 0.105);
+    }
+}
+
+/// The list rides its glass: moved, zoomed about its middle, cut to the glass, out of focus and lit.
+fn ride(scene: &mut Scene, k: &Carry, at: Rect, inside: impl FnOnce(&mut Scene)) {
+    let out = fixed(k.out, 3);
+    if out <= 0.0 {
+        return;
+    }
+    let [zx, zy] = k.zoom.map(|z| fixed(z, 4));
+    let [x, y] = k.ride.map(|v| fixed(v, 2));
+    let matrix = Matrix::about(at.middle(), [zx, zy], [x, y]);
+    let clip = k.clip.map(|c| {
+        let [top, right, bottom, left, rx, ry] = c.map(|v| fixed(v, 1));
+        let [x0, y0] = matrix.map([at.x + left, at.y + top]);
+        let [x1, y1] = matrix.map([at.right() - right, at.bottom() - bottom]);
+        let r = f64::midpoint(rx * zx, ry * zy);
+        let (w, h) = ((x1 - x0).max(0.0), (y1 - y0).max(0.0));
+        (Rect::new(x0, y0, w, h), [r.min(w / 2.0).min(h / 2.0); 4])
+    });
+    let shown = Group {
+        opacity: out,
+        clip,
+        ..Group::default()
+    };
+    let light = lit(k.list_lit);
+    let moved = Group {
+        matrix,
+        blur: fixed(k.soft, 2),
+        brightness: light.map_or(1.0, |(b, _)| fixed(b, 3)),
+        bloom: light.map(|(_, b)| b),
+        ..Group::default()
+    };
+    scene.group(shown, |scene| scene.group(moved, inside));
+}
+
+/// The label of a control: its pieces in a row in the middle of `at`. It sways with the glass, is lit by the press,
+/// and leaves as a surface takes its place; the letters of one that `spells` come back one after the other.
+pub fn label(
+    scene: &mut Scene,
+    k: &Carry,
+    at: Rect,
+    face: &[Piece],
+    ink: Rgb,
+    spells: bool,
+    quick: bool,
+) {
+    let [w, h] = extent(face, GAP);
+    let [x, y] = at.middle();
+    let whole = Rect::new(x - w / 2.0, y - h / 2.0, w, h);
+    sway(scene, k, whole, |scene| {
+        let mut x = whole.x;
+        for piece in face {
+            let [w, h] = piece.size();
+            let at = [x, y - h / 2.0];
+            write(scene, k, piece, at, ink, spells, quick);
+            x += w + GAP;
+        }
+    });
+}
+
+/// What an element of a control goes through with the glass (`[data-glass-anchor] > :not(canvas)`).
+pub fn sway(scene: &mut Scene, k: &Carry, at: Rect, inside: impl FnOnce(&mut Scene)) {
+    let light = lit(k.label_lit);
+    let [y, sx, sy] = [
+        fixed(k.sway[0], 2),
+        fixed(k.sway[1], 4),
+        fixed(k.sway[2], 4),
+    ];
+    let moved = Group {
+        matrix: Matrix::about(at.middle(), [sx, sy], [0.0, y]),
+        opacity: if k.morphing { fixed(k.label, 3) } else { 1.0 },
+        blur: if k.morphing {
+            fixed(k.label_blur, 2)
+        } else {
+            0.0
+        },
+        brightness: light.map_or(1.0, |(b, _)| fixed(b, 3)),
+        bloom: light.map(|(_, b)| b),
+        ..Group::default()
+    };
+    scene.group(moved, inside);
+}
+
+/// A piece of a label. While the label goes its icons and single letters are gone at once (`data-glass-morphing`);
+/// on the way back they come out of a blur and the dark.
+pub fn write(
+    scene: &mut Scene,
+    k: &Carry,
+    piece: &Piece,
+    at: [f64; 2],
+    ink: Rgb,
+    spells: bool,
+    quick: bool,
+) {
+    match piece {
+        Piece::Icon(picture, alpha) => {
+            if k.morphing {
+                return;
+            }
+            let back = k.spelt.map(|t| letter(t, 0, 0.0, quick));
+            let r = Rect::new(at[0], at[1], ICON, ICON);
+            // (An animated icon is as opaque as the animation says, and stays so until the next opening.)
+            let color = with_alpha(ink, if back.is_some() { 1.0 } else { *alpha });
+            scene.group(coming(back), |scene| {
+                scene
+                    .items
+                    .push(crate::scene::Item::Ink(*picture, r, color));
+            });
+        }
+        Piece::Text(words) if spells => {
+            if k.morphing {
+                return;
+            }
+            for (i, (picture, r)) in words.letters.iter().enumerate() {
+                let back = k.spelt.map(|t| letter(t, i, 0.0, quick));
+                let r = Rect::new(at[0] + r.x, at[1] + r.y, r.w, r.h);
+                scene.group(coming(back), |scene| {
+                    scene
+                        .items
+                        .push(crate::scene::Item::Ink(*picture, r, with_alpha(ink, 1.0)));
+                });
+            }
+        }
+        Piece::Text(words) => words.paint(at, with_alpha(ink, 1.0), scene),
+    }
+}
+
+fn coming(back: Option<[f64; 3]>) -> Group {
+    back.map_or_else(Group::default, |[opacity, blur, brightness]| Group {
+        opacity,
+        blur,
+        brightness,
+        ..Group::default()
+    })
+}

@@ -209,7 +209,7 @@ impl Placed {
         view.pull = self.pull && self.make.swell;
         (view.make, view.disabled, view.visible) = (self.make, self.disabled, true);
         view.host = Some(Host::of(self.at, [self.corners; 4], self.page));
-        view.wide = Some(self.at.w);
+        (view.wide, view.tall) = (Some(self.at.w), Some(self.at.h));
     }
 }
 
