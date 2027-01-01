@@ -6,7 +6,7 @@ use crate::components::counter::GlassCounter;
 use crate::engine::Engine;
 use crate::icon::Icon;
 use crate::knob::{Canvas, Drawn, Motion, Optics, Shape, WHITE_PILL, laid, pressed, rgb, tokens};
-use crate::scene::{Item, Paint, Rect, Scene, Words, with_alpha};
+use crate::scene::{Item, Matrix, Owner, Paint, Rect, Scene, Words, with_alpha};
 use crate::spring::{Spring, springs, tune, unit};
 use crate::steps::{Nudge, Steps};
 use crate::view::Rgb;
@@ -509,14 +509,9 @@ pub(super) fn track(at: Rect, end: f64, color: Rgb, fill: Rgb, opacity: f64) -> 
     out
 }
 
-/// Whether a place is in a box with round corners: the browser gives the corners' outside to what is behind.
+/// Whether the pointer is on a box with round corners, as the browser tells.
 pub(super) fn inside(at: &Rect, radius: f64, p: [f64; 2]) -> bool {
-    if !at.has(p) {
-        return false;
-    }
-    let r = radius.min(at.w / 2.0).min(at.h / 2.0);
-    let past = |v: f64, from: f64, long: f64| (from + r - v).max(v - (from + long - r)).max(0.0);
-    past(p[0], at.x, at.w).hypot(past(p[1], at.y, at.h)) <= r || r <= 0.0
+    at.hit(&[radius; 4], &Matrix::ONE, p)
 }
 
 /// `:focus-visible`: an outline of 2 px, this far from the box.
@@ -528,7 +523,10 @@ pub(super) fn ring(at: &Rect, radius: f64, off: f64, scene: &mut Scene) {
     } else {
         around.w.min(around.h)
     };
-    scene.line(around, radius, 2.0, with_alpha(RING, 1.0));
+    // (dom-snapshot.ts paints no outlines: no glass has one in its picture of the page.)
+    scene.within(Owner::Skip, |scene| {
+        scene.line(around, radius, 2.0, with_alpha(RING, 1.0));
+    });
 }
 
 pub(super) const fn ink(dark: bool) -> [f64; 4] {

@@ -49,6 +49,9 @@ pub struct View {
     pub late: bool,
     /// The host's size (`offsetWidth`) as it was last read, and the [`View::read`] of that time.
     measured: Option<(u32, [f64; 2])>,
+    /// Nobody watches what surrounds it: its rim goes on mirroring an older picture of the page until it is read again
+    /// (the original has no observer on this one).
+    pub blind: bool,
     /// Only this part is drawn (`true`), or all but this part (`false`): the seam between a control
     /// and the surface it opens.
     pub cut: Option<(Rect, bool)>,
@@ -124,6 +127,7 @@ impl View {
             resized: false,
             late: false,
             measured: None,
+            blind: false,
             cut: None,
             light_of: None,
             disabled: false,
@@ -272,6 +276,9 @@ pub struct Engine {
     pub last: Option<f64>,
     /// The last frame's time, also where all has been still since.
     rested: Option<f64>,
+    /// Nothing of the last frame moved: the next one is only asked for because a colour still changes or a timer runs,
+    /// which in the original are the browser's affair and not its engine's.
+    pub waits: bool,
     /// The time of what the user does, for a component that counts from it (a press that is held): set it before
     /// [`Component::event`], in the seconds of [`Engine::frame`]. Left alone, it is the last frame's.
     pub clock: f64,
@@ -685,6 +692,7 @@ impl Engine {
         if !running {
             self.last = None;
         }
+        self.waits = waiting && !running;
         running || waiting
     }
 

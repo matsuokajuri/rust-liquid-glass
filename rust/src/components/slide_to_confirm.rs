@@ -9,7 +9,7 @@
 use std::fmt::Write as _;
 use std::rc::Rc;
 
-use super::range_slider::ring;
+use super::range_slider::{inside, ring};
 use super::{Component, Event, Key, Tick};
 use crate::css::{self, Ease, Transition, played};
 use crate::engine::{Alight, Engine, Id, View};
@@ -358,6 +358,7 @@ pub struct SlideToConfirm {
     still: bool,
     /// The theme, the page's colour and the fill's as the last frame had them.
     colors: Option<(bool, Rgb, Rgb)>,
+    again: bool,
     /// Since when the spinner turns, and since when the label shimmers.
     turning: Option<f64>,
     shimmering: Option<f64>,
@@ -448,6 +449,7 @@ impl SlideToConfirm {
             now: 0.0,
             still: false,
             colors: None,
+            again: false,
             turning: None,
             shimmering: None,
             ink: ([INK; 2], Transition::at(1.0)),
@@ -514,6 +516,15 @@ impl SlideToConfirm {
     /// `cursor: grabbing`.
     pub fn grabbed(&self) -> bool {
         self.input == Input::Drag
+    }
+
+    /// What is around it has changed: it is measured again, as the original does then, and a thumb that has arrived
+    /// stands at the end at once (`measure`).
+    pub fn measure(&mut self) {
+        self.again = true;
+        if self.lens_on && self.arrived && self.input == Input::None {
+            (self.x.x, self.tail.x) = (self.travel, self.travel);
+        }
     }
 
     /// Where the band of light is on its way over the label and the spinner on its turn, in seconds from their
@@ -701,7 +712,7 @@ impl SlideToConfirm {
             x: p.thumb.x + self.look.thumb,
             ..p.thumb
         };
-        p.root.has(at) || thumb.has(at)
+        inside(&p.root, 0.0, at) || inside(&thumb, 0.0, at)
     }
 
     /// The pointer has come onto the slide, or left it.
@@ -1578,8 +1589,8 @@ impl SlideToConfirm {
         };
         // (A mark is a layer of its own, and lies straight on the page, not in the thumb's.)
         for (layer, paint) in [
-            (true, Self::paint_disc as fn(&Self, &mut Scene)),
-            (false, Self::paint_marks),
+            (Some([0.0; 2]), Self::paint_disc as fn(&Self, &mut Scene)),
+            (None, Self::paint_marks),
         ] {
             let moved = Group {
                 matrix: Matrix::shift(look.thumb, 0.0),
@@ -1628,10 +1639,10 @@ impl SlideToConfirm {
         let (color, glow) = self.mark_color();
         let middle = at.middle();
         let icon = self.size.icon();
-        let swap = |[scale, blur]: [f64; 2]| Group {
+        let swap = |[scale, blur]: [f64; 2], layer: Option<[f64; 2]>| Group {
             matrix: Matrix::about(middle, [scale; 2], [0.0; 2]),
             blur,
-            layer: true,
+            layer,
             ..Group::default()
         };
         let faint = |opacity: f64| Group {
@@ -1639,9 +1650,14 @@ impl SlideToConfirm {
             ..Group::default()
         };
         if look.mark > 0.0 {
-            scene.group(faint(look.mark), |scene| {
+            // (It lies in the thumb's own layer.)
+            let how = Group {
+                layer: Some([0.0; 2]),
+                ..faint(look.mark)
+            };
+            scene.group(how, |scene| {
                 let mark = |color: Rgba, scene: &mut Scene| {
-                    scene.group(swap(look.leaves), |scene| match self.mark {
+                    scene.group(swap(look.leaves, None), |scene| match self.mark {
                         None => stroke(&points(look.ink), middle, icon, 2.25, color, scene),
                         Some(mark) => {
                             let [w, h] = mark.size();
@@ -1676,7 +1692,7 @@ impl SlideToConfirm {
                 how.opacity *= lerp(1.0, 0.35, if t > 1.0 { 1.0 - k } else { k });
             } else {
                 how.matrix = Matrix::turned(middle, self.spun() * std::f64::consts::TAU);
-                how.layer = true;
+                how.layer = Some([0.0; 2]);
             }
             let half = icon / 2.0;
             let at = [middle[0] - half, middle[1] - half];
@@ -1699,7 +1715,9 @@ impl SlideToConfirm {
         if look.check > 0.0 {
             scene.group(faint(look.check), |scene| {
                 let ink = with_alpha(self.fill_ink, 1.0);
-                scene.group(swap(look.comes), |scene| match self.mark {
+                // (The spinner turns in a layer of the browser's own, so what lies over it has one too. As measured, that
+                // begins a px outside the thumb's box.)
+                scene.group(swap(look.comes, Some([-1.0; 2])), |scene| match self.mark {
                     None => stroke(&points(look.ink), middle, icon, 2.25, ink, scene),
                     Some(_) => stroke(&points(CHECK), middle, icon, 2.5, ink, scene),
                 });
@@ -1854,6 +1872,7 @@ impl Component for SlideToConfirm {
                 ..Make::default()
             });
             view.own = false;
+            view.blind = true;
             view
         });
         view.host = Some(Host {
@@ -1887,17 +1906,16 @@ impl Component for SlideToConfirm {
             self.moving = true;
             self.traveling |= self.input != Input::None || self.press.x > 0.05;
         }
+        // Other colours: everything is measured again.
+        let colors = (self.dark, self.page, self.fill_color);
+        let others = self.colors.replace(colors).is_some_and(|c| c != colors);
+        if others {
+            self.measure();
+        }
+        let again = std::mem::take(&mut self.again);
         if let Some(view) = engine.views.get_mut(&self.id) {
             view.lens = lens.filter(|_| self.visible);
-        }
-        // Other colours: everything is measured again, and a thumb that has arrived stands at the end at once.
-        let colors = (self.dark, self.page, self.fill_color);
-        if self.colors.replace(colors).is_some_and(|c| c != colors)
-            && self.lens_on
-            && self.arrived
-            && self.input == Input::None
-        {
-            (self.x.x, self.tail.x) = (self.travel, self.travel);
+            view.read = view.read.wrapping_add(u32::from(again));
         }
         let (goal, now) = (self.mark_goal(), self.now);
         let (ends, t) = &mut self.ink;
@@ -1934,6 +1952,10 @@ impl Component for SlideToConfirm {
             scene.backs.insert(self.id, back.items);
         }
         scene.group(how, |scene| {
+            // (The slide stacks by itself: its outline lies under all that is in it, the thumb's light too.)
+            if self.ring && self.focused {
+                ring(&root, root.h / 2.0, 2.0, scene);
+            }
             self.paint_track(To::Page, [root.x, root.y], engine.dpr, scene);
             scene.within(Owner::Host(self.id), |scene| {
                 if self.lens_on {
@@ -1941,9 +1963,6 @@ impl Component for SlideToConfirm {
                 }
                 self.paint_thumb(&root, scene);
             });
-            if self.ring && self.focused {
-                ring(&root, root.h / 2.0, 2.0, scene);
-            }
         });
     }
 }
@@ -2027,6 +2046,34 @@ mod tests {
     }
 
     #[test]
+    fn the_outline_lies_lowest_and_in_no_picture() {
+        let mut p = Page::new(|_| {});
+        p.run(0.5);
+        let lines = |p: &Page| {
+            let mut scene = Scene::default();
+            p.slide.paint(&p.engine, &mut scene);
+            let first = scene
+                .items
+                .iter()
+                .position(|it| !matches!(it, Item::Open(_)));
+            let apart = first.is_some_and(|i| matches!(scene.items[i], Item::Enter(Owner::Skip)));
+            (
+                apart,
+                scene
+                    .items
+                    .iter()
+                    .filter(|it| matches!(it, Item::Line(..)))
+                    .count(),
+            )
+        };
+        assert_eq!(lines(&p), (false, 0));
+        p.slide.focus(true);
+        assert_eq!(lines(&p), (true, 1));
+        p.slide.blur();
+        assert_eq!(lines(&p), (false, 0));
+    }
+
+    #[test]
     fn a_flick_confirms_and_the_end_needs_no_letting_go() {
         let mut p = Page::new(|_| {});
         p.drag(130.0, 0.1);
@@ -2073,6 +2120,24 @@ mod tests {
         p.run(2.0);
         assert!(p.slide.failed() && p.slide.look().thumb == 0.0);
         assert_eq!(p.slide.words().says, "No");
+    }
+
+    #[test]
+    fn measured_again_on_its_way_it_stands_at_the_end_once_it_has_arrived() {
+        let mut p = Page::new(|_| {});
+        p.drag(60.0, 1.0);
+        let before = p.slide.x.x;
+        p.slide.measure();
+        assert_eq!(p.slide.x.x, before);
+        p.drag(190.0, 0.2);
+        p.up(190.0);
+        while !p.slide.arrived {
+            p.run(0.01);
+            assert!(p.now < 10.0);
+        }
+        p.slide.x.x -= 5.0;
+        p.slide.measure();
+        assert_eq!(p.slide.x.x, p.slide.travel);
     }
 
     #[test]

@@ -351,6 +351,7 @@ pub fn replay<C: Component>(
     let (mut draws, mut bad, mut missed) = (0, 0, 0);
     let mut was: Vec<KnobUniforms> = parts.iter().map(|p| *canvas(p).uniforms()).collect();
     let mut drawn = vec![false; parts.len()];
+    let mut away = false;
     for (k, entry) in log.iter().enumerate() {
         let t = n(&entry[0]) / 1000.0;
         let kind = entry[1].as_str().unwrap_or("");
@@ -426,7 +427,16 @@ pub fn replay<C: Component>(
             "shot" => {}
             _ => {
                 e.clock = t;
-                if let Some(event) = event(entry) {
+                // (Only the light follows a pointer out of the window: what lies there takes no press.)
+                let out = n(&entry[2]) >= e.window[0] || n(&entry[3]) >= e.window[1];
+                if kind == "pointerdown" {
+                    away = out;
+                }
+                let event = match event(entry) {
+                    Some(Event::Down(_) | Event::Up(_)) if away => None,
+                    other => other,
+                };
+                if let Some(event) = event {
                     for part in parts.iter_mut() {
                         part.event(&event, &mut e);
                     }

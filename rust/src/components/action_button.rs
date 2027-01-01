@@ -355,8 +355,7 @@ impl GlassActionButton {
         let coming = self.rising(for_);
         let turning = self.state == ActionState::Pending && !self.still;
         let how = Group {
-            layer: self.touched && !turning,
-            corner: middle.map(|v| v - size / 2.0),
+            layer: (self.touched && !turning).then(|| middle.map(|v| v - size / 2.0)),
             ..coming
         };
         scene.group(how, |s| match (self.state, &self.icon) {
@@ -537,14 +536,13 @@ fn svg(middle: [f64; 2], size: f64) -> Group {
     let at = middle.map(|v| v - size / 2.0);
     Group {
         svg: Some(Rect::new(at[0], at[1], size, size)),
-        corner: at,
         ..Group::default()
     }
 }
 
 /// Lines with round caps and joins, drawn on 24 by 24 and `width` wide there, in that `<svg>`.
 fn strokes(paths: &[&'static str], width: f64, svg: Group, color: Rgba, scene: &mut Scene) {
-    let (at, scale) = (svg.corner, svg.svg.map_or(0.0, |r| r.w / 24.0));
+    let (at, scale) = (svg.svg).map_or(([0.0; 2], 0.0), |r| ([r.x, r.y], r.w / 24.0));
     scene.group(svg, |s| {
         for &d in paths {
             s.items.push(Item::Drawn {
@@ -582,7 +580,7 @@ fn spinner(middle: [f64; 2], size: f64, for_: f64, still: bool, color: Rgba, sce
             middle,
             std::f64::consts::TAU * LINEAR.at((t / TURN).fract()),
         );
-        how.layer = true;
+        how.layer = how.svg.map(|r| [r.x, r.y]);
     }
     strokes(&["M21 12a9 9 0 1 1-6.22-8.56"], 2.5, how, color, scene);
 }
@@ -606,7 +604,7 @@ fn check(middle: [f64; 2], size: f64, drawn: f64, color: Rgba, scene: &mut Scene
         }
     }
     let (how, k) = (svg(middle, size), size / 24.0);
-    let at = how.corner;
+    let at = how.svg.map_or([0.0; 2], |r| [r.x, r.y]);
     scene.group(how, |s| {
         s.items.push(Item::Stroke {
             points: points

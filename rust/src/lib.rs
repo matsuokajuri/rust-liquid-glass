@@ -59,6 +59,7 @@ pub mod place;
 pub mod popup;
 pub mod press;
 pub mod scene;
+mod slack;
 pub mod spring;
 pub mod steps;
 pub mod surface;

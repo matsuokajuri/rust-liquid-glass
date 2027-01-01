@@ -258,8 +258,7 @@ pub(crate) fn ring(at: Rect, corners: f64, scene: &mut Scene) {
 pub(crate) fn ring_on(at: Rect, corners: f64, carried: Matrix, scene: &mut Scene) {
     let on = Group {
         matrix: carried,
-        layer: true,
-        corner: [at.x - 4.0, at.y - 4.0],
+        layer: Some([at.x - 4.0, at.y - 4.0]),
         ..Group::default()
     };
     scene.group(on, |s| ring(at, corners, s));

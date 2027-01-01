@@ -111,6 +111,14 @@ impl Shots {
             grid: 1.0,
         };
         self.painter.paint_page(&frame);
+        // AROUND=5: what the rim of the glass with this number mirrors, at each shot.
+        if let Some(id) = std::env::var("AROUND").ok().and_then(|v| v.parse().ok())
+            && let Some(back) = self.painter.around(id)
+            && let Some(n) = shot
+        {
+            let (size, rgba) = self.gpu.read(back);
+            save(&format!("{}/around-{id}-{n}", self.folder), size, &rgba);
+        }
         // BEHIND=5: what the glass with this number bends, each time it is another picture.
         if let Some(id) = std::env::var("BEHIND").ok().and_then(|v| v.parse().ok())
             && let Some(back) = self.painter.behind(id)

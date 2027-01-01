@@ -304,7 +304,7 @@ impl Component for Checkbox {
             }
             Event::Down(at) => {
                 self.over = self.on_box(*at);
-                let text = self.places().text.is_some_and(|r| r.has(*at));
+                let text = self.places().text.is_some_and(|r| inside(&r, 0.0, *at));
                 if self.over || text {
                     self.motion.pressed = self.over;
                     (self.armed[0], self.armed[1]) = (self.over, text);
@@ -317,7 +317,7 @@ impl Component for Checkbox {
                 self.motion.pressed = false;
                 let [square, text] = [self.armed[0], self.armed[1]];
                 (self.armed[0], self.armed[1]) = (false, false);
-                let on_text = self.places().text.is_some_and(|r| r.has(*at));
+                let on_text = self.places().text.is_some_and(|r| inside(&r, 0.0, *at));
                 if !self.disabled && (square && self.on_box(*at) || text && on_text) {
                     self.turn();
                 }

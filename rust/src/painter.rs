@@ -18,6 +18,7 @@ use crate::path::{Cut, Path, per_radian};
 use crate::scene::{
     Group, Item, Matrix, Own, Owner, Paint, PictureId, Rect, Rgba, Scene, Sheet, Small,
 };
+use crate::slack::{Spot, Taken, Turns};
 use crate::view::{AROUND_SCALE, Lens, Parts, Uniforms};
 
 /// Colours are mixed as they are written, as browsers do: nothing is decoded on the way.
@@ -125,7 +126,8 @@ enum Pipe {
 #[allow(clippy::large_enum_variant)]
 enum Draw {
     Shapes(TextureView, Range<u32>),
-    /// With its numbers in the slots, the pictures it reads, and where it is let draw.
+    /// With its numbers in the slots, the pictures it reads, and where it is let draw (only the
+    /// lens knows how to keep to that).
     Full(Pipe, u32, [TextureView; 4], Option<[u32; 4]>),
 }
 
@@ -228,6 +230,8 @@ struct Canvas {
     lacks: bool,
     /// An icon was not in it yet: see [`Painter::arrives`].
     late: bool,
+    /// With room to spare: where the page's picture was taken.
+    taken: Option<Taken>,
     /// Goes up with every drawing.
     times: u64,
 }
@@ -259,6 +263,8 @@ pub struct Painter {
     /// Pictures whose smaller levels are still to be made.
     fresh: Vec<PictureId>,
     glass: BTreeMap<Id, Canvas>,
+    /// What the rims mirror of the glasses that are not drawn just now: a lens that opens again begins with it.
+    shut: BTreeMap<Id, Around>,
     small: Vec<(Tex, Vec<u8>, u64)>,
     sheets: HashMap<usize, Kept>,
     spare: HashMap<([u32; 2], u32), Vec<Spare>>,
@@ -269,6 +275,8 @@ pub struct Painter {
     buffers: [Option<wgpu::Buffer>; 3],
     count: u64,
     moved: bool,
+    /// Glass with room in its picture of the page takes one of its own in its turn.
+    turns: Turns,
     /// What a walk has painted, as one number, and the same without other glass.
     seen: [Sum; 2],
     /// A walk has come to glass that is still to be drawn for the first time.
@@ -281,6 +289,8 @@ pub struct Painter {
     late: bool,
     /// A walk that only looks whether anything has changed: the original does not take a picture there.
     looks: bool,
+    /// The page has something that is smoothed by samples ([`sampled`]).
+    sampled: bool,
 }
 
 /// How far apart two frames of a glass are, in what is asked of its shader.
@@ -429,6 +439,43 @@ fn straight(points: &[[f64; 2]]) -> Vec<[f64; 4]> {
     all
 }
 
+/// Nothing but a line from one point to another.
+fn one_line(runs: &[Vec<[f64; 4]>]) -> bool {
+    matches!(runs, [only] if only.len() == 2)
+}
+
+/// An icon of whole circles and single straight lines: Skia smooths both by the distance, and then the circles are what
+/// they are without samples beside them.
+fn smooth(icon: &[Item]) -> bool {
+    let circle =
+        |it: &Item| matches!(it, Item::Stroke { points, .. } if circular(&straight(points)));
+    icon.iter().any(circle)
+        && icon.iter().all(|it| match it {
+            Item::Drawn { d, .. } => matches!(&Path::parse(d).runs[..], [only] if only.len() == 2),
+            _ => circle(it),
+        })
+}
+
+/// An icon with a path that Skia smooths by samples: anything but a whole circle or a single straight line.
+fn mixed(icon: &[Item]) -> bool {
+    icon.iter().any(|it| match it {
+        Item::Drawn { d, .. } => !matches!(&Path::parse(d).runs[..], [only] if only.len() == 2),
+        Item::Stroke { points, .. } => points.len() != 2 && !circular(&straight(points)),
+        _ => false,
+    })
+}
+
+/// Whether the browser has to smooth anything on the page by samples: a path, as a line or cut out. It then draws all
+/// that lies near it so, and what is smoothed by the distance shows the skirts that Skia puts around it.
+fn sampled(page: &[Item]) -> bool {
+    page.iter().any(|it| match it {
+        Item::Drawn { .. } => true,
+        Item::Stroke { points, .. } => !circular(&straight(points)),
+        Item::Open(g) => g.path.is_some() || g.loose && g.clip.is_some(),
+        _ => false,
+    })
+}
+
 /// A whole circle: Skia knows it for one and smooths its line by the distance, not by samples.
 fn circular(points: &[[f64; 4]]) -> bool {
     let (Some(first), Some(last)) = (points.first(), points.last()) else {
@@ -525,6 +572,10 @@ struct Place {
     clip: f32,
     opacity: f64,
     room: Room,
+    /// On an icon that has nothing smoothed by samples.
+    smooth: bool,
+    /// On an icon that has something smoothed by samples: see [`mixed`].
+    mixed: bool,
 }
 
 /// Where the `Close` of the `Open` before `i` is, or the `Leave` of an `Enter`.
@@ -543,6 +594,11 @@ fn end_of(items: &[Item], i: usize, group: bool) -> usize {
         }
     }
     items.len()
+}
+
+/// Whether the engine runs, as the original's does: a frame that is only waited for does not count.
+fn moves(f: &Frame<'_>) -> bool {
+    f.moving && !f.engine.waits
 }
 
 /// What is inside [`Owner::Part`], and the matrix of the groups it is in. All of it, where no part is asked for.
@@ -628,6 +684,7 @@ impl Painter {
             given: Vec::new(),
             fresh: Vec::new(),
             glass: BTreeMap::new(),
+            shut: BTreeMap::new(),
             small: Vec::new(),
             sheets: HashMap::new(),
             spare: HashMap::new(),
@@ -637,12 +694,14 @@ impl Painter {
             buffers: [None, None, None],
             count: 0,
             moved: false,
+            turns: Turns::default(),
             seen: Default::default(),
             lacks: false,
             icons: HashMap::new(),
             owner: (0, 0),
             late: false,
             looks: false,
+            sampled: false,
         }
     }
 
@@ -699,6 +758,12 @@ impl Painter {
     /// The page as it was last drawn.
     pub fn page(&self) -> Option<&wgpu::Texture> {
         self.page.as_ref().map(|t| &t.texture)
+    }
+
+    /// What the rim of a view's glass mirrors, as it was last pictured.
+    pub fn around(&self, id: Id) -> Option<&wgpu::Texture> {
+        let a = self.glass.get(&id)?.around.as_ref()?;
+        Some(&a.pic.texture)
     }
 
     /// What the glass of a view bends, as it was last pictured.
@@ -761,12 +826,15 @@ impl Painter {
             glass_to: on_page,
             beside: [0.0; 2],
         };
+        self.sampled = sampled(&f.scene.items);
         let mut layer = Layer::new(page, [0.0; 2]);
         let place = Place {
             matrix: on_page,
             clip: 0.0,
             opacity: 1.0,
             room: layer.room(),
+            smooth: false,
+            mixed: false,
         };
         self.walk(&f.scene.items, &walk, place, &mut layer);
         self.flush(&mut layer, true);
@@ -777,10 +845,18 @@ impl Painter {
 
     /// Every glass in its turn: buttons come last, as they are measured against each other first.
     fn glasses(&mut self, f: &Frame<'_>) -> bool {
-        let busy = f.moving || self.moved;
-        self.moved = f.moving;
-        self.glass
-            .retain(|id, _| f.engine.views.get(id).is_some_and(|v| v.lens.is_some()));
+        let busy = moves(f) || self.moved;
+        self.moved = moves(f);
+        self.shut.retain(|id, _| f.engine.views.contains_key(id));
+        self.glass.retain(|id, c| {
+            let view = f.engine.views.get(id);
+            if view.is_some_and(|v| v.lens.is_none()) {
+                self.shut.extend(c.around.take().map(|a| (*id, a)));
+            }
+            view.is_some_and(|v| v.lens.is_some())
+        });
+        let taken = self.glass.values_mut().filter_map(|c| c.taken.as_mut());
+        self.turns.settle(taken, f.now);
         // (Of those, the ones that move by themselves before the ones that are only drawn again for their neighbours.)
         let mut order: Vec<(u8, Id)> = f
             .engine
@@ -801,12 +877,17 @@ impl Painter {
             again |= self.one(id, f, busy);
         }
         // Pictures that waited while something moved (or were taken then) are taken once all is still.
-        for c in self.glass.values_mut() {
-            let Some(a) = c.around.as_mut().filter(|a| a.busy && !f.moving) else {
+        let drawn = self
+            .glass
+            .values_mut()
+            .filter_map(|c| c.around.as_mut())
+            .map(|a| (a, true));
+        for (a, drawn) in drawn.chain(self.shut.values_mut().map(|a| (a, false))) {
+            if !a.busy || moves(f) {
                 continue;
-            };
+            }
             (a.busy, a.due, a.at) = (false, true, f64::NEG_INFINITY);
-            again = true;
+            again |= drawn;
         }
         again
     }
@@ -830,7 +911,7 @@ impl Painter {
                 out: self.blank.clone(),
                 back: self.blank.clone(),
                 front: None,
-                around: None,
+                around: self.shut.remove(&id),
                 sent: Vec::new(),
                 hair: 0.0,
                 cut: Vec::new(),
@@ -841,10 +922,13 @@ impl Painter {
                 near: Vec::new(),
                 pointed: f64::NEG_INFINITY,
                 lacks: false,
+                taken: None,
                 late: false,
                 times: 0,
             },
         };
+        // Whether a later frame has something to do though nothing moves.
+        let mut again = false;
         // (An icon has arrived that the last pictures had to do without: both are taken again.)
         let late = std::mem::take(&mut c.late);
         // Glass is drawn when it moves, its host changes or the light does, and only then looks whether a picture is due.
@@ -887,17 +971,18 @@ impl Painter {
                     v
                 }
             });
-            let fits = Matrix([
-                f64::from(sides[0]) / m.width,
-                0.0,
-                0.0,
-                f64::from(sides[1]) / m.height,
-                0.0,
-                0.0,
-            ]);
+            // (In full size a px of the page is a px of the screen; only the smaller one is fitted to its canvas.)
+            let [fx, fy] = if halved > 1 {
+                [
+                    f64::from(sides[0]) / m.width,
+                    f64::from(sides[1]) / m.height,
+                ]
+            } else {
+                [dpr; 2]
+            };
+            let fits = Matrix([fx, 0.0, 0.0, fy, 0.0, 0.0]);
             let sized = c.back.size != sides || c.times == 0;
-            let origin = [m.screen[0] - m.cx, m.screen[1] - m.cy];
-            let key = origin.map(|v| (v * 2.0).round() as i64);
+            let mut origin = [m.screen[0] - m.cx, m.screen[1] - m.cy];
             let near = v.near_of.clone();
             let own = f.scene.backs.get(&id);
             // (The picture of what surrounds it has waited and is taken on this frame: this one is taken again with it.)
@@ -924,6 +1009,25 @@ impl Painter {
                 } else {
                     other
                 };
+            let slack = v.make.slack;
+            let roomy = slack != [0.0; 2] && own.is_none() && !f.scene.live.contains(&id);
+            if roomy {
+                let here = Spot {
+                    at: origin,
+                    // (Without the px to spare on the right, which the glass does not reach.)
+                    size: [2.0 * m.cx, m.height],
+                    fits: [fx, fy],
+                    fill: m.surface,
+                };
+                let why = [near != c.near, drawn];
+                origin = Taken::read(&mut c.taken, here, slack, why, f.now, &mut self.turns);
+                again = c.taken.is_some_and(|t| t.waits());
+            } else {
+                c.taken = None;
+            }
+            // (By whole px of its picture where that is moved, and not by halves of the page's.)
+            let grain = if roomy { 64.0 } else { 2.0 };
+            let key = origin.map(|v| (v * grain).round() as i64);
             let live = f.scene.live.contains(&id);
             let every = if live { PAGE_LIVE } else { PAGE_EVERY };
             let moved = sized || key != c.key || near != c.near || c.lacks || late;
@@ -945,19 +1049,13 @@ impl Painter {
                 self.looks = !(drawn || moved || own.is_some());
                 // A point of the canvas, seen from the page: where the glass really is for a layer of its own, and as if it
                 // were not scaled for the page's picture (glass-layer.tsx measures it at its own size, about its middle).
-                let [sx, sy] = if own.is_some() {
-                    [m.scale * m.stretched[0], m.scale * m.stretched[1]]
+                let to = fits.then(&if own.is_some() {
+                    let [sx, sy] = [m.scale * m.stretched[0], m.scale * m.stretched[1]];
+                    let (x, y) = (m.cx - m.screen[0] / sx, m.cy - m.screen[1] / sy);
+                    Matrix([1.0 / sx, 0.0, 0.0, 1.0 / sy, x, y])
                 } else {
-                    [1.0; 2]
-                };
-                let to = fits.then(&Matrix([
-                    1.0 / sx,
-                    0.0,
-                    0.0,
-                    1.0 / sy,
-                    m.cx - m.screen[0] / sx,
-                    m.cy - m.screen[1] / sy,
-                ]));
+                    Matrix([1.0, 0.0, 0.0, 1.0, -origin[0], -origin[1]])
+                });
                 let mut layer = Layer::new(c.back.clone(), [0.0; 2]);
                 let walk = Walk {
                     f,
@@ -972,6 +1070,8 @@ impl Painter {
                     clip: 0.0,
                     opacity: 1.0,
                     room: layer.room(),
+                    smooth: false,
+                    mixed: false,
                 };
                 self.walk(
                     own.map_or(&f.scene.items, |own| own),
@@ -1028,6 +1128,8 @@ impl Painter {
                 clip: 0.0,
                 opacity: 1.0,
                 room: layer.room(),
+                smooth: false,
+                mixed: false,
             };
             self.walk(items, &walk, place, &mut layer);
             if sized || self.seen[0].0 != c.rides {
@@ -1042,11 +1144,10 @@ impl Painter {
         }
 
         // What its rim mirrors.
-        let mut again = false;
         if let Some(reach) = m.around() {
             let (fading, waits) = self.mirror(id, m, reach, &mut c, f, [busy, asked]);
             stale |= fading;
-            again = waits;
+            again |= waits;
             if let Some(a) = &c.around {
                 let unit = m.unit;
                 let wide = a.size.map(|v| f64::from(v) / AROUND_SCALE / unit);
@@ -1186,7 +1287,8 @@ impl Painter {
             beside: [0.0; 2],
         };
         // Something of the page has changed around it: on the original, its observers say so.
-        let look = !a.due && f.now - a.looked >= PAGE_EVERY - 1e-9;
+        let blind = f.engine.views.get(&id).is_some_and(|v| v.blind);
+        let look = !a.due && !blind && f.now - a.looked >= PAGE_EVERY - 1e-9;
         if look {
             a.looked = f.now;
             let mark = self.book.mark();
@@ -1197,6 +1299,8 @@ impl Painter {
                 clip: 0.0,
                 opacity: 1.0,
                 room: layer.room(),
+                smooth: false,
+                mixed: false,
             };
             self.looks = true;
             self.walk(&f.scene.items, &walk, place, &mut layer);
@@ -1227,6 +1331,8 @@ impl Painter {
                 clip: 0.0,
                 opacity: 1.0,
                 room: layer.room(),
+                smooth: false,
+                mixed: false,
             };
             self.walk(&f.scene.items, &walk, place, &mut layer);
             self.flush(&mut layer, true);
@@ -1249,7 +1355,7 @@ impl Painter {
                 a.since = None;
             }
             (a.size, a.reach, a.at, a.place) = (size, reach, f.now, [m.left, m.top]);
-            a.busy |= f.moving;
+            a.busy |= moves(f);
             stale = true;
         }
         if let Some(begun) = a.since {
@@ -1269,7 +1375,7 @@ impl Painter {
                 let (was, next, pic) = (a.was.view.clone(), a.next.view.clone(), a.pic.clone());
                 let to = level(&pic, 0);
                 self.step(Tool::Mixed, FORMAT, to, [&was, &next], told);
-                // (The glass may have another size by now than when these were taken.)
+                // (The glass may have changed its size since, and its next picture wait.)
                 self.levels(&pic, pic.texture.mip_level_count());
             }
         }
@@ -1316,6 +1422,8 @@ impl Painter {
                     clip: 0.0,
                     opacity: 1.0,
                     room: layer.room(),
+                    smooth: false,
+                    mixed: false,
                 };
                 self.walk(items, &walk, place, &mut layer);
                 self.flush(&mut layer, true);
@@ -1431,7 +1539,8 @@ impl Painter {
                     } else {
                         *width
                     };
-                    let more = [width as f32, 0.0, 0.0, 0.0];
+                    let skirts = w.page && self.sampled && *corners != [0.0; 4];
+                    let more = [width as f32, f32::from(u8::from(skirts)), 0.0, 0.0];
                     let it = self.shape(
                         1,
                         &r,
@@ -1486,7 +1595,9 @@ impl Painter {
                     width,
                     color,
                 } => {
-                    self.line(&straight(points), *width, *color, &place, layer);
+                    let all = [straight(points)];
+                    let alone = place.smooth && circular(&all[0]);
+                    self.line(&all, *width, *color, alone, &place, layer);
                 }
                 Item::Drawn {
                     d,
@@ -1497,9 +1608,10 @@ impl Painter {
                 } => {
                     let by = grown(&place.matrix);
                     let cut = Cut::Drawn(scale * by, width * by);
-                    for bends in Path::parse_as(d, cut).placed(*scale, *at).bends() {
-                        self.line(&bends, *width, *color, &place, layer);
-                    }
+                    let all: Vec<_> = Path::parse_as(d, cut).placed(*scale, *at).bends().collect();
+                    // (One straight line is no path to Skia, but a box with round ends.)
+                    let alone = one_line(&all);
+                    self.line(&all, *width, *color, alone, &place, layer);
                 }
                 Item::Glass(id) => {
                     let Some(m) = f_lens(w.f.engine, *id) else {
@@ -1580,19 +1692,19 @@ impl Painter {
                     if let Owner::Host(id) = owner {
                         self.owner = (*id, 0);
                     }
-                    let out = !w.page
-                        && match owner {
-                            Owner::Skip => w.page_to.is_none() || !w.skip.is_empty(),
-                            Owner::Host(id) => w.skip.contains(id),
-                            Owner::Part(_) => false,
-                        };
+                    let out = match owner {
+                        Owner::Gone => w.page,
+                        Owner::Skip => !w.page && (w.page_to.is_none() || !w.skip.is_empty()),
+                        Owner::Host(id) => !w.page && w.skip.contains(id),
+                        Owner::Part(_) => false,
+                    };
+                    // (What is left out may open and close groups, all of them its own.)
+                    let end = end_of(items, i, false);
                     if out {
-                        // (What is left out may open and close groups, all of them its own.)
-                        i = end_of(items, i, false) + 1;
+                        i = end + 1;
                     } else if let (true, Owner::Host(id)) = (w.page, owner)
                         && let Some(by) = self.beside(w, *id)
                     {
-                        let end = end_of(items, i, false);
                         let more = [0, 1].map(|i| (by[i] - w.beside[i]) * w.f.dpr);
                         let place = Place {
                             matrix: Matrix::shift(more[0], more[1]).then(&place.matrix),
@@ -1600,11 +1712,9 @@ impl Painter {
                         };
                         self.walk(&items[i..end], &Walk { beside: by, ..*w }, place, layer);
                         i = end + 1;
-                    } else if let (false, Owner::Host(id)) = (w.page, owner)
-                        && w.f.engine.views.get(id).is_some_and(|v| v.make.swell)
-                    {
-                        // (What another button holds goes with that one's glass: nothing of the page itself.)
-                        let end = end_of(items, i, false);
+                    } else if !w.page && matches!(owner, Owner::Host(_)) {
+                        // Like its glass, what moves in another host is no change of the page: no observer of the original's
+                        // tells the glass beside it (the highlight of a bar that is dragged).
                         let still = self.seen[1];
                         self.walk(&items[i..end], w, place, layer);
                         self.seen[1] = still;
@@ -1685,6 +1795,8 @@ impl Painter {
             clip: 0.0,
             opacity: 1.0,
             room: less.room(),
+            smooth: false,
+            mixed: false,
         };
         self.walk(
             items,
@@ -1758,6 +1870,10 @@ impl Painter {
             return;
         }
         let mut clipped = Place { matrix, ..place };
+        if g.svg.is_some() {
+            clipped.smooth = w.page && smooth(inside);
+            clipped.mixed = mixed(inside);
+        }
         if let Some((r, corners)) = &g.clip {
             let r = if g.loose { *r } else { w.snapped(r) };
             let before = clipped.clip;
@@ -1782,12 +1898,15 @@ impl Painter {
             return;
         }
         // By how much of a px a layer of the browser's lies beside where it was painted.
-        let mut corner = Rect::new(g.corner[0], g.corner[1], 0.0, 0.0);
+        let mut corner = {
+            let [x, y] = g.layer.unwrap_or_default();
+            Rect::new(x, y, 0.0, 0.0)
+        };
         if svg.is_none() {
             corner = w.snapped(&corner);
         }
         let [left, top] = matrix.map([corner.x, corner.y]);
-        let beside = if g.layer && w.page {
+        let beside = if g.layer.is_some() && w.page {
             [left - left.round(), top - top.round()].map(|v| if v.abs() < 1e-3 { 0.0 } else { v })
         } else {
             [0.0; 2]
@@ -1798,7 +1917,7 @@ impl Painter {
         }
         // A layer that turns was painted upright, once.
         let [_, b, c, ..] = matrix.0;
-        let upright = (g.layer && w.page && b.hypot(c) > 1e-9).then(|| {
+        let upright = (g.layer.is_some() && w.page && b.hypot(c) > 1e-9).then(|| {
             let k = grown(&matrix);
             Matrix([k, 0.0, 0.0, k, -k * corner.x, -k * corner.y])
         });
@@ -1840,6 +1959,8 @@ impl Painter {
                 place.opacity * g.opacity
             },
             room: inner.room(),
+            smooth: false,
+            mixed: false,
         };
         self.walk(inside, w, at, &mut inner);
         self.flush(&mut inner, true);
@@ -2128,6 +2249,8 @@ impl Painter {
             clip: 0.0,
             opacity: 1.0,
             room: layer.room(),
+            smooth: false,
+            mixed: false,
         };
         self.walk(&sheet.items, &walk, place, &mut layer);
         self.flush(&mut layer, true);
@@ -2342,44 +2465,52 @@ impl Painter {
         at as f32
     }
 
-    /// A line with round ends and corners, or none at its ends where it is closed.
+    /// The lines of one path, with round ends and corners, or none at its ends where one is closed: what two of them
+    /// cover is covered once.
     fn line(
         &mut self,
-        bends: &[[f64; 4]],
+        runs: &[Vec<[f64; 4]>],
         width: f64,
         color: Rgba,
+        alone: bool,
         place: &Place,
         layer: &mut Layer,
     ) {
-        let [Some(first), Some(last)] = [bends.first(), bends.last()] else {
+        // Where one begins, the way that leads there says so: 1000, or 2000 where it is closed.
+        let mut all: Vec<[f32; 4]> = Vec::new();
+        for bends in runs {
+            let [Some(first), Some(last)] = [bends.first(), bends.last()] else {
+                continue;
+            };
+            let closed = bends.len() > 2 && (first[0] - last[0]).hypot(first[1] - last[1]) < 1e-6;
+            let begins = all.len();
+            all.extend(bends.iter().map(|b| small(*b)));
+            all[begins][2] = if closed { 2000.0 } else { 1000.0 };
+        }
+        if all.is_empty() {
             return;
-        };
-        let closed = bends.len() > 2 && (first[0] - last[0]).hypot(first[1] - last[1]) < 1e-6;
-        let all: Vec<[f32; 4]> = bends.iter().map(|b| small(*b)).collect();
+        }
+        let count = all.len() as f32;
         let at = self.note(&all);
-        let all = bends
+        let all = runs
             .iter()
+            .flatten()
             .fold(NOWHERE, |r, p| join(r, [p[0], p[1], p[0], p[1]]));
         let r = Rect::new(all[0], all[1], all[2] - all[0], all[3] - all[1]).grown(width / 2.0);
-        // One straight way along an axis is a rounded box to Skia (GrStyledShape), smoothed by the distance.
-        if bends.len() == 2 && (all[0] == all[2] || all[1] == all[3]) {
+        // One straight way along an axis is a rounded box to Skia (GrStyledShape): beside a path that is smoothed by
+        // samples it is drawn with four of them too, each smoothed by the distance.
+        if place.mixed && one_line(runs) && (all[0] == all[2] || all[1] == all[3]) {
             let round = [width / 2.0; 4];
             let color = premultiplied(color, place.opacity);
             let it = self.shape(0, &r, round, color, [-1.0, 0.0, 0.0, 0.0], [0.0, 1.0]);
             self.put(it, &around(&place.matrix, &r), place, layer, None);
             return;
         }
-        let turns = if circular(bends) {
-            0.0
-        } else {
-            turns(width, &place.matrix)
+        let turns = match runs {
+            [only] if circular(only) => 0.0,
+            _ => turns(width, &place.matrix),
         };
-        let more = [
-            width as f32,
-            turns,
-            f32::from(u8::from(closed)),
-            bends.len() as f32,
-        ];
+        let more = [width as f32, turns, f32::from(u8::from(alone)), count];
         let color = premultiplied(color, place.opacity);
         let it = self.shape(5, &r, [0.0; 4], color, more, [at, 0.0]);
         self.put(it, &around(&place.matrix, &r), place, layer, None);
@@ -2731,10 +2862,17 @@ impl Painter {
                             }
                             Draw::Full(_, slot, _, room) => {
                                 pass.set_bind_group(0, bind, &[*slot]);
-                                if let Some([x, y, w, h]) = room {
-                                    pass.set_scissor_rect(*x, *y, *w, *h);
+                                // Pixels are worked out four at a time, in squares that begin at
+                                // even places. A square that the scissor cuts gets wrong slopes
+                                // from some software renderers, so whole ones are drawn; the shader
+                                // hides what was not asked for, which it is told in the instance.
+                                let mut start = 0;
+                                if let Some([x, y, w, h]) = *room {
+                                    let (l, t) = (x & !1, y & !1);
+                                    pass.set_scissor_rect(l, t, x - l + w, y - t + h);
+                                    start = x | y << 16;
                                 }
-                                pass.draw(0..3, 0..1);
+                                pass.draw(0..3, start..start + 1);
                             }
                         }
                     }
@@ -3150,5 +3288,22 @@ mod tests {
         assert_eq!(end_of(&items, 3, false), 4);
         // (One that is never closed goes to the end.)
         assert_eq!(end_of(&items[..3], 1, false), 3);
+    }
+
+    #[test]
+    fn what_is_smoothed_by_samples() {
+        use crate::icon::Icon;
+        let of = |icon: Icon| {
+            let mut scene = Scene::default();
+            icon.paint([0.0; 2], 24.0, 2.0, [1.0; 4], &mut scene);
+            // (Without the group around it.)
+            scene.items[1..scene.items.len() - 1].to_vec()
+        };
+        // A circle and one straight line; a circle among rays; no circle at all.
+        assert!(smooth(&of(Icon::Search)));
+        assert!(!smooth(&of(Icon::Sun)) && !smooth(&of(Icon::Plus)));
+        assert!(sampled(&of(Icon::Sun)));
+        let flat = Item::Line(Rect::new(0.0, 0.0, 9.0, 9.0), [4.0; 4], 1.0, [1.0; 4]);
+        assert!(!sampled(&[flat]) && !sampled(&[]));
     }
 }
