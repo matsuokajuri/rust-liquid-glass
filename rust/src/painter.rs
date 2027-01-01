@@ -1049,7 +1049,7 @@ impl Painter {
             let live = f.scene.live.contains(&id);
             let every = if live { PAGE_LIVE } else { PAGE_EVERY };
             let moved = sized || key != c.key || near != c.near || c.lacks || late;
-            if moved || own.is_some() || (looks || live) && f.now - c.at >= every - 1e-9 {
+            if moved || own.is_some() || (looks || due || live) && f.now - c.at >= every - 1e-9 {
                 let skip: Vec<Id> = self
                     .left_out(f, id)
                     .into_iter()
