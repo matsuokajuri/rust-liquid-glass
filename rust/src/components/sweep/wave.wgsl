@@ -340,7 +340,9 @@ fn wave(quad: Quad) -> @location(0) vec4f {
   let time = front(5u);
   let glow = front(11u);
   let rim = front(13u);
-  let c = p - u.uSize * 0.5;
+  // (`p - u.uSize * 0.5` in one rounding, as the compiler a browser on Windows uses makes of it: which side a pixel on the
+  // diagonal of a corner belongs to hangs on the last bit.)
+  let c = fma(quad.at.xy, vec2f(u.uSize.x / u.uPx.x), u.uSize * -0.5);
   let inset = max(-edgeSDF(c, u.uSize * 0.5, u.uCorner), 0.0);
   let nearEdge = rim > 0.0 && inset < max(u.uRimWidth * 2.2 * (1.0 + 1.9 * u.uUneven), u.uHairW * 0.5 + 0.75);
   if (glow <= 0.0 && !nearEdge) {
