@@ -518,13 +518,24 @@ fn faceGlass(frost: vec3<f32>, local: vec2<f32>, n: vec2<f32>, d: f32) -> vec3<f
 fn fs(spot: Spot) -> @location(0) vec4<f32> {
     let place = spot.place;
     let at = vec2(place.x, select(place.y, g.uGrow.w - place.y, g.uGrow.w > 0.0));
-    let seen = drawn((at - g.uAt) / g.uGrow.xy) * g.uGrow.z;
+    let seen = drawn((at - g.uAt) / g.uGrow.xy, (vec2<u32>(place.xy) & vec2(1u)) == vec2(1u)) * g.uGrow.z;
     // (Left as it is, not cleared: another piece of the glass may have been drawn there.)
     if !all(place.xy > spot.start) { discard; }
     return seen;
 }
 
-fn drawn(spot: vec2<f32>) -> vec4<f32> {
+// `fwidth` as the original gets it. A browser on Direct3D takes both its slopes once for all four pixels of a square of two by
+// two, from the row that is first in memory, and a WebGL canvas lies there upside down: that is the lower row. Taken from
+// the upper one, the pixel right in a sharp corner has no slope at all, and no border. `lower`: this pixel is on the right
+// of its square, and below.
+fn sloped(v: f32, lower: vec2<bool>) -> f32 {
+    let x = dpdxFine(v);
+    let y = dpdyFine(v);
+    let turn = dpdxFine(y);
+    return abs(select(x + turn, x, lower.y)) + abs(select(y, y - turn, lower.x));
+}
+
+fn drawn(spot: vec2<f32>, lower: vec2<bool>) -> vec4<f32> {
     // The frost's own pass draws one texel for every uFrostPass.y pixels each way, and a little
     // past the rim, so that a pixel on the rim finds its neighbours in the picture.
     let pre = PASS && g.uFrostPass.x > 0.5 && g.uFrostPass.x < 1.5;
@@ -535,7 +546,7 @@ fn drawn(spot: vec2<f32>) -> vec4<f32> {
     let px = fc;
     let local = px / g.uUnit - g.uCenter;
     let dist = shape(local);
-    let wide_ = fwidth(dist);
+    let wide_ = sloped(dist, lower);
     let faced = FACE && g.uFaceBend.x > 0.0;
     // Laid over the lens's own glass: that one is drawn too, and has the frost's own pass to itself.
     let blends = faced && g.uFaceMore.x < 1.0;

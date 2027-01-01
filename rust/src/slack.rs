@@ -12,12 +12,13 @@ use crate::view::Rgb;
 const AFTER: f64 = 0.12;
 const APART: f64 = 0.05;
 
-/// The canvas of a glass as its picture is taken: its corner on the page and its size in CSS px, the texels of a px
-/// each way, and the colour under the page.
+/// The canvas of a glass as its picture is taken: its corner on the page and its size in CSS px and in device px (that
+/// one grows in steps, GROW in glass-layer.tsx), the texels of a px each way, and the colour under the page.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Spot {
     pub at: [f64; 2],
     pub size: [f64; 2],
+    pub canvas: [u32; 2],
     pub fits: [f64; 2],
     pub fill: Rgb,
 }
@@ -32,8 +33,8 @@ pub(crate) struct Taken {
     when: f64,
     /// When the picture last was another one.
     news: f64,
-    /// When the glass asks for a picture of its own.
-    due: Option<f64>,
+    /// When the glass asks for a picture of its own, and the number of the timer that it has set for it.
+    due: Option<(f64, u64)>,
     stale: bool,
 }
 
@@ -42,6 +43,7 @@ pub(crate) struct Taken {
 pub(crate) struct Turns {
     from: f64,
     moved: f64,
+    timers: u64,
 }
 
 impl Default for Turns {
@@ -49,22 +51,29 @@ impl Default for Turns {
         Self {
             from: f64::NEG_INFINITY,
             moved: f64::NEG_INFINITY,
+            timers: 0,
         }
     }
 }
 
 impl Turns {
+    /// A timer for that time (`setTimeout`). Of those of one time the one that was set first goes first.
+    fn timer(&mut self, at: f64) -> Option<(f64, u64)> {
+        self.timers += 1;
+        Some((at, self.timers))
+    }
+
     /// What has come due since the last frame (`whenSettled`): a timer that finds others moving, or one that has just
     /// taken its picture, waits again.
     pub fn settle<'a>(&mut self, all: impl Iterator<Item = &'a mut Taken>, now: f64) {
-        let mut due: Vec<(f64, &mut Taken)> = all
-            .filter_map(|t| Some((t.due.filter(|due| *due <= now + 1e-9)?, t)))
+        let mut due: Vec<((f64, u64), &mut Taken)> = all
+            .filter_map(|t| Some((t.due.filter(|due| due.0 <= now + 1e-9)?, t)))
             .collect();
-        due.sort_by(|a, b| a.0.total_cmp(&b.0));
+        due.sort_by(|(a, _), (b, _)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         for (_, t) in due {
             let free = self.from.max(self.moved + AFTER);
             if free > now + 1e-9 {
-                t.due = Some(free);
+                t.due = self.timer(free);
             } else {
                 self.from = now + APART;
                 (t.due, t.stale) = (None, true);
@@ -79,14 +88,15 @@ impl Taken {
         self.due.is_some()
     }
 
-    /// From where on the page the picture is to be painted. `again`: the page behind it is another one now. `drawn`: the
-    /// glass is drawn again, moved or not: for a light as well, which then finds it away from where its picture was
-    /// taken and has it wait anew.
+    /// From where on the page the picture is to be painted. `again`: the page behind it is another one now. `told`: the
+    /// glass is drawn again, moved or not, as its host or what it shows did something. `drawn`: it is for whatever
+    /// reason, a light as well, which looks at the page behind it only now and then (REPAINT_EVERY). Glass that is away
+    /// from where its picture was taken then waits anew.
     pub fn read(
         this: &mut Option<Self>,
         here: Spot,
         room: [f64; 2],
-        [again, drawn]: [bool; 2],
+        [again, told, drawn]: [bool; 3],
         now: f64,
         turns: &mut Turns,
     ) -> [f64; 2] {
@@ -118,12 +128,15 @@ impl Taken {
         };
         let gone = [0, 1].map(|i| here.at[i] - t.from.at[i]);
         let by = [0, 1].map(|i| (gone[i] * here.fits[i] + 0.5).floor());
-        if by != t.by || here.size != t.last.size {
+        if by != t.by || here.canvas != t.last.canvas {
             (turns.moved, t.news) = (now, now);
         }
-        if here != t.last || drawn && now - t.news >= AFTER {
-            let rides = gone.iter().all(|v| v.abs() < 0.05) && here.size == t.from.size;
-            t.due = (!rides || now - t.when > AFTER).then_some(now + AFTER);
+        if told || here != t.last || drawn && now - t.news >= AFTER {
+            let rides = gone.iter().all(|v| v.abs() < 0.05) && here.canvas == t.from.canvas;
+            t.due = None;
+            if !rides || now - t.when > AFTER {
+                t.due = turns.timer(now + AFTER);
+            }
         }
         (t.last, t.by) = (here, by);
         [0, 1].map(|i| t.from.at[i] + by[i] / here.fits[i])
@@ -138,6 +151,7 @@ mod tests {
         Spot {
             at: [10.0, y],
             size: [100.0, 50.0],
+            canvas: [150, 75],
             fits: [1.5; 2],
             fill: [0.0; 3],
         }
@@ -148,7 +162,7 @@ mod tests {
         let (mut t, mut q) = (None, Turns::default());
         let go = |t: &mut Option<Taken>, q: &mut Turns, y: f64, now: f64| {
             q.settle(t.iter_mut(), now);
-            Taken::read(t, at(y), [0.0, 40.0], [false; 2], now, q)[1]
+            Taken::read(t, at(y), [0.0, 40.0], [false; 3], now, q)[1]
         };
         assert_eq!(go(&mut t, &mut q, 20.0, 0.0), 20.0);
         // 0.3 px is less than half a texel, 0.5 px is more.
@@ -166,9 +180,16 @@ mod tests {
         for (drawn, waits) in [(true, true), (false, false)] {
             let (mut t, mut q) = (None, Turns::default());
             for (now, y) in [(0.0, 20.0), (0.01, 25.2)] {
-                Taken::read(&mut t, at(y), [0.0, 40.0], [false; 2], now, &mut q);
+                Taken::read(&mut t, at(y), [0.0, 40.0], [false; 3], now, &mut q);
             }
-            Taken::read(&mut t, at(25.2), [0.0, 40.0], [false, drawn], 0.131, &mut q);
+            Taken::read(
+                &mut t,
+                at(25.2),
+                [0.0, 40.0],
+                [false, false, drawn],
+                0.131,
+                &mut q,
+            );
             q.settle(t.iter_mut(), 0.2);
             assert_eq!(t.unwrap().waits(), waits);
         }
@@ -178,7 +199,7 @@ mod tests {
     fn past_its_room_it_takes_another() {
         let (mut t, mut q) = (None, Turns::default());
         for (y, want) in [(20.0, 20.0), (59.9, 20.0 + 60.0 / 1.5), (60.2, 60.2)] {
-            let got = Taken::read(&mut t, at(y), [0.0, 40.0], [false; 2], 0.0, &mut q)[1];
+            let got = Taken::read(&mut t, at(y), [0.0, 40.0], [false; 3], 0.0, &mut q)[1];
             assert!((got - want).abs() < 1e-9, "{y}: {got}");
         }
     }
@@ -189,7 +210,7 @@ mod tests {
         let mut all = [None, None];
         for (now, y) in [(0.0, 20.0), (0.01, 25.0)] {
             for t in &mut all {
-                Taken::read(t, at(y), [0.0, 40.0], [false; 2], now, &mut q);
+                Taken::read(t, at(y), [0.0, 40.0], [false; 3], now, &mut q);
             }
         }
         let stale = |all: &[Option<Taken>; 2]| all.map(|t| t.unwrap().stale);
@@ -199,5 +220,28 @@ mod tests {
         assert_eq!(stale(&all), [true, false]);
         q.settle(all.iter_mut().flatten(), 0.181);
         assert_eq!(stale(&all), [true, true]);
+    }
+
+    #[test]
+    fn what_was_told_last_goes_last() {
+        let mut q = Turns::default();
+        let mut all = [None, None];
+        for (now, y) in [(0.0, 20.0), (0.01, 25.0)] {
+            for t in &mut all {
+                Taken::read(t, at(y), [0.0, 40.0], [false; 3], now, &mut q);
+            }
+        }
+        // The first has come to rest, and its host says so once more: it waits anew.
+        let told = [false, true, false];
+        Taken::read(&mut all[0], at(25.0), [0.0, 40.0], told, 0.02, &mut q);
+        let stale = |all: &[Option<Taken>; 2]| all.map(|t| t.unwrap().stale);
+        for (now, want) in [
+            (0.131, [false, true]),
+            (0.141, [false, true]),
+            (0.182, [true, true]),
+        ] {
+            q.settle(all.iter_mut().flatten(), now);
+            assert_eq!(stale(&all), want, "{now}");
+        }
     }
 }

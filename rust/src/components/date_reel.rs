@@ -16,7 +16,7 @@ use crate::components::{Component, Event, Key, Tick};
 use crate::css::{Ease, Transition};
 use crate::engine::Engine;
 use crate::layer::fixed;
-use crate::scene::{Group, Matrix, Rect, Rgba, Scene, Words, hex};
+use crate::scene::{Group, Matrix, Owner, Rect, Rgba, Scene, Words, hex};
 use crate::spring::{Spring, Tune, rubber_band, tune};
 
 // ── DATE_REEL ──
@@ -202,7 +202,7 @@ pub enum Mode {
 }
 
 /// What a reel turns (a segment of the input).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Field {
     Year,
     Month,
@@ -667,6 +667,8 @@ pub struct DateReel {
     focus: Option<Field>,
     /// The part that the one before, full, has just handed the focus to: a separator typed now does not go on once more.
     went: Option<Field>,
+    /// While text is taken in: the minute, and what the reels held, before any of it. See [`DateReel::blur`].
+    drawn: Option<(Option<i32>, Fields)>,
     /// The focus came from a press (`data-pressed`): its ring waits for a key.
     pressed: bool,
     /// The reel a pointer holds.
@@ -699,6 +701,7 @@ impl DateReel {
             intro,
             focus: None,
             went: None,
+            drawn: None,
             pressed: false,
             held: None,
             key_at: f64::NEG_INFINITY,
@@ -744,6 +747,12 @@ impl DateReel {
 
     pub fn place(&mut self, at: [f64; 2]) {
         self.at = at;
+    }
+
+    /// Where it stands.
+    pub fn rect(&self) -> Rect {
+        let [w, h] = self.size();
+        Rect::new(self.at[0], self.at[1], w, h)
     }
 
     /// As wide as its reels.
@@ -959,8 +968,12 @@ impl DateReel {
         self.build();
     }
 
-    /// Parts that were typed or stepped. While more may be typed into one the value already follows it.
+    /// Parts that were typed or stepped. While more may be typed into one the reels show it already, and the value waits.
     fn take(&mut self, fields: Fields, typed: Option<Typed>) {
+        if typed.is_some() {
+            (self.fields, self.typed) = (Some((fields, self.value.clone())), typed);
+            return self.build();
+        }
         let to = self.iso(&fields);
         if to != self.value {
             self.value.clone_from(&to);
@@ -1308,27 +1321,31 @@ impl DateReel {
     }
 
     /// The focus leaves a reel: what was typed is finished, and a minute between two entries goes to the nearer one.
+    ///
+    /// A digit that fills the minute hands the focus on at once, before the original has been drawn again: there it is
+    /// the minute from before that digit that is looked at. So 4 and 5, with a step of five, come to 5, not to 45.
     fn blur(&mut self) {
         let Some(f) = self.focus else { return };
         (self.pressed, self.went) = (false, None);
         self.finish();
         let fields = self.now_fields();
-        let (step, value) = (self.setup.minute_step.max(1), fields.get(Minute));
+        let (value, held) = (self.drawn).unwrap_or_else(|| (fields.get(Minute), self.on_reels()));
         if let (Minute, Some(v)) = (f, value)
-            && v % step != 0
+            && v % self.setup.minute_step.max(1) != 0
         {
             let spec = self.specs(Minute, &fields);
-            let to = spec.value(spec.index(v));
-            self.turn(Minute, to);
+            self.turn(Minute, spec.value(spec.index(v)), held);
         }
     }
 
-    /// Sets one part, the others as the reels have them.
-    fn turn(&mut self, f: Field, to: i32) {
-        let held = self
-            .reels
-            .iter()
-            .fold(Fields::default(), |all, r| all.with(r.field, r.value));
+    /// The parts as the reels have them: one that has been emptied is still on its reel.
+    fn on_reels(&self) -> Fields {
+        let all = self.reels.iter();
+        all.fold(Fields::default(), |all, r| all.with(r.field, r.value))
+    }
+
+    /// Sets one part, the others as they are `held`.
+    fn turn(&mut self, f: Field, to: i32, held: Fields) {
         let to = self.compose(&held, f, to);
         if to.is_some() {
             self.put(to);
@@ -1342,7 +1359,7 @@ impl DateReel {
         let fields = self.now_fields();
         let own = fields.get(f).filter(|_| self.free());
         if let Some(to) = own.and_then(|v| self.own_key(key, f, v, &fields)) {
-            self.turn(f, to);
+            self.turn(f, to, self.on_reels());
             return true;
         }
         match key {
@@ -1461,6 +1478,12 @@ impl DateReel {
 
     /// What is typed: digits fill the part and go on to the next, a separator goes on too, a letter says AM or PM.
     fn letters(&mut self, text: &str) {
+        self.drawn = Some((self.now_fields().get(Minute), self.on_reels()));
+        self.type_in(text);
+        self.drawn = None;
+    }
+
+    fn type_in(&mut self, text: &str) {
         for c in text.chars() {
             let Some(f) = self.focus else { return };
             let fields = self.now_fields();
@@ -1692,6 +1715,8 @@ impl Component for DateReel {
                 let how = Group {
                     matrix: Matrix::about([x, middle], row.scale, [0.0, row.y]),
                     opacity: if band { 1.0 } else { row.opacity },
+                    // (`will-change-transform`.)
+                    corner: Some([look.at.x + PAD, middle - ROW / 2.0]),
                     ..Group::default()
                 };
                 scene.group(how, |scene| {
@@ -1721,7 +1746,7 @@ impl Component for DateReel {
             };
             scene.group(how, |scene| rows(look, true, sharp, scene));
             if self.focus == Some(look.field) && !self.pressed {
-                scene.line(look.at.grown(2.0), ROUND + 2.0, 2.0, RING);
+                scene.within(Owner::Skip, |s| s.ring(look.at, ROUND, 2.0, RING));
             }
         };
         let [w, _] = self.size();
@@ -1944,12 +1969,16 @@ mod tests {
     fn a_minute_between_two_entries_goes_to_the_nearer_one() {
         let (mut it, mut engine) = made(|s| s.minute_step = 5);
         it.set_focus(Some(Minute));
+        // (A second digit may come: the reels turn, the value waits.)
         write(&mut it, &mut engine, "4");
-        assert_eq!(it.value(), Some("2026-03-14T09:04"));
-        // Full, the focus goes on, and leaves it.
+        assert_eq!(it.value(), Some("2026-03-14T09:30"));
+        assert!(!it.changed());
+        rest(&mut it, &mut engine);
+        assert_eq!(says(&it)[4], 5);
+        // Full, the focus goes on, and it is the 4 that is taken to the nearer one.
         write(&mut it, &mut engine, "3");
         assert_eq!(it.focus(), Some(Period));
-        assert_eq!(it.value(), Some("2026-03-14T09:45"));
+        assert_eq!(it.value(), Some("2026-03-14T09:05"));
         let (mut it, mut engine) = made(|s| (s.minute_step, s.twelve) = (5, Some(false)));
         it.set_focus(Some(Minute));
         write(&mut it, &mut engine, "43");

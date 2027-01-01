@@ -37,6 +37,8 @@ pub struct View {
     pub near_of: Vec<Id>,
     /// It moved or its light changed on this frame by itself, and not because of its neighbours or the pointer.
     pub stirs: bool,
+    /// The moving part of [`View::stirs`]: what it shows moved, and not only its light.
+    pub moves: bool,
     /// How often its sizes and colours have been read again (`dirty` of the original): the pointer came or went, or its
     /// host became another one. What its rim mirrors is then pictured again.
     pub read: u32,
@@ -130,6 +132,7 @@ impl View {
             near: Vec::new(),
             near_of: Vec::new(),
             stirs: false,
+            moves: false,
             read: 0,
             was: None,
             resized: false,
@@ -649,7 +652,7 @@ impl Engine {
         }
         for v in self.views.values_mut() {
             let Some(host) = v.host else { continue };
-            v.stirs = false;
+            (v.stirs, v.moves) = (false, false);
             if v.own {
                 // (A ResizeObserver says so once the frame that resized it has been laid out.)
                 if std::mem::take(&mut v.resized) {
@@ -667,6 +670,7 @@ impl Engine {
             }
             let (stretch, moving) = v.pulled.step(dt, still, v.home(&host), [host.w, host.h]);
             v.stretch = v.stretched.unwrap_or(stretch);
+            v.moves = v.stirs | moving;
             v.stirs |= moving | v.light.step(dt, still) | v.flash.step(dt, still);
             running |= v.stirs;
         }

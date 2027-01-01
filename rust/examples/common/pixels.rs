@@ -71,6 +71,8 @@ struct Found {
     mean: f64,
     most: u8,
     off: f64,
+    /// The same counted.
+    px: u64,
 }
 
 impl Shots {
@@ -153,6 +155,12 @@ impl Shots {
                 }
             }
         } else if self.bare {
+            // (The stage shows its icons with an opacity of 0: no picture of the page waits for them.)
+            for i in &mut scene.items {
+                if let Item::Open(g) = i {
+                    g.svg = None;
+                }
+            }
             scene.items.retain(|i| {
                 !matches!(
                     i,
@@ -246,6 +254,7 @@ impl Shots {
             mean: sum as f64 / 3.0 / count,
             most,
             off: off as f64 / count,
+            px: off,
         });
         let stem = name.trim_end_matches(".png");
         let out = format!("{}/ours", self.folder);
@@ -300,6 +309,12 @@ impl Shots {
         println!(
             "{} pictures: mean difference {mean:.3} of 255 around the glass",
             self.found.len()
+        );
+        println!(
+            "  over all: largest {}, {} px off by more than 4, {:.4} %",
+            self.found.iter().map(|f| f.most).max().unwrap_or(0),
+            self.found.iter().map(|f| f.px).sum::<u64>(),
+            self.found.iter().map(|f| f.off).sum::<f64>() / n * 100.0
         );
         let mut all: Vec<_> = self.found.iter().collect();
         all.sort_by(|a, b| b.mean.total_cmp(&a.mean));
