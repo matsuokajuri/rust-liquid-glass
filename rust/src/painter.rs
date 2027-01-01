@@ -963,14 +963,15 @@ impl Painter {
             _ => c.hair,
         };
         let other = off > c.hair;
-        let asked = f.engine.relit()
+        // (While only what its rim mirrors fades, it is drawn with the picture of the page it has.)
+        let looks = f.engine.relit()
             || v.stirs
             || other
             || (c.around.as_mut()).is_some_and(|a| {
-                let read = late || a.lacks || a.read != v.read;
                 a.due |= late;
-                read || a.since.is_some()
+                late || a.lacks || a.read != v.read
             });
+        let asked = looks || (c.around.as_ref()).is_some_and(|a| a.since.is_some());
         let mut stale = false;
         if c.out.size != size {
             c.out = texture(&self.gpu, size, 1);
@@ -1048,7 +1049,7 @@ impl Painter {
             let live = f.scene.live.contains(&id);
             let every = if live { PAGE_LIVE } else { PAGE_EVERY };
             let moved = sized || key != c.key || near != c.near || c.lacks || late;
-            if moved || own.is_some() || (asked || live) && f.now - c.at >= every - 1e-9 {
+            if moved || own.is_some() || (looks || live) && f.now - c.at >= every - 1e-9 {
                 let skip: Vec<Id> = self
                     .left_out(f, id)
                     .into_iter()
@@ -1114,7 +1115,8 @@ impl Painter {
                 }
                 self.looks = false;
                 c.late = std::mem::take(&mut self.late);
-                if new || drawn || moved {
+                // (Glass that answers its page goes on reading it at the same pace, though it may look the same.)
+                if new || drawn || moved || v.stirs {
                     (c.at, c.key, c.near, c.lacks) = (f.now, key, near, self.lacks);
                 }
             }
