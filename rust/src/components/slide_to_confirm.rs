@@ -307,6 +307,9 @@ pub struct SlideToConfirm {
     /// The last thing written beside the spinner or the check, and since when. It stays while the track opens again.
     status: Option<(Words, f64)>,
     done_at: f64,
+    at_once: bool,
+    /// The frame before.
+    drawn: f64,
     value: f64,
     focused: bool,
     ring: bool,
@@ -404,6 +407,8 @@ impl SlideToConfirm {
             confirm: false,
             status: None,
             done_at: 0.0,
+            at_once: false,
+            drawn: 0.0,
             value: 0.0,
             focused: false,
             ring: false,
@@ -469,6 +474,8 @@ impl SlideToConfirm {
 
     pub fn succeed(&mut self) {
         if self.state() == State::Pending {
+            // (Answered at once, it is done on the frame that reached the end.)
+            self.at_once = matches!(self.next, Some((State::Pending, _)));
             self.next = Some((State::Success, false));
         }
     }
@@ -666,7 +673,11 @@ impl SlideToConfirm {
             return;
         };
         if state == State::Success && self.state != State::Success {
-            self.done_at = now;
+            self.done_at = if std::mem::take(&mut self.at_once) {
+                self.drawn
+            } else {
+                now
+            };
         }
         (self.state, self.failed) = (state, failed);
         let says = match state {
@@ -1561,10 +1572,35 @@ impl SlideToConfirm {
         }
     }
 
-    /// The thumb's flat disc and what is on it, with the slide's top left at the origin.
-    fn paint_thumb(&self, scene: &mut Scene) {
+    /// The thumb's flat disc and what is on it. As a browser does with what has a `translate`, its box is put on whole
+    /// px where it is at rest, and then moved by any part of one.
+    fn paint_thumb(&self, root: &Rect, scene: &mut Scene) {
         let (d, look) = (self.thumb(), &self.look);
-        let at = Rect::new(PAD + look.thumb, PAD, d, d);
+        let rest = Rect::new(root.x + PAD, root.y + PAD, d, d);
+        let moved = Group {
+            matrix: Matrix::shift(look.thumb, 0.0),
+            layer: true,
+            ..Group::default()
+        };
+        let whole = Group {
+            svg: Some(rest),
+            ..Group::default()
+        };
+        let own = Group {
+            matrix: Matrix::shift(rest.x, rest.y),
+            ..Group::default()
+        };
+        scene.group(moved, |scene| {
+            scene.group(whole, |scene| {
+                scene.group(own, |scene| self.paint_on_thumb(scene));
+            });
+        });
+    }
+
+    /// The same, with the thumb's own top left at the origin.
+    fn paint_on_thumb(&self, scene: &mut Scene) {
+        let (d, look) = (self.thumb(), &self.look);
+        let at = Rect::new(0.0, 0.0, d, d);
         if !self.moving && look.disc > 0.0 {
             let how = Group {
                 matrix: Matrix::about(at.middle(), look.disc_scale, [0.0; 2]),
@@ -1592,6 +1628,7 @@ impl SlideToConfirm {
         let swap = |[scale, blur]: [f64; 2]| Group {
             matrix: Matrix::about(middle, [scale; 2], [0.0; 2]),
             blur,
+            layer: true,
             ..Group::default()
         };
         let faint = |opacity: f64| Group {
@@ -1729,7 +1766,8 @@ impl Component for SlideToConfirm {
     }
 
     fn step(&mut self, Tick { now, dt, still }: Tick, engine: &mut Engine) -> bool {
-        (self.now, self.still) = (now, still);
+        (self.drawn, self.still) = (self.now, still);
+        self.now = now;
         self.render(now);
         if self.state == State::Success
             && self.reset_after > 0.0
@@ -1855,12 +1893,12 @@ impl Component for SlideToConfirm {
             scene.backs.insert(self.id, back.items);
         }
         scene.group(how, |scene| {
-            scene.group(placed.clone(), |scene| self.paint_track(To::Page, scene));
+            scene.group(placed, |scene| self.paint_track(To::Page, scene));
             scene.within(Owner::Host(self.id), |scene| {
                 if self.lens_on {
                     scene.glass(self.id);
                 }
-                scene.group(placed, |scene| self.paint_thumb(scene));
+                self.paint_thumb(&root, scene);
             });
             if self.ring && self.focused {
                 ring(&root, root.h / 2.0, 2.0, scene);

@@ -175,6 +175,9 @@ pub struct Group {
     /// It is an `<svg>`, and this is its box in the group's own px: as a browser does, it is put on whole px of the page,
     /// and all that is in it with it.
     pub svg: Option<Rect>,
+    /// The browser keeps a layer for it, as it does for what moves over a canvas: it is painted on whole px, and that
+    /// picture is laid where the matrix has it, smoothed.
+    pub layer: bool,
 }
 
 impl Default for Group {
@@ -190,6 +193,7 @@ impl Default for Group {
             path: None,
             mask: Vec::new(),
             svg: None,
+            layer: false,
         }
     }
 }

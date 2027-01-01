@@ -1585,10 +1585,18 @@ impl Painter {
         if empty(clipped.room) {
             return;
         }
-        if !stands_alone(g, w.page) {
+        // By how much of a px a layer of the browser's lies beside where it was painted.
+        let Matrix([.., left, top]) = matrix;
+        let beside = if g.layer && w.page {
+            [left - left.round(), top - top.round()].map(|v| if v.abs() < 1e-3 { 0.0 } else { v })
+        } else {
+            [0.0; 2]
+        };
+        if !stands_alone(g, w.page) && beside == [0.0; 2] {
             clipped.opacity *= g.opacity;
             return self.walk(inside, w, clipped, layer);
         }
+        let matrix = Matrix::shift(-beside[0], -beside[1]).then(&matrix);
         // Painted by itself, as large as what is in it shows.
         let sigma = if w.page { g.blur * grown(&matrix) } else { 0.0 };
         let bloom = g.bloom.filter(|b| w.page && b[0] > 0.0 && b[1] > 0.0);
@@ -1635,7 +1643,8 @@ impl Painter {
             ];
             let glow = (glow * glow + sigma * sigma).sqrt();
             let (soft, at) = self.soften(tex.clone(), origin, middle, glow, false);
-            let r = Rect::new(at[0], at[1], at[2] - at[0], at[3] - at[1]);
+            let [x, y] = [at[0] + beside[0], at[1] + beside[1]];
+            let r = Rect::new(x, y, at[2] - at[0], at[3] - at[1]);
             let at = Place {
                 matrix: Matrix::ONE,
                 ..clipped
@@ -1651,6 +1660,9 @@ impl Painter {
                 (room[1] + room[3]) / 2.0 - origin[1],
             ];
             (tex, covers) = self.soften(tex, origin, middle, sigma, false);
+        }
+        for (i, v) in covers.iter_mut().enumerate() {
+            *v += beside[i % 2];
         }
         let how = if w.page { g.clone() } else { Group::default() };
         self.laid(
