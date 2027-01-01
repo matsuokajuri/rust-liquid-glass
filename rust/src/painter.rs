@@ -1693,7 +1693,8 @@ impl Painter {
                         let even = m.scale == 1.0 && m.stretched == [1.0; 2];
                         if let Some(b) = view.and_then(|v| v.borne).filter(|_| even) {
                             r = snapped(&r, w.f.grid);
-                            (r, through) = borne(&r, &b, w.f.grid, w.f.dpr, tex.size);
+                            let wordless = view.is_some_and(|v| v.wordless);
+                            (r, through) = borne(&r, &b, w.f.grid, w.f.dpr, wordless);
                         } else if by != [0.0; 2] && even {
                             // (A canvas in something that was moved stands on the grid from there.)
                             let [x, y] = [(r.x, by[0]), (r.y, by[1])].map(|(v, by)| laid(v, by));
@@ -3038,7 +3039,7 @@ fn laid(v: f64, by: f64) -> f64 {
 }
 
 /// Where the canvas of a host lies that is moved and scaled, and the layer it comes through (see `canvas_on`).
-fn borne(r: &Rect, b: &Borne, grid: f64, dpr: f64, size: [u32; 2]) -> (Rect, [f64; 4]) {
+fn borne(r: &Rect, b: &Borne, grid: f64, dpr: f64, wordless: bool) -> (Rect, [f64; 4]) {
     if b.to != [0.0; 2] {
         // Laid out a fraction of a px off its host's corner, it is painted from a whole one on, and then scaled.
         let off = |v: f64, by: f64| (laid(v, by) * grid + 0.5 + 1e-6).floor() / grid - (v - by);
@@ -3046,10 +3047,9 @@ fn borne(r: &Rect, b: &Borne, grid: f64, dpr: f64, size: [u32; 2]) -> (Rect, [f6
         let y = r.y + off(r.y, b.to[1]) * b.by[1];
         return (Rect::new(x, y, r.w, r.h), [0.0; 4]);
     }
-    // Chrome paints a canvas of fewer px than this with the rest of its host; a larger one is a layer by itself.
-    // What is scaled is painted half as large again as the page, so as not to be painted anew at every step, and as
+    // Chrome paints the canvas of a host without text with the rest of it. What is scaled is painted half as large again as the page, so as not to be painted anew at every step, and as
     // large as the page once it is smaller than that.
-    if b.by == [1.0; 2] || u64::from(size[0]) * u64::from(size[1]) >= 40_000 {
+    if b.by == [1.0; 2] || !wordless {
         return (*r, [0.0; 4]);
     }
     let [x, y] = b.by.map(|k| k / (dpr * if k > 1.0 { 1.5 } else { 1.0 }));
@@ -3393,12 +3393,12 @@ mod tests {
             by: [k; 2],
             at: [26.0, 56.0],
         };
-        let small = |k: f64| borne(&r, &by(k), 2.0, 2.0, [162, 240]);
+        let small = |k: f64| borne(&r, &by(k), 2.0, 2.0, true);
         assert_eq!(small(1.0), (r, [0.0; 4]));
         assert_eq!(small(1.02), (r, [0.34, 0.34, 26.0, 56.0]));
         assert_eq!(small(0.98), (r, [0.49, 0.49, 26.0, 56.0]));
-        // A large one is a layer by itself.
-        assert_eq!(borne(&r, &by(1.02), 2.0, 2.0, [354, 266]), (r, [0.0; 4]));
+        // With text in its host it is a layer by itself.
+        assert_eq!(borne(&r, &by(1.02), 2.0, 2.0, false), (r, [0.0; 4]));
     }
 
     #[test]

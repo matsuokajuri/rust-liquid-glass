@@ -90,6 +90,9 @@ pub struct Opener {
     pub disabled: bool,
     /// Its surface is mounted once and for all, and not each time it opens (Select).
     pub stays: bool,
+    /// The control holds pictures and no text at all ([`crate::engine::View::wordless`]). A menu and a popover see that
+    /// from the face they are given; out of a button group, its owner says so.
+    pub wordless: bool,
     /// It has the keyboard: keys act on it. Set by [`Opener::focus`].
     pub focused: bool,
     open: bool,
@@ -122,6 +125,7 @@ impl Opener {
             fill: None,
             disabled: false,
             stays: false,
+            wordless: false,
             focused: false,
             open: false,
             by_key: false,
@@ -167,6 +171,13 @@ impl Opener {
         self.pointer
     }
 
+    /// What its control shows.
+    pub fn holds(&mut self, face: &[Piece]) {
+        if !face.is_empty() {
+            self.wordless = face.iter().all(|p| matches!(p, Piece::Icon(..)));
+        }
+    }
+
     /// The glass it needs, put into the engine or brought up to date there.
     pub fn mount(&mut self, engine: &mut Engine) {
         let corner = self.corners.min(self.at.w / 2.0).min(self.at.h / 2.0);
@@ -190,6 +201,7 @@ impl Opener {
         v.host = Some(host);
         v.make.surface = self.surface;
         v.disabled = self.disabled;
+        v.wordless = self.wordless;
         let v = engine.views.entry(self.panel).or_insert_with(glass);
         v.choices = self.opening == Opening::Grow;
         v.anew = !self.stays;

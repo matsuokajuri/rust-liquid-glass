@@ -375,6 +375,7 @@ impl Component for GlassPopover {
         let last = std::mem::replace(&mut self.now, tick.now);
         self.still = tick.still;
         self.room = engine.window[0];
+        self.opener.holds(&self.face);
         self.opener.mount(engine);
         let (panel, _) = self.panel();
         self.opener.show(engine, panel);

@@ -651,6 +651,7 @@ impl Component for GlassMenu {
     fn step(&mut self, tick: Tick, engine: &mut Engine) -> bool {
         self.now = tick.now;
         self.still = tick.still;
+        self.opener.holds(&self.face);
         self.opener.mount(engine);
         let (panel, _) = self.panel();
         self.opener.show(engine, panel);
