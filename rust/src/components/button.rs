@@ -303,7 +303,7 @@ impl GlassButton {
         }
     }
 
-    /// With an icon from the start (one set later comes in out of a blur).
+    /// With an icon, before its label or after it.
     pub fn with_icon(mut self, icon: Shown, first: bool) -> Self {
         self.icon = Swap::new(icon);
         self.icon_first = first;
@@ -314,8 +314,13 @@ impl GlassButton {
         self.label.set(label);
     }
 
+    /// An icon that becomes another comes in out of a blur; one where there was none is there at once.
     pub fn set_icon(&mut self, icon: Shown) {
-        self.icon.set(icon);
+        if *self.icon.shown() == Shown::Nothing || icon == Shown::Nothing {
+            self.icon = Swap::new(icon);
+        } else {
+            self.icon.set(icon);
+        }
     }
 
     pub fn focus(&mut self, on: bool, ring: bool, engine: &mut Engine) {

@@ -27,6 +27,7 @@ pub fn glass(t: &Value) -> Glass {
             colors.border = c["border"]
                 .is_array()
                 .then(|| (n(&c["border"][0]), replay::color(&c["border"][1])));
+            colors.hover = c["hover"].is_array().then(|| replay::color(&c["hover"]));
             colors
         }),
     }
