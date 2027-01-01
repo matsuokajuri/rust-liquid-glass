@@ -20,8 +20,9 @@ pub struct Flash {
     level: f64,
     small: f64,
     height: f64,
-    /// Something holds it: a pointer or a key.
+    /// A pointer holds it, or a key.
     pub held: bool,
+    pub key: bool,
     choice: bool,
     halo: bool,
     brief: bool,
@@ -76,7 +77,7 @@ impl Flash {
             return changed;
         }
         let holding = self.hold > 0.0;
-        let lit = self.held || holding;
+        let lit = self.held || self.key || holding;
         self.hold = (self.hold - dt).max(0.0);
         let t = self.tune();
         let speed = if lit { t.rise_speed } else { t.fade_speed };
