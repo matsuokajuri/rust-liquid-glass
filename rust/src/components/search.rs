@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, VecDeque};
 use super::field::{Field, Write};
 use super::opener::{DISABLED, FOCUS, INK, WHITE};
 use super::{Component, Event, Key, Tick};
-use crate::css::{EASE_OUT, Ease, QUICK_OUT, SOFT_OUT, Transition};
+use crate::css::{EASE_OUT, Ease, QUICK_OUT, SOFT_OUT, Transition, laid};
 use crate::engine::{Engine, Id, View};
 use crate::layer::{Bud, Drops, Host, Make, Optics, fixed};
 use crate::scene::{
@@ -990,7 +990,7 @@ impl GlassSearch {
         // What cuts the results stays a frame behind the glass.
         self.cut = self.height;
         // (A swing past the shut field is held just short of it.)
-        self.height = fixed(self.tall.x.max(HEIGHT * 0.85), 2);
+        self.height = laid(fixed(self.tall.x.max(HEIGHT * 0.85), 2));
         if !moving {
             self.land();
             // (The page lets go of the results after this frame.)
