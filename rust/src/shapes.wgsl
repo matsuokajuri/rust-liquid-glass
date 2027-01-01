@@ -66,7 +66,7 @@ fn covered(m: vec4<f32>, p: vec2<f32>, box_: vec4<f32>, round: vec4<f32>) -> f32
 }
 // The same for a box that is cut out of what is drawn: Skia cuts with a mask, and smooths the edge of that by `fwidth`, which
 // makes it wider where it runs aslant.
-fn cut(m: vec4<f32>, p: vec2<f32>, box_: vec4<f32>, round: vec4<f32>) -> f32 {
+fn holed(m: vec4<f32>, p: vec2<f32>, box_: vec4<f32>, round: vec4<f32>) -> f32 {
     let e = edge(p, box_, round);
     let wide = abs(m.x * e.out.x + m.y * e.out.y) + abs(m.z * e.out.x + m.w * e.out.y);
     return clamp(0.5 - e.far / max(wide, 1e-6), 0.0, 1.0);
@@ -355,7 +355,7 @@ fn fs(q: Quad) -> @location(0) vec4<f32> {
         case 2u: {
             let at = u32(extra.x);
             var bare = 1.0 - covered(m, p, d[at], d[at + 1u]);
-            if more.x <= 0.01 && any(d[at + 1u] > vec4(0.0)) { bare = 1.0 - cut(m, p, d[at], d[at + 1u]); }
+            if more.x <= 0.01 && any(d[at + 1u] > vec4(0.0)) { bare = 1.0 - holed(m, p, d[at], d[at + 1u]); }
             if bare <= 0.0 { return vec4(0.0); }
             var a: f32;
             if more.x > 0.01 { a = blurred(p, box_, round, more.x); } else { a = covered(m, p, box_, round); }

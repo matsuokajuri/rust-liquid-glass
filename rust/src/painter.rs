@@ -1641,7 +1641,7 @@ impl Painter {
             return;
         }
         // By how much of a px a layer of the browser's lies beside where it was painted.
-        let Matrix([.., left, top]) = matrix;
+        let [left, top] = matrix.map(g.corner);
         let beside = if g.layer && w.page {
             [left - left.round(), top - top.round()].map(|v| if v.abs() < 1e-3 { 0.0 } else { v })
         } else {
@@ -1658,8 +1658,7 @@ impl Painter {
             Matrix([k, 0.0, 0.0, k, 0.0, 0.0])
         });
         let lies = matrix;
-        let matrix =
-            upright.unwrap_or_else(|| Matrix::shift(-beside[0], -beside[1]).then(&matrix));
+        let matrix = upright.unwrap_or_else(|| Matrix::shift(-beside[0], -beside[1]).then(&matrix));
         // Painted by itself, as large as what is in it shows.
         let sigma = if w.page { g.blur * grown(&matrix) } else { 0.0 };
         let bloom = g.bloom.filter(|b| w.page && b[0] > 0.0 && b[1] > 0.0);

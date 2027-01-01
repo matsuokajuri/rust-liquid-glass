@@ -417,13 +417,27 @@ pub fn run(
     let start = spot.map_or([5.0; 2], |_| [5.0; 2]);
     engine.pointer(start);
     let mut shots = Shots::beside(path, engine.dpr);
+    // (Recorded with only the words and the caller's icons hidden: what the kit itself draws in their colour is held
+    // against theirs too.)
+    let inked = trace.told["extra"]["inked"] == true;
+    if let Some(shots) = shots.as_mut().filter(|_| inked) {
+        shots.bare = false;
+    }
+    let bare = |parts: &[Box<dyn Part>], scene: &mut Scene| {
+        if inked {
+            let drawn = |i: &Item| !matches!(i, Item::Ink(..) | Item::Picture(..));
+            return scene.items.retain(drawn);
+        }
+        parts.iter().for_each(|p| p.bare(scene));
+    };
     for i in 0..500 {
         let now = first - f64::from(500 - i) * 0.011;
         let moving = frame(&mut engine, &mut parts, now);
-        // (As long as a picture of the surroundings takes to come and to fade in.)
-        if let Some(shots) = shots.as_mut().filter(|_| i >= 380) {
+        // (Longer than a picture of the surroundings is kept at most while something moves, AROUND_WAIT: when the last one
+        // was taken then no longer matters.)
+        if let Some(shots) = shots.as_mut().filter(|_| i >= 280) {
             let mut scene = painted(&parts, &engine);
-            parts.iter().for_each(|p| p.bare(&mut scene));
+            bare(&parts, &mut scene);
             shots.frame(scene, &engine, now, moving, None);
         }
     }
@@ -452,7 +466,7 @@ pub fn run(
                 let moving = frame(&mut engine, &mut parts, ms / 1000.0);
                 let mut scene = painted(&parts, &engine);
                 (shown, ink) = (flat(&scene, &pictures), inks(&scene));
-                parts.iter().for_each(|p| p.bare(&mut scene));
+                bare(&parts, &mut scene);
                 if let Some(shots) = &mut shots {
                     let rest = log[i + 1..].iter().take_while(|l| l[1] != "tick");
                     let shot = rest.filter(|l| l[1] == "shot").find_map(|l| l[2].as_str());
@@ -578,7 +592,33 @@ fn frame(engine: &mut Engine, parts: &mut [Box<dyn Part>], now: f64) -> bool {
     engine.frame_with(now, &mut all)
 }
 
+/// The boxes that cut words are only told apart by their number: the ones that show anything are counted.
+fn counted(all: &Shown) -> Shown {
+    let mut next = BTreeMap::<Id, usize>::new();
+    let number = |name: &str| match name.strip_prefix("clip")? {
+        "" => Some(0),
+        n => n.strip_prefix('~')?.parse::<usize>().ok(),
+    };
+    let mut clips: Vec<_> = all
+        .iter()
+        .filter_map(|(k, v)| Some((k.0, number(&k.1)?, v)))
+        .collect();
+    clips.sort_by_key(|c| (c.0, c.1));
+    let rest = all.iter().filter(|(k, _)| number(&k.1).is_none());
+    let mut out: Shown = rest.map(|(k, v)| (k.clone(), v.clone())).collect();
+    for (id, _, leaf) in clips {
+        if leaf.how[0] <= 0.0 || leaf.at.w <= 0.0 {
+            continue;
+        }
+        let n = next.entry(id).or_default();
+        out.insert((id, format!("clip#{n}")), leaf.clone());
+        *n += 1;
+    }
+    out
+}
+
 fn compare(leaves: &mut Leaves, ms: f64, theirs: &Shown, ours: &Shown) {
+    let (theirs, ours) = (&counted(theirs), &counted(ours));
     let seen =
         |leaf: &Leaf| leaf.how[0] > 0.0 && leaf.at.w > 0.0 && leaf.at.h > 0.0 && leaf.how[3] < 25.0;
     for ((id, name), leaf) in theirs {

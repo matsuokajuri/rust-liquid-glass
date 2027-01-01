@@ -4,7 +4,7 @@
 use super::{Component, Event, Key, Tick};
 use crate::engine::{Engine, Id, View};
 use crate::layer::{Host, Make, Painted};
-use crate::scene::{Group, Owner, Rect, Rgba, Scene, hex};
+use crate::scene::{Group, Matrix, Owner, Rect, Rgba, Scene, hex};
 use crate::spring::Tempo;
 use crate::surface::Surface;
 use crate::swap::{Shown, Swap};
@@ -230,6 +230,17 @@ pub(crate) fn ring(at: Rect, corners: f64, scene: &mut Scene) {
     scene.line(at.grown(4.0), r + 4.0, 2.0, RING);
 }
 
+/// The same on a host that is `carried`: the browser has painted it on a layer of its own, as it has a canvas over it.
+pub(crate) fn ring_on(at: Rect, corners: f64, carried: Matrix, scene: &mut Scene) {
+    let on = Group {
+        matrix: carried,
+        layer: true,
+        corner: [at.x - 4.0, at.y - 4.0],
+        ..Group::default()
+    };
+    scene.group(on, |s| ring(at, corners, s));
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ButtonSize {
     Small,
@@ -422,10 +433,10 @@ impl Component for GlassButton {
                         part.paint([x, at.y + (at.h - h) / 2.0], ink, s);
                         x += w + gap;
                     }
-                    if self.pressing.ring {
-                        ring(at, self.corners, s);
-                    }
                 });
+                if self.pressing.ring {
+                    ring_on(at, self.corners, view.carry(), s);
+                }
             });
         });
     }

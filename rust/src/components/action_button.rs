@@ -8,7 +8,7 @@
 //! failure the sweep lets the page go by itself, and the button is told here as always. Where no sweep can play
 //! (reduced motion) the button goes as it does without one.
 
-use super::button::{DISABLED, Glass, PILL, Placed, Pressing, ring};
+use super::button::{DISABLED, Glass, PILL, Placed, Pressing, ring_on};
 use super::sweep::{Call, Control, Place, Side, sweep_from};
 use super::{Component, Event, Tick};
 use crate::css::{Ease, LINEAR, SOFT_OUT, Transition, laid, played};
@@ -503,10 +503,10 @@ impl Component for GlassActionButton {
                         ..Group::default()
                     };
                     s.group(drop, |s| self.paint_icon(middle, ink, s));
-                    if self.pressing.ring {
-                        ring(at, PILL, s);
-                    }
                 });
+                if self.pressing.ring {
+                    ring_on(at, PILL, view.carry(), s);
+                }
             });
         });
     }
