@@ -247,10 +247,12 @@ impl Opener {
 
     /// Whether `at` is on the open surface.
     pub fn on_sheet(&self, engine: &Engine, at: [f64; 2]) -> bool {
+        let panel = engine.popups.get(&self.trigger).and_then(|(p, _)| p.panel);
+        let corners = [panel.map_or(0.0, |p| p.radius); 4];
         self.open
             && self
                 .sheet(engine)
-                .is_some_and(|r| r.hit(&[0.0; 4], &Matrix::ONE, at))
+                .is_some_and(|r| r.hit(&corners, &Matrix::ONE, at))
     }
 
     /// How the list stands, by which the boxes it has at rest are found under the pointer: it rides its glass, zoomed

@@ -210,7 +210,7 @@ pub fn hit(rows: &[Row], width: f64, list: &Matrix, at: [f64; 2]) -> Option<usiz
     boxes(rows, width)
         .iter()
         .zip(rows)
-        .rposition(|(b, r)| r.is_item() && b.hit(&[0.0; 4], list, at))
+        .rposition(|(b, r)| r.is_item() && b.hit(&[ROW_CORNERS; 4], list, at))
 }
 
 /// The item `way` leads to from `here`: round and round, over the disabled ones too, as in a menu of UI SDK.

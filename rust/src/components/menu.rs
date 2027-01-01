@@ -194,7 +194,7 @@ impl GlassMenu {
         (0..self.levels.len()).rev().find_map(|level| {
             let (list, _) = self.list_at(level, engine)?;
             let sheet = list.grown(around(level));
-            sheet.hit(&[0.0; 4], &Matrix::ONE, at).then(|| {
+            sheet.hit(&[CORNERS; 4], &Matrix::ONE, at).then(|| {
                 let how = match level {
                     0 => self.opener.on_list(engine, at),
                     _ => Some(Matrix::ONE),

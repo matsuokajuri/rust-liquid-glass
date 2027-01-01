@@ -56,6 +56,9 @@ fn build(g: &Given, p: &mut Pictures) -> Box<dyn Opens> {
     };
     let mut opener = Opener::new(TRIGGER, PANEL, g.host, Opening::Grow);
     opener.behind = g.page();
+    opener.button = (g.name == "menu_group")
+        .then(|| g.inner("button", 1))
+        .flatten();
     let mut m = GlassMenu::out_of(opener, face, rows);
     m.dark = g.dark;
     m.marks = Marks {
