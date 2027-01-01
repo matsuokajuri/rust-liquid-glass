@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use super::button::{Colors, DISABLED, Glass, PILL, Placed, RING};
 use super::{Component, Event, Key, Tick};
 use crate::css::Transition;
-use crate::engine::{Engine, Id};
-use crate::scene::{Group, Owner, Rect, Rgba, Scene, Words, hex, with_alpha};
+use crate::engine::{Engine, Id, View};
+use crate::scene::{Group, Matrix, Owner, Rect, Rgba, Scene, Words, hex, with_alpha};
 use crate::spring::Tempo;
 use crate::swap::{REVEAL, Reveal, Shown, Swap};
 use crate::view::Rgb;
@@ -94,6 +94,9 @@ enum Face {
 pub struct GroupItem {
     face: Face,
     pub disabled: bool,
+    /// It is a link, or another element of your own (`asChild`): the space key does not press it, and what it shows
+    /// changes at once.
+    pub link: bool,
     /// Its width, and the space at its ends, where they are not what the size gives.
     pub width: Option<f64>,
     pub padding: Option<f64>,
@@ -120,6 +123,7 @@ impl GroupItem {
         Self {
             face,
             disabled: false,
+            link: false,
             width: None,
             padding: None,
         }
@@ -130,7 +134,11 @@ impl GroupItem {
         if let Face::Plain(all) = &mut self.face
             && let Some(swap) = all.get_mut(at)
         {
-            swap.set(shown);
+            if self.link {
+                *swap = Swap::new(shown);
+            } else {
+                swap.set(shown);
+            }
         }
     }
 
@@ -265,6 +273,9 @@ pub struct Body {
     pub corners: Option<f64>,
     /// Stops every item in it from being used. They stay reachable with the arrow keys.
     pub disabled: bool,
+    /// The page's own text colour: what stands loose between the bodies of a group of groups has no glass, and is
+    /// written in it.
+    pub loose: Rgba,
     pub parts: Vec<Part>,
 }
 
@@ -277,6 +288,7 @@ impl Body {
             glass: Glass::default(),
             corners: None,
             disabled: false,
+            loose: hex(0x17_17_17, 1.0),
             parts: parts.into_iter().collect(),
         }
     }
@@ -293,6 +305,16 @@ impl Body {
 
     fn spaces(&self) -> bool {
         self.parts.iter().any(|p| matches!(p, Part::Group(_)))
+    }
+
+    /// The size its items have, and whether its separators lie: what is loose in a group of groups is in no body, and
+    /// is as in a medium row.
+    fn inner(&self) -> (GroupSize, bool) {
+        if self.spaces() {
+            (GroupSize::Medium, false)
+        } else {
+            (self.size, self.vertical)
+        }
     }
 
     fn radius(&self) -> f64 {
@@ -315,10 +337,11 @@ impl Body {
 
     /// The box and the margins of a part: across and down.
     fn part_size(&self, part: &Part, now: f64) -> ([f64; 2], [f64; 2]) {
-        let m = self.size.measures();
+        let (size, lying) = self.inner();
+        let m = size.measures();
         match part {
-            Part::Item(i) => ([i.wide(self.size, now), m.item], [0.0; 2]),
-            Part::Separator if self.vertical => ([0.0, 1.0], [10.0, 2.0]),
+            Part::Item(i) => ([i.wide(size, now), m.item], [0.0; 2]),
+            Part::Separator if lying => ([0.0, 1.0], [10.0, 2.0]),
             Part::Separator => ([1.0, m.rule], [2.0, 0.0]),
             Part::Text(w) => ([(w.size[0] + 2.0 * m.ends).max(m.item), m.item], [0.0; 2]),
             Part::Group(b) => (b.wants(now), [0.0; 2]),
@@ -349,7 +372,8 @@ impl Body {
         let place = |part: &Part| {
             let ([w, h], [mx, my]) = self.part_size(part, now);
             if self.vertical {
-                let r = Rect::new(x + mx, y + my, wide - 2.0 * mx, h);
+                let fixed = matches!(part, Part::Separator) && !self.inner().1;
+                let r = Rect::new(x + mx, y + my, if fixed { w } else { wide - 2.0 * mx }, h);
                 y += h + 2.0 * my + gap;
                 r
             } else {
@@ -378,7 +402,7 @@ impl Body {
     }
 
     fn each(&mut self, f: &mut impl FnMut(&mut GroupItem, GroupSize)) {
-        let size = self.size;
+        let size = self.inner().0;
         for part in &mut self.parts {
             match part {
                 Part::Item(item) => f(item, size),
@@ -440,22 +464,19 @@ impl Body {
         let mut count = 0;
         if self.spaces() {
             for (part, at) in self.parts.iter().zip(places) {
-                if let Part::Group(b) = part {
-                    let ring = ring.and_then(|r| r.checked_sub(count));
-                    count += b.paint(at, now, ring, off, engine, scene);
-                }
+                let ring = ring.and_then(|r| r.checked_sub(count));
+                count += match part {
+                    Part::Group(b) => b.paint(at, now, ring, off, engine, scene),
+                    _ => self.paint_part(part, at, self.loose, ring, off, scene),
+                };
             }
             return count;
         }
         let Some(view) = engine.views.get(&self.id) else {
-            return self
-                .parts
-                .iter()
-                .filter(|p| matches!(p, Part::Item(_)))
-                .count();
+            let items = self.parts.iter().filter(|p| matches!(p, Part::Item(_)));
+            return items.count();
         };
         let ink = self.glass.ink(view);
-        let faint = |a: f64| with_alpha([ink[0], ink[1], ink[2]], ink[3] * a);
         let carried = Group {
             matrix: view.carry(),
             ..Group::default()
@@ -464,29 +485,40 @@ impl Body {
             s.glass(self.id);
             s.group(carried, |s| {
                 for (part, at) in self.parts.iter().zip(places) {
-                    match part {
-                        Part::Item(item) => {
-                            item.paint(
-                                at,
-                                self.size,
-                                ink,
-                                off || item.disabled,
-                                ring == Some(count),
-                                s,
-                            );
-                            count += 1;
-                        }
-                        Part::Separator => s.fill(at, 0.0, faint(0.2)),
-                        Part::Text(w) => {
-                            let [x, y] = at.middle();
-                            w.paint([x - w.size[0] / 2.0, y - w.size[1] / 2.0], faint(0.7), s);
-                        }
-                        Part::Group(_) => {}
-                    }
+                    let ring = ring.and_then(|r| r.checked_sub(count));
+                    count += self.paint_part(part, at, ink, ring, off, s);
                 }
             });
         });
         count
+    }
+
+    /// One item, line or text. Returns how many items that was.
+    fn paint_part(
+        &self,
+        part: &Part,
+        at: Rect,
+        ink: Rgba,
+        ring: Option<usize>,
+        off: bool,
+        scene: &mut Scene,
+    ) -> usize {
+        let faint = |a: f64| with_alpha([ink[0], ink[1], ink[2]], ink[3] * a);
+        match part {
+            Part::Item(item) => {
+                let (size, off) = (self.inner().0, off || item.disabled);
+                item.paint(at, size, ink, off, ring == Some(0), scene);
+                return 1;
+            }
+            Part::Separator => scene.fill(at, 0.0, faint(0.2)),
+            Part::Text(w) => {
+                let [x, y] = at.middle();
+                let at = [x - w.size[0] / 2.0, y - w.size[1] / 2.0];
+                w.paint(at, faint(0.7), scene);
+            }
+            Part::Group(_) => {}
+        }
+        0
     }
 }
 
@@ -601,17 +633,22 @@ impl GlassButtonGroup {
         }
     }
 
-    fn seats(&self) -> Vec<(Rect, Id, bool)> {
+    /// Each item's box, the glass it lies in (what is loose in a group of groups: none), and whether it is disabled.
+    fn seats(&self) -> Vec<(Rect, Option<Id>, bool)> {
         let mut all = Vec::new();
         self.body.items(self.rect(), self.now, false, &mut all);
-        all.iter().map(|s| (s.at, s.body.id, s.off)).collect()
+        let id = |b: &Body| (!b.spaces()).then_some(b.id);
+        all.iter().map(|s| (s.at, id(s.body), s.off)).collect()
     }
 
     /// The item at a point of the page. (A disabled one lets the pointer through.)
     fn hit(&self, at: [f64; 2], engine: &Engine) -> Option<usize> {
         self.seats().iter().position(|(r, id, off)| {
-            let view = engine.views.get(id);
-            !off && view.is_some_and(|v| r.hit(&[PILL; 4], &v.carry(), at))
+            let carry = match id {
+                Some(id) => engine.views.get(id).map(View::carry),
+                None => Some(Matrix::ONE),
+            };
+            !off && carry.is_some_and(|m| r.hit(&[PILL; 4], &m, at))
         })
     }
 
@@ -640,6 +677,12 @@ impl GlassButtonGroup {
             }
             self.under = under;
         }
+    }
+
+    fn is_link(&mut self, i: usize) -> bool {
+        let mut link = false;
+        self.item(i, |item| link = item.link);
+        link
     }
 
     /// What an arrow key, Home or End makes of the focus.
@@ -675,9 +718,14 @@ impl Component for GlassButtonGroup {
             }
             Event::Down(at) => {
                 let on = self.over.iter().find(|o| *o.1).map(|o| *o.0);
-                let Some(id) = on else { return false };
-                engine.down(id, at, None);
-                (self.armed, self.ring) = (self.hit(at, engine), false);
+                self.armed = self.hit(at, engine);
+                if on.is_none() && self.armed.is_none() {
+                    return false;
+                }
+                if let Some(id) = on {
+                    engine.down(id, at, None);
+                }
+                self.ring = false;
             }
             Event::Up(at) => {
                 if self.armed.is_some() && self.hit(at, engine) == self.armed {
@@ -700,7 +748,7 @@ impl Component for GlassButtonGroup {
                 // (A key lights nothing here: the glass is the group's, and the key goes to the item.)
                 let click = match key {
                     Key::Enter => down,
-                    _ => !down && self.key == Some(key),
+                    _ => !down && self.key == Some(key) && !self.is_link(at),
                 };
                 self.key = down.then_some(key);
                 if click && seats.get(at).is_some_and(|s| !s.2) {
@@ -815,5 +863,36 @@ mod tests {
         one.step(tick(0.0), Tempo::Default, GroupSize::Medium);
         one.step(tick(0.4), Tempo::Default, GroupSize::Medium);
         assert_eq!(one.wide(GroupSize::Medium, 0.4), 16.0 + 8.0 + 40.0 + 28.0);
+    }
+
+    /// An item between two bodies has no glass, and works like any other. A link changes what it says at once, and only
+    /// the Enter key presses it.
+    #[test]
+    fn what_is_loose_has_no_glass() {
+        let body = |id| Part::from(Body::new(id, GroupSize::Large, [item(40.0)]));
+        let mut link = GroupItem::new([Shown::Text(word(60.0))]);
+        link.link = true;
+        let outer = Body::new(0, GroupSize::Large, [body(1), link.into(), body(2)]);
+        let (mut g, mut engine) = (GlassButtonGroup::new([0.0; 2], outer), Engine::default());
+        g.step(tick(0.0), &mut engine);
+        let mut scene = Scene::default();
+        g.paint(&engine, &mut scene);
+        assert_eq!(engine.views.len(), 2);
+        let (at, glass, off) = g.seats()[1];
+        assert_eq!((at.w, at.h, glass, off), (88.0, 32.0, None, false));
+        let on = at.middle();
+        g.event(&Event::Down(on), &mut engine);
+        g.event(&Event::Up(on), &mut engine);
+        assert_eq!(g.pressed(), Some(1));
+        g.focus_on(Some(1), true, &mut engine);
+        for (key, presses) in [(Key::Space, None), (Key::Enter, Some(1))] {
+            for down in [true, false] {
+                let shift = false;
+                g.event(&Event::Key { key, down, shift }, &mut engine);
+            }
+            assert_eq!(g.pressed(), presses);
+        }
+        g.item(1, |i| i.set(0, Shown::Text(word(80.0))));
+        assert_eq!(g.seats()[1].0.w, 108.0);
     }
 }
