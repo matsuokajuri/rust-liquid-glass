@@ -149,6 +149,9 @@ pub struct Engine {
     /// A press on what has no glass of its own lights the glass around it (a dialog, a card).
     pub around: Option<([f64; 2], Id)>,
     pub last: Option<f64>,
+    /// When the event that is being handed on happened, in seconds on the clock of `frame`. Whoever hands events to
+    /// [`Component::event`] sets it first (a flick is told by it); left alone it is the time of the last frame.
+    pub clock: f64,
     /// `prefers-reduced-motion`.
     pub still: bool,
     /// The page's tempo (`setGlassTempo`), for every component that has none of its own.
@@ -380,6 +383,7 @@ impl Engine {
             .last
             .map_or(1.0 / 60.0, |last| (now - last).min(1.0 / 30.0));
         self.last = Some(now);
+        self.clock = now;
         let still = self.still;
         let target = f64::from(u8::from(self.active && !still));
         self.pointer.mix += (target - self.pointer.mix) * (dt * 6.0).min(1.0);

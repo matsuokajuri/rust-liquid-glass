@@ -6,6 +6,7 @@
 //! neighbours are worked out over all glass, and the caller asks for [`Component::paint`].
 
 pub mod accordion;
+pub mod date_reel;
 
 use crate::engine::Engine;
 use crate::scene::Scene;
