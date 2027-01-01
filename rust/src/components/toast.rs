@@ -487,6 +487,37 @@ pub struct Toaster {
     said: Vec<Said>,
     now: f64,
     still: bool,
+    follow: Follow,
+    /// The longest that any of its transitions still has to go.
+    left: f64,
+    /// Something moves that the engine has no part in, or a toast's time runs.
+    waits: bool,
+}
+
+/// The glass of a toast is moved by CSS, so nothing tells it: while any may be moving, every host is measured on the
+/// engine's frame. A quarter of a second after the last of them came to rest, the measuring stops (`useFollow`).
+#[derive(Default)]
+struct Follow {
+    /// Every host in hundredths of a px.
+    placed: Vec<(Id, [i64; 4])>,
+    /// Seconds since one of them moved.
+    still: f64,
+    /// How long what moves still has to go.
+    left: f64,
+}
+
+impl Follow {
+    fn step(&mut self, placed: Vec<(Id, [i64; 4])>, left: f64, dt: f64) -> bool {
+        // (With more left than before, something has set out: `transitionrun`.)
+        if placed != self.placed || left > self.left + 1e-9 {
+            self.still = 0.0;
+        } else {
+            self.still += dt;
+        }
+        self.left = (left - dt).max(0.0);
+        self.placed = placed;
+        !self.placed.is_empty() && self.still < 0.25
+    }
 }
 
 /// How a toast goes to another place in the stack.
@@ -546,6 +577,9 @@ impl Toaster {
             said: Vec::new(),
             now: 0.0,
             still: false,
+            follow: Follow::default(),
+            left: 0.0,
+            waits: false,
         }
     }
 
@@ -1494,7 +1528,7 @@ impl Toaster {
         let on = |spot: Option<Spot>| spot.and_then(Spot::toast);
         let near = [on(self.over), on(self.focus.filter(|_| self.by_key))];
         let held = self.press.and_then(|p| p.spot);
-        let mut moving = false;
+        let (mut moving, mut most) = (false, 0.0f64);
         for i in 0..self.panes.len() {
             let y = self.down(&self.panes[i]);
             let cornered = self.cornered(&self.panes[i]);
@@ -1601,7 +1635,9 @@ impl Toaster {
                 p.ending = Some(Some(now + end));
             }
             moving |= left > 0.0 || ending || starting || turns || p.lean.is_some();
+            most = most.max(left);
         }
+        self.left = most;
         moving
     }
 
@@ -2030,7 +2066,27 @@ impl Component for Toaster {
         let head = self.head_up();
         let moving = self.styles();
         self.place_glass(engine);
-        head | moving
+        let hosts = self.panes.iter().zip(self.places());
+        let mut hosts: Vec<(Id, Rect)> = hosts.map(|(p, (_, r))| (p.view, r)).collect();
+        let mut left = self.left;
+        if let Some(h) = &self.header {
+            let row = self.row(h);
+            hosts.extend(row.less.map(|r| (self.first, r)));
+            hosts.push((self.first + 1, row.clear));
+            let ones = [&h.at, &h.clear, &h.pads[0], &h.pads[1]];
+            left = ones.iter().map(|m| m.left(tick.now)).fold(left, f64::max);
+        }
+        let hundredths = |v: f64| (v * 100.0).round() as i64;
+        let placed = hosts
+            .into_iter()
+            .map(|(id, r)| (id, [r.x, r.y, r.w, r.h].map(hundredths)))
+            .collect();
+        self.waits = head | moving | self.clocks.iter().any(|c| c.since.is_some());
+        self.follow.step(placed, left, tick.dt)
+    }
+
+    fn waits(&self) -> bool {
+        self.waits
     }
 
     fn paint(&self, engine: &Engine, scene: &mut Scene) {

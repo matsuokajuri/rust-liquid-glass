@@ -188,6 +188,7 @@ pub struct GlassInput {
     still: bool,
     /// Frames before this one.
     begun: bool,
+    waits: bool,
 }
 
 impl Message {
@@ -351,6 +352,7 @@ impl GlassInput {
             now: 0.0,
             still: false,
             begun: false,
+            waits: false,
         }
     }
 
@@ -749,7 +751,13 @@ impl Component for GlassInput {
         }
         view.host = Some(Host::of(at, [super::button::PILL; 4], self.page));
         (view.wide, view.tall) = (Some(at.w), Some(at.h));
-        moving
+        self.waits = moving;
+        false
+    }
+
+    /// (CSS moves it, with its glass in it: the engine has no part in that.)
+    fn waits(&self) -> bool {
+        self.waits
     }
 
     fn paint(&self, engine: &Engine, scene: &mut Scene) {

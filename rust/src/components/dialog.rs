@@ -213,6 +213,7 @@ pub struct GlassDialog {
     still: bool,
     /// It was told something since the last frame: its styles were worked out before this one.
     told: bool,
+    waits: bool,
     /// What the pointer is on is looked up again: it has come, or is no longer `inert`.
     laid: bool,
 }
@@ -270,6 +271,7 @@ impl GlassDialog {
             now: 0.0,
             still: false,
             told: false,
+            waits: false,
             laid: false,
         }
     }
@@ -862,6 +864,7 @@ impl Component for GlassDialog {
         let last = self.now;
         (self.now, self.still) = (tick.now, tick.still);
         let told = std::mem::take(&mut self.told);
+        self.waits = false;
         let Some(s) = &mut self.shown else {
             return false;
         };
@@ -891,7 +894,13 @@ impl Component for GlassDialog {
         v.dialog = Some(self.id);
         let pane = places.pane;
         scaled(v, pane, pane.middle(), size, CORNERS, self.page);
-        moving
+        self.waits = moving;
+        false
+    }
+
+    /// (CSS moves it, with its glass in it: the engine has no part in that.)
+    fn waits(&self) -> bool {
+        self.waits
     }
 
     fn paint(&self, engine: &Engine, scene: &mut Scene) {
