@@ -17,11 +17,12 @@ use serde_json::Value;
 use crate::common::{Check, Trace, n};
 use crate::pixels::Shots;
 
-/// A piece of the page: its box, opacity, blur and brightness.
+/// A piece of the page: its box, and its opacity, blur, brightness and how much of its line is not drawn yet
+/// (`stroke-dashoffset`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Leaf {
     pub at: Rect,
-    pub how: [f64; 3],
+    pub how: [f64; 4],
 }
 
 /// The pictures of a stage: each letter and icon has an id, and a name as the recording names it.
@@ -41,7 +42,9 @@ impl Pictures {
 
     /// A text as the recording measured it. `split`: each letter an element of its own (no kerning).
     pub fn words(&mut self, measured: &Value, split: bool) -> Words {
+        // (`text|500`: measured in another weight than its host's.)
         let text = measured["text"].as_str().unwrap_or("");
+        let text = text.split_once('|').map_or(text, |t| t.0);
         let (boxes, wide) = if split {
             ("split", "wide2")
         } else {
@@ -119,17 +122,20 @@ pub struct Leaves {
     worst: BTreeMap<&'static str, Worst>,
     pub seen: usize,
     pub bad: usize,
-    missing: BTreeMap<String, usize>,
+    missing: BTreeMap<String, (usize, f64)>,
+    pub lacking: usize,
+    pub colors_off: usize,
     pub show: bool,
 }
 
 /// What a browser rounds on its own: boxes to 1/64 px (twice: an edge and a width, and again in a box in a box), and a
 /// style to so many digits.
-pub const CLOSE: [(&str, f64); 4] = [
+pub const CLOSE: [(&str, f64); 5] = [
     ("box", 0.04),
     ("opacity", 2e-3),
     ("blur", 2e-2),
     ("brightness", 2e-3),
+    ("dash", 2e-2),
 ];
 
 impl Leaves {
@@ -140,7 +146,7 @@ impl Leaves {
             .into_iter()
             .zip(boxes(&ours.at))
             .map(|p| (0, p));
-        let pairs = pairs.chain((0..3).map(|i| (i + 1, (theirs.how[i], ours.how[i]))));
+        let pairs = pairs.chain((0..4).map(|i| (i + 1, (theirs.how[i], ours.how[i]))));
         let mut wrong = false;
         for (kind, (a, b)) in pairs {
             let (what, most) = CLOSE[kind];
@@ -165,6 +171,29 @@ impl Leaves {
         }
     }
 
+    /// The colour of a host's text.
+    fn ink(&mut self, ms: f64, id: Id, theirs: Rgba, ours: Option<Rgba>) {
+        let Some(ours) = ours else { return };
+        for (a, b) in theirs.into_iter().zip(ours) {
+            let w = self.worst.entry("color").or_default();
+            if (a - b).abs() > w.off {
+                *w = Worst {
+                    off: (a - b).abs(),
+                    ms,
+                    of: format!("host {id}"),
+                    theirs: a,
+                    ours: b,
+                };
+            }
+            self.colors_off += usize::from((a - b).abs() > 3e-3);
+        }
+    }
+
+    fn lacks(&mut self, what: String, ms: f64) {
+        self.lacking += 1;
+        self.missing.entry(what).or_insert((0, ms)).0 += 1;
+    }
+
     pub fn report(&self) {
         println!(
             "{} boxes, letters and icons over all frames, {} past the browser's own rounding",
@@ -176,19 +205,25 @@ impl Leaves {
                 w.off, w.ms, w.of, w.theirs, w.ours
             );
         }
-        for (what, times) in self.missing.iter().take(8) {
-            println!("  {what}: {times} times");
+        if self.colors_off > 0 {
+            println!("  the text's colour is off {} times", self.colors_off);
+        }
+        for (what, (times, ms)) in self.missing.iter().take(12) {
+            println!("  {what}: {times} times from {ms:.0} ms");
         }
     }
 }
 
+/// By host and name.
+type Shown = BTreeMap<(Id, String), Leaf>;
+
 /// Everything a scene paints that has a name, as it is on the page, by its host and name.
-pub fn flat(scene: &Scene, pictures: &Pictures) -> BTreeMap<(Id, String), Leaf> {
+pub fn flat(scene: &Scene, pictures: &Pictures) -> Shown {
     use liquid_glass::scene::Owner;
     let mut out = BTreeMap::new();
-    let mut stack = vec![(Matrix::ONE, [1.0, 0.0, 1.0])];
+    let mut stack = vec![(Matrix::ONE, [1.0, 0.0, 1.0, 0.0])];
     let mut host = Vec::new();
-    let mut put = |host: &[Id], name: &str, at: Rect, (m, how): (Matrix, [f64; 3])| {
+    let mut put = |host: &[Id], name: &str, at: Rect, (m, how): (Matrix, [f64; 4])| {
         let Some(&id) = host.last() else { return };
         let all = [
             [at.x, at.y],
@@ -204,7 +239,12 @@ pub fn flat(scene: &Scene, pictures: &Pictures) -> BTreeMap<(Id, String), Leaf> 
             at: Rect::new(x, y, side(0, f64::max) - x, side(1, f64::max) - y),
             how,
         };
+        // (A digit of a drum is known by the place of its column.)
         let mut key = name.to_owned();
+        if name.starts_with("d:") {
+            key += &format!("@{}", (leaf.at.middle()[0] + 0.2718).floor());
+        }
+        let name = key.clone();
         let mut i = 1;
         while out.contains_key(&(id, key.clone())) {
             key = format!("{name}~{i}");
@@ -226,7 +266,12 @@ pub fn flat(scene: &Scene, pictures: &Pictures) -> BTreeMap<(Id, String), Leaf> 
                 } = g.as_ref();
                 let now = (
                     top.0.then(matrix),
-                    [top.1[0] * opacity, top.1[1] + blur, top.1[2] * brightness],
+                    [
+                        top.1[0] * opacity,
+                        top.1[1] + blur,
+                        top.1[2] * brightness,
+                        0.0,
+                    ],
                 );
                 if let Some((at, _)) = clip {
                     put(&host, "clip", *at, now);
@@ -246,35 +291,29 @@ pub fn flat(scene: &Scene, pictures: &Pictures) -> BTreeMap<(Id, String), Leaf> 
             }
             Item::Fill(at, ..) => put(&host, "sep", *at, top),
             Item::Stroke { points, width, .. } => {
-                // (Known by how many points its line has: the arrow's shaft, the check, the spinner.)
+                // (The marks of the Action Button: known by their lines.)
                 let (a, b) = (points[0], points[points.len() - 1]);
-                let box_ = |left: f64, top: f64, size: f64| Rect::new(left, top, size, size);
                 let named = match points.len() {
-                    2 if a[1] == b[1] => {
-                        let size = (b[0] - a[0]) / 14.0 * 24.0;
-                        Some((
-                            "i:M4 12h14",
-                            box_(a[0] - size / 6.0, a[1] - size / 2.0, size),
-                        ))
-                    }
-                    20.. => {
-                        let size = width / 2.5 * 24.0;
-                        Some((
-                            "i:M21 12a9 9 0 1 1",
-                            box_(a[0] - 21.0 / 24.0 * size, a[1] - size / 2.0, size),
-                        ))
-                    }
-                    _ if *width > 0.0 && a[1] != b[1] && points.len() != 3 => None,
-                    _ => {
-                        let size = width / 2.5 * 24.0;
-                        Some((
-                            "i:M4.5 12.75l6 6 9",
-                            box_(a[0] - 4.5 / 24.0 * size, a[1] - 12.75 / 24.0 * size, size),
-                        ))
-                    }
+                    // The arrow's shaft.
+                    2 if a[1] == b[1] => Some(("i:m11 5 7 7-7 7", [4.0, 12.0], 2.0)),
+                    20.. => Some(("i:M21 12a9 9 0 1 1", [21.0, 12.0], 2.5)),
+                    // The check, as far as it is drawn. (The other one is the arrow's head.)
+                    _ if a[0] != b[0] => Some(("i:M4.5 12.75l6 6 9", [4.5, 12.75], 2.5)),
+                    _ => None,
                 };
-                if let Some((name, at)) = named {
-                    put(&host, name, at, top);
+                if let Some((name, from, thick)) = named {
+                    let k = width / thick;
+                    let long = points
+                        .windows(2)
+                        .map(|p| (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1]));
+                    let left = if name.starts_with("i:M4.5") {
+                        25.0 - long.sum::<f64>() / k
+                    } else {
+                        0.0
+                    };
+                    let at = Rect::new(a[0] - from[0] * k, a[1] - from[1] * k, 24.0 * k, 24.0 * k);
+                    let [o, blur, bright, _] = top.1;
+                    put(&host, name, at, (top.0, [o, blur, bright, left]));
                 }
             }
             _ => {}
@@ -365,23 +404,26 @@ pub fn run(
         leaves: Leaves::default(),
     };
     (out.draws.show, out.leaves.show) = (show, show);
-    let mut theirs: BTreeMap<(Id, String), Leaf> = BTreeMap::new();
-    let mut shown: BTreeMap<(Id, String), Leaf> = BTreeMap::new();
-    let mut held: Option<f64> = None;
+    let (mut theirs, mut shown) = (Shown::new(), Shown::new());
+    let (mut their_ink, mut ink) = (BTreeMap::<Id, Rgba>::new(), BTreeMap::new());
+    // The last frame's time: it is compared when everything the recording says of it has been read.
+    let mut framed: Option<f64> = None;
     for (i, l) in log.iter().enumerate() {
         let (ms, kind) = (n(&l[0]), l[1].as_str().unwrap_or(""));
-        if kind != "leaf"
-            && kind != "gone"
-            && let Some(at) = held.take()
+        if kind == "tick"
+            && let Some(at) = framed.replace(ms)
         {
             compare(&mut out.leaves, at, &theirs, &shown);
+            for (id, c) in &their_ink {
+                out.leaves.ink(at, *id, *c, ink.get(id).copied());
+            }
         }
         let entry = l.as_array().map_or(&[][..], Vec::as_slice);
         match kind {
             "tick" => {
                 let moving = frame(&mut engine, &mut parts, ms / 1000.0);
                 let scene = painted(&parts, &engine);
-                shown = flat(&scene, &pictures);
+                (shown, ink) = (flat(&scene, &pictures), inks(&scene));
                 if let Some(shots) = &mut shots {
                     let rest = log[i + 1..].iter().take_while(|l| l[1] != "tick");
                     let shot = rest.filter(|l| l[1] == "shot").find_map(|l| l[2].as_str());
@@ -426,8 +468,10 @@ pub fn run(
                     continue;
                 };
                 let name = l[3].as_str().unwrap_or("").to_owned();
-                held = Some(ms);
                 if name == "host" {
+                    if let Some(c) = l[10].as_str().and_then(css_color) {
+                        their_ink.insert(id, c);
+                    }
                     continue;
                 }
                 if kind == "gone" {
@@ -437,7 +481,7 @@ pub fn run(
                         (id, name),
                         Leaf {
                             at: rect(&l[4]),
-                            how: [n(&l[5]), n(&l[6]), n(&l[7])],
+                            how: [n(&l[5]), n(&l[6]), n(&l[7]), n(&l[9])],
                         },
                     );
                 }
@@ -496,31 +540,76 @@ fn frame(engine: &mut Engine, parts: &mut [Box<dyn Part>], now: f64) -> bool {
     engine.frame_with(now, &mut all)
 }
 
-fn compare(
-    leaves: &mut Leaves,
-    ms: f64,
-    theirs: &BTreeMap<(Id, String), Leaf>,
-    ours: &BTreeMap<(Id, String), Leaf>,
-) {
+fn compare(leaves: &mut Leaves, ms: f64, theirs: &Shown, ours: &Shown) {
+    let seen =
+        |leaf: &Leaf| leaf.how[0] > 0.0 && leaf.at.w > 0.0 && leaf.at.h > 0.0 && leaf.how[3] < 25.0;
     for ((id, name), leaf) in theirs {
         match ours.get(&(*id, name.clone())) {
             Some(m) => leaves.hold(ms, &format!("{id} {name}"), leaf, m),
-            None if leaf.how[0] > 0.0 && leaf.at.w > 0.0 => {
-                *leaves
-                    .missing
-                    .entry(format!("host {id} has no {name}"))
-                    .or_default() += 1;
-            }
+            None if seen(leaf) => leaves.lacks(format!("host {id} has no {name}"), ms),
             None => {}
         }
     }
+    for ((id, name), leaf) in ours {
+        if seen(leaf) && !theirs.contains_key(&(*id, name.clone())) {
+            leaves.lacks(format!("host {id} has {name} too"), ms);
+        }
+    }
+}
+
+/// A colour as a computed style says it. (The kit's own are `rgb()` and Tailwind's greys in `oklch()`.)
+fn css_color(says: &str) -> Option<Rgba> {
+    let (kind, rest) = says.trim_end_matches(')').split_once('(')?;
+    let all: Vec<f64> = rest
+        .split([' ', ',', '/'])
+        .filter_map(|v| v.parse().ok())
+        .collect();
+    let alpha = all.get(3).copied().unwrap_or(1.0);
+    match kind {
+        "rgb" | "rgba" => Some([all[0] / 255.0, all[1] / 255.0, all[2] / 255.0, alpha]),
+        "oklch" if all[1] == 0.0 => {
+            let light = all[0].powi(3);
+            let v = if light <= 0.003_130_8 {
+                light * 12.92
+            } else {
+                1.055 * light.powf(1.0 / 2.4) - 0.055
+            };
+            Some([v, v, v, alpha])
+        }
+        _ => None,
+    }
+}
+
+/// The text's colour in each host: the one that is least clear.
+fn inks(scene: &Scene) -> BTreeMap<Id, Rgba> {
+    use liquid_glass::scene::Owner;
+    let (mut out, mut host) = (BTreeMap::<Id, Rgba>::new(), Vec::new());
+    for item in &scene.items {
+        match item {
+            Item::Enter(Owner::Host(id)) => host.push(*id),
+            Item::Enter(_) => host.push(Id::MAX),
+            Item::Leave => {
+                host.pop();
+            }
+            Item::Ink(.., c) | Item::Stroke { color: c, .. } => {
+                if let Some(id) = host.last() {
+                    let was = out.entry(*id).or_insert(*c);
+                    if c[3] > was[3] {
+                        *was = *c;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Runs every recording named on the command line and says what each came to.
 pub fn all(build: impl Fn(&Given, &mut Pictures) -> (Box<dyn Part>, usize)) {
     let paths: Vec<String> = std::env::args().skip(1).collect();
     let show = std::env::var("SHOW").is_ok();
-    let mut sum = [0; 4];
+    let mut sum = [0; 5];
     for path in &paths {
         println!("== {path}");
         let out = run(path, show, &build);
@@ -531,12 +620,13 @@ pub fn all(build: impl Fn(&Given, &mut Pictures) -> (Box<dyn Part>, usize)) {
             out.draws.bad,
             out.leaves.seen,
             out.leaves.bad,
+            out.leaves.lacking + out.leaves.colors_off,
         ]) {
             *s += v;
         }
     }
     println!(
-        "all: {} draws, {} bad; {} boxes, {} bad",
-        sum[0], sum[1], sum[2], sum[3]
+        "all: {} draws, {} bad; {} boxes, {} bad, {} on one side only",
+        sum[0], sum[1], sum[2], sum[3], sum[4]
     );
 }
