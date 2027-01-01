@@ -11,14 +11,17 @@
 
 pub mod components;
 pub mod engine;
+pub mod icon;
 pub mod knob;
 pub mod layer;
 pub mod makes;
 pub mod painter;
+pub mod path;
 pub mod popup;
 pub mod press;
 pub mod scene;
 pub mod spring;
+pub mod steps;
 pub mod surface;
 pub mod tabs;
 pub mod view;

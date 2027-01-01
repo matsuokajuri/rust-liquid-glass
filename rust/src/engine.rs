@@ -75,6 +75,8 @@ pub struct Engine {
     pub carries: BTreeMap<Id, Carry>,
     /// 分段选择里滑动的那块玻璃。
     pub tabs: BTreeMap<Id, Tabs>,
+    /// What the slider, the switch and the checkbox share: their glass has a loop and a pointer of its own.
+    pub knobs: super::knob::Runtime,
     pointer: Pointer,
     active: bool,
     /// 按着的鼠标：在哪、按在哪块玻璃上。
@@ -82,6 +84,9 @@ pub struct Engine {
     /// 按的地方里面没有会亮的玻璃：亮的是装着它的那块（对话框、卡片）。
     pub around: Option<([f64; 2], Id)>,
     pub last: Option<f64>,
+    /// When the event that is being handed on happened, in seconds on the clock of `frame`. Whoever hands events to
+    /// [`Component::event`] sets it first (a flick is told by it); left alone it is the time of the last frame.
+    pub clock: f64,
     /// 不要动画。
     pub still: bool,
     pub dpr: f64,
@@ -236,6 +241,7 @@ impl Engine {
             .last
             .map_or(1.0 / 60.0, |last| (now - last).min(1.0 / 30.0));
         self.last = Some(now);
+        self.clock = now;
         let still = self.still;
         let target = f64::from(u8::from(self.active && !still));
         self.pointer.mix += (target - self.pointer.mix) * (dt * 6.0).min(1.0);
