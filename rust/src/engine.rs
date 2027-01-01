@@ -60,6 +60,9 @@ pub struct View {
     pub inside: Option<Id>,
     /// Which dialog it is in, by any number: glass in different dialogs never melts together.
     pub dialog: Option<u32>,
+    /// Its host lets the pointer through (`pointer-events: none`): a press anywhere inside its body lights it, whatever
+    /// lies there and is pressed.
+    pub through: bool,
     /// Its host's `z-index`. Glass lies over glass with a lower one, then over glass with a lower id.
     pub stack: i32,
     /// How wide the host is laid out, where that is not whole px ([`Host::w`] is): see [`Host::of`].
@@ -108,6 +111,7 @@ impl View {
             stretched: None,
             inside: None,
             dialog: None,
+            through: false,
             stack: 0,
             wide: None,
             tall: None,
@@ -151,6 +155,17 @@ impl View {
         } else {
             1.0
         })
+    }
+
+    /// The middle of the host where it rests, as the original finds it (`restOf`): where it shows, less how far it is
+    /// pulled. It shows where its style says, which has three digits.
+    fn home(&self, host: &Host) -> [f64; 2] {
+        let [x, y] = host.middle();
+        if self.stretched.is_some() {
+            return [x, y];
+        }
+        let (shown, is) = (self.stretch, [self.pulled.x.x, self.pulled.y.x]);
+        [x + fixed(shown.x, 3) - is[0], y + fixed(shown.y, 3) - is[1]]
     }
 
     /// The host's size as it is laid out.
@@ -301,6 +316,13 @@ impl Engine {
         }
     }
 
+    /// A press that lands on no glass. (It lights glass that lets the pointer through, see [`View::through`], and what
+    /// the held pointer comes onto.)
+    pub fn miss(&mut self, at: [f64; 2]) {
+        self.pointer(at);
+        self.beam = Some((at, None));
+    }
+
     /// A press on `id`. `choice`: the size of the row, when it lands on a choice inside the glass.
     pub fn down(&mut self, id: Id, at: [f64; 2], choice: Option<[f64; 2]>) {
         self.pointer(at);
@@ -333,7 +355,7 @@ impl Engine {
             v.layer.pressed = true;
         }
         if v.pull && !still && choice.is_none() {
-            v.pulled.hold(at, host.middle(), [host.w, host.h]);
+            v.pulled.hold(at, v.home(&host), [host.w, host.h]);
             v.layer.held = true;
         }
         // (The bar of a Tab Bar takes its share of a press anywhere on it, whatever lies there.)
@@ -509,7 +531,7 @@ impl Engine {
                 v.stirs = v.layer.step(&v.make, &host, dt, still, v.visible);
                 waiting |= v.layer.waits();
             }
-            let (stretch, moving) = v.pulled.step(dt, still, host.middle(), [host.w, host.h]);
+            let (stretch, moving) = v.pulled.step(dt, still, v.home(&host), [host.w, host.h]);
             v.stretch = v.stretched.unwrap_or(stretch);
             v.stirs |= moving | v.light.step(dt, still) | v.flash.step(dt, still);
             running |= v.stirs;
@@ -542,11 +564,14 @@ impl Engine {
         for part in parts.iter_mut() {
             part.shape(self);
         }
+        // (Neighbours are handed each other's light before a press on this frame lights a glass: the original finds that
+        // out as it draws it.)
+        self.cohere();
         for (id, v) in &mut self.views {
             let Some(m) = &v.lens else { continue };
             v.light.home = m.screen;
-            if let Some((at, Some(over))) = self.beam
-                && over == *id
+            if let Some((at, over)) = self.beam
+                && (v.through || over == Some(*id))
                 && v.light_of.is_none()
                 && !v.disabled
             {
@@ -558,7 +583,6 @@ impl Engine {
                 running |= v.light.press_at(at, m);
             }
         }
-        self.cohere();
         if !running {
             self.last = None;
         }
