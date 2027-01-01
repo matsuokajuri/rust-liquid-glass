@@ -32,6 +32,8 @@ pub struct View {
     pub pull: bool,
     pub lens: Option<Lens>,
     pub near: Vec<Near>,
+    /// Whose they are: the picture of the page behind this glass leaves them out, as they are one body with it.
+    pub near_of: Vec<Id>,
     /// Only this part is drawn (`true`), or all but this part (`false`): the seam between a control
     /// and the surface it opens.
     pub cut: Option<(Rect, bool)>,
@@ -80,6 +82,7 @@ impl View {
             stretch: Stretch::default(),
             lens: None,
             near: Vec::new(),
+            near_of: Vec::new(),
             cut: None,
             light_of: None,
             disabled: false,
@@ -536,7 +539,7 @@ impl Engine {
             .filter(|(_, v)| v.make.swell)
             .filter_map(|(id, v)| Some((*id, Melt::of(v)?)))
             .collect();
-        let mut nears = Vec::new();
+        let mut nears: Vec<(Id, Vec<Near>, Vec<Id>)> = Vec::new();
         for (i, (id, a)) in pool.iter().enumerate() {
             let mut found: Vec<(f64, usize, f64, f64)> = Vec::new();
             for (j, (_, b)) in pool.iter().enumerate() {
@@ -552,19 +555,23 @@ impl Engine {
                 }
             }
             found.sort_by(|p, q| p.0.total_cmp(&q.0));
-            let near = found
+            let (near, of) = found
                 .iter()
                 .take(NEAR)
-                .map(|&(_, j, k, join)| self.near(a, *id, &pool[j].1, pool[j].0, k, join))
-                .collect();
-            nears.push((*id, near));
+                .map(|&(_, j, k, join)| {
+                    let (of, b) = &pool[j];
+                    (self.near(a, *id, b, *of, k, join), *of)
+                })
+                .unzip();
+            nears.push((*id, near, of));
         }
         for v in self.views.values_mut() {
             v.near.clear();
+            v.near_of.clear();
         }
-        for (id, near) in nears {
+        for (id, near, of) in nears {
             if let Some(v) = self.views.get_mut(&id) {
-                v.near = near;
+                (v.near, v.near_of) = (near, of);
             }
         }
     }

@@ -217,6 +217,9 @@ pub struct Lens {
     /// Stretched on the page each way besides `scale` (a canvas inside a host under CSS `scale: sx sy`): a point `q` of the
     /// canvas is at `screen + scale * stretched * (q - [cx, cy])`. 1 and 1 for everything but the Tab Bar's lens.
     pub stretched: [f64; 2],
+    /// How far the middle of the canvas is from `screen`, in CSS px. A host whose width is no whole number (one as wide
+    /// as its words) has a canvas as wide as `offsetWidth`, rounded, that begins where the host does.
+    pub aside: [f64; 2],
 }
 
 pub const DESIGN_HEIGHT: f64 = 120.0;
