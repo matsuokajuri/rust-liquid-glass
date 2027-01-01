@@ -619,9 +619,13 @@ impl GlassInput {
                 blur,
                 ..Group::default()
             };
-            scene.group(how, |s| {
-                s.fill(r, r.h / 2.0, fill);
-                m.words.paint([r.x + 14.0, r.y + 6.0], color, s);
+            // (No glass sees it: it hangs from a line without height, and the original's walk of the page does not go
+            // into a box that is empty.)
+            scene.within(Owner::Skip, |s| {
+                s.group(how, |s| {
+                    s.fill(r, r.h / 2.0, fill);
+                    m.words.paint([r.x + 14.0, r.y + 6.0], color, s);
+                });
             });
         }
     }
