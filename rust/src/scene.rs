@@ -118,6 +118,9 @@ pub enum Paint {
 /// A picture the caller has given the painter ([`crate::painter::Painter::picture`]): an image, an icon, a run of text.
 pub type PictureId = u32;
 
+/// A closed outline: its points in turn, curves cut into short lines. Filled non-zero.
+pub type Outline = Rc<[[f64; 2]]>;
+
 /// How a group of items is put on the page, all of it at once (CSS `transform`, `opacity`, `filter`, `overflow`, `mask`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Group {
@@ -129,6 +132,8 @@ pub struct Group {
     pub saturate: f64,
     /// Nothing shows outside it. In the group's own px.
     pub clip: Option<(Rect, Corners)>,
+    /// `clip-path: path()`, in the group's own px.
+    pub path: Option<Outline>,
     /// `mask-image` over this box: only its alpha counts.
     pub mask: Option<(Rect, Paint)>,
 }
@@ -142,6 +147,7 @@ impl Default for Group {
             brightness: 1.0,
             saturate: 1.0,
             clip: None,
+            path: None,
             mask: None,
         }
     }
@@ -168,6 +174,12 @@ pub enum Item {
     Picture(PictureId, Rect),
     /// A picture's alpha, in one colour: an icon or a run of text in `currentColor`.
     Ink(PictureId, Rect, Rgba),
+    /// An open line through these points, with round caps and joins (an SVG or Canvas2D stroke).
+    Stroke {
+        points: Vec<[f64; 2]>,
+        width: f64,
+        color: Rgba,
+    },
     /// What the glass of this view draws. What was painted before it is what it bends.
     Glass(Id),
     /// Everything up to the matching `Close` is put on the page as a [`Group`].
