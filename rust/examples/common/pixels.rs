@@ -7,7 +7,7 @@
 
 use liquid_glass::engine::Engine;
 use liquid_glass::painter::{Frame, Painter};
-use liquid_glass::scene::{Item, PictureId, Rect, Scene};
+use liquid_glass::scene::{Item, Paint, PictureId, Rect, Scene, hex};
 
 use crate::gpu::{Gpu, load, save};
 
@@ -20,6 +20,7 @@ pub struct Shots {
     pub painter: Painter,
     pub folder: String,
     behind: PictureId,
+    stage: Option<Vec<Item>>,
     size: [u32; 2],
     dpr: f64,
     /// Words and icons are left out on both sides.
@@ -30,6 +31,26 @@ pub struct Shots {
     pub around: Vec<Rect>,
     found: Vec<Found>,
     last: Vec<u8>,
+}
+
+/// The shapes of the page, where the recording's folder says what they are: `behind.json` beside `behind.png`, a list of
+/// `[x, y, width, height, corners, "#rrggbb"]` on the colour the picture has in its corner. Glass pictures the page smaller
+/// than it is, and a shape has another edge then than a picture of one.
+fn shapes(folder: &str, name: &str, size: [u32; 2], rgba: &[u8], dpr: f64) -> Option<Vec<Item>> {
+    let stem = name.strip_suffix(".png")?;
+    let told = std::fs::read(format!("{folder}/{stem}.json")).ok()?;
+    let told: Vec<(f64, f64, f64, f64, f64, String)> = serde_json::from_slice(&told).ok()?;
+    let [w, h] = size.map(|v| f64::from(v) / dpr);
+    let ground = [0, 1, 2].map(|i| u32::from(rgba[i]));
+    let ground = ground[0] << 16 | ground[1] << 8 | ground[2];
+    let of =
+        |r: Rect, round: f64, color: u32| Item::Fill(r, [round; 4], Paint::Flat(hex(color, 1.0)));
+    let all = [of(Rect::new(0.0, 0.0, w, h), 0.0, ground)];
+    let told = told.iter().filter_map(|(x, y, w, h, round, color)| {
+        let color = u32::from_str_radix(color.strip_prefix('#')?, 16).ok()?;
+        Some(of(Rect::new(*x, *y, *w, *h), *round, color))
+    });
+    Some(all.into_iter().chain(told).collect())
 }
 
 /// What came out of one picture: the mean and the largest difference of its channels around the glass (of 255), and how
@@ -50,11 +71,13 @@ impl Shots {
         let mut painter = Painter::new(&gpu.device, &gpu.queue);
         let (size, rgba) = load(&format!("{folder}/behind.png"));
         let behind = painter.picture(size, &rgba);
+        let stage = shapes(&folder, "behind.png", size, &rgba, dpr);
         Some(Self {
             gpu,
             painter,
             folder,
             behind,
+            stage,
             size,
             dpr,
             bare: true,
@@ -69,6 +92,7 @@ impl Shots {
     pub fn page(&mut self, name: &str) {
         let (size, rgba) = load(&format!("{}/{name}", self.folder));
         self.behind = self.painter.picture(size, &rgba);
+        self.stage = shapes(&self.folder, name, size, &rgba, self.dpr);
     }
 
     /// A picture of one colour, for a scene to paint with.
@@ -99,7 +123,10 @@ impl Shots {
             f64::from(self.size[0]) / self.dpr,
             f64::from(self.size[1]) / self.dpr,
         );
-        scene.items.insert(0, Item::Picture(self.behind, all));
+        match &self.stage {
+            Some(stage) => drop(scene.items.splice(0..0, stage.iter().cloned())),
+            None => scene.items.insert(0, Item::Picture(self.behind, all)),
+        }
         // (A browser whose dpr is emulated puts its boxes on whole CSS px.)
         let frame = Frame {
             scene: &scene,

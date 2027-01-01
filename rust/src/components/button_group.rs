@@ -257,7 +257,7 @@ impl GroupItem {
                 }
             }
             if ring {
-                s.ring(at, at.h / 2.0, 2.0, RING);
+                s.within(Owner::Skip, |s| s.ring(at, at.h / 2.0, 2.0, RING));
             }
         });
     }

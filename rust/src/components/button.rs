@@ -248,10 +248,11 @@ impl Placed {
     }
 }
 
-/// The ring round a host that has the keyboard's focus: `outline: 2px solid; outline-offset: 2px`.
+/// The ring round a host that has the keyboard's focus: `outline: 2px solid; outline-offset: 2px`. Glass beside it does not
+/// have it in its picture of the page.
 pub(crate) fn ring(at: Rect, corners: f64, scene: &mut Scene) {
     let r = corners.min(at.w / 2.0).min(at.h / 2.0);
-    scene.line(at.grown(4.0), r + 4.0, 2.0, RING);
+    scene.within(Owner::Skip, |s| s.line(at.grown(4.0), r + 4.0, 2.0, RING));
 }
 
 /// The same on a host that is `carried`: the browser has painted it on a layer of its own, as it has a canvas over it.
