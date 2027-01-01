@@ -34,6 +34,11 @@ pub struct View {
     pub near: Vec<Near>,
     /// Whose they are: the picture of the page behind this glass leaves them out, as they are one body with it.
     pub near_of: Vec<Id>,
+    /// It moved or its light changed on this frame by itself, and not because of its neighbours or the pointer.
+    pub stirs: bool,
+    /// How often its sizes and colours have been read again (`dirty` of the original): the pointer came or went, or its
+    /// host became another one. What its rim mirrors is then pictured again.
+    pub read: u32,
     /// Only this part is drawn (`true`), or all but this part (`false`): the seam between a control
     /// and the surface it opens.
     pub cut: Option<(Rect, bool)>,
@@ -87,6 +92,8 @@ impl View {
             lens: None,
             near: Vec::new(),
             near_of: Vec::new(),
+            stirs: false,
+            read: 0,
             cut: None,
             light_of: None,
             disabled: false,
@@ -167,6 +174,9 @@ pub struct Engine {
     pub tabs: BTreeMap<Id, Tabs>,
     pointer: Pointer,
     active: bool,
+    /// It has moved since the last frame, and whether it had before this one, or its light came or went on it.
+    moved: bool,
+    relit: bool,
     /// The pointer that is held: where it is and which glass it pressed.
     beam: Option<([f64; 2], Option<Id>)>,
     /// A press on what has no glass of its own lights the glass around it (a dialog, a card).
@@ -186,7 +196,7 @@ pub struct Engine {
 impl Engine {
     pub fn pointer(&mut self, at: [f64; 2]) {
         (self.pointer.x, self.pointer.y) = (at[0], at[1]);
-        self.active = true;
+        (self.active, self.moved) = (true, true);
         for v in self.views.values_mut() {
             v.pulled.move_to(at);
         }
@@ -198,6 +208,16 @@ impl Engine {
     /// Where the pointer is.
     pub fn pointing(&self) -> [f64; 2] {
         [self.pointer.x, self.pointer.y]
+    }
+
+    /// The pointer is over the page.
+    pub fn points(&self) -> bool {
+        self.active
+    }
+
+    /// Its light is another one on this frame: every glass it falls on is drawn again.
+    pub fn relit(&self) -> bool {
+        self.relit
     }
 
     /// How much the rim light leans to the pointer.
@@ -225,6 +245,7 @@ impl Engine {
             .filter(|v| v.make.swell && !v.disabled)
         {
             v.layer.hovered = true;
+            v.read = v.read.wrapping_add(1);
         }
         // A held pointer that comes onto other glass lights that too.
         if let Some((_, over)) = &mut self.beam {
@@ -237,6 +258,7 @@ impl Engine {
             (p.hovered, p.pressed) = (false, false);
         }
         if let Some(v) = self.views.get_mut(&id) {
+            v.read = v.read.wrapping_add(u32::from(v.make.swell));
             v.layer.hovered = false;
             v.layer.pressed = false;
             if let Some((_, over)) = &mut self.beam
@@ -409,10 +431,12 @@ impl Engine {
         self.clock = now;
         let still = self.still;
         let target = f64::from(u8::from(self.active && !still));
+        let before = self.pointer.mix;
         self.pointer.mix += (target - self.pointer.mix) * (dt * 6.0).min(1.0);
         if (self.pointer.mix - target).abs() < 0.002 {
             self.pointer.mix = target;
         }
+        self.relit = std::mem::take(&mut self.moved) || self.pointer.mix != before;
         let mut running = self.pointer.mix != target;
         let mut waiting = false;
         for part in parts.iter_mut() {
@@ -446,14 +470,16 @@ impl Engine {
         }
         for v in self.views.values_mut() {
             let Some(host) = v.host else { continue };
+            v.stirs = false;
             if v.own {
                 v.layer.at(now);
-                running |= v.layer.step(&v.make, &host, dt, still, v.visible);
+                v.stirs = v.layer.step(&v.make, &host, dt, still, v.visible);
                 waiting |= v.layer.waits();
             }
             let (stretch, moving) = v.pulled.step(dt, still, host.middle(), [host.w, host.h]);
             v.stretch = v.stretched.unwrap_or(stretch);
-            running |= moving | v.light.step(dt, still) | v.flash.step(dt, still);
+            v.stirs |= moving | v.light.step(dt, still) | v.flash.step(dt, still);
+            running |= v.stirs;
         }
         for v in self.views.values_mut().filter(|v| v.own) {
             let Some(host) = v.host.filter(|_| v.visible) else {

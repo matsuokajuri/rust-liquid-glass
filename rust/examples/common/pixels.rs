@@ -25,6 +25,7 @@ pub struct Shots {
     /// Words and icons are left out on both sides.
     pub bare: bool,
     found: Vec<Found>,
+    last: Vec<u8>,
 }
 
 /// What came out of one picture: the mean and the largest difference of its channels around the glass (of 255), and how
@@ -54,6 +55,7 @@ impl Shots {
             dpr,
             bare: true,
             found: Vec::new(),
+            last: Vec::new(),
         })
     }
 
@@ -89,6 +91,21 @@ impl Shots {
             grid: 1.0,
         };
         self.painter.paint_page(&frame);
+        // BEHIND=5: what the glass with this number bends, each time it is another picture.
+        if let Some(id) = std::env::var("BEHIND").ok().and_then(|v| v.parse().ok())
+            && let Some(back) = self.painter.behind(id)
+        {
+            let (size, rgba) = self.gpu.read(back);
+            if rgba != self.last {
+                let _ = std::fs::create_dir_all(format!("{}/back", self.folder));
+                save(
+                    &format!("{}/back/{id}-{:05.0}.png", self.folder, now * 1000.0),
+                    size,
+                    &rgba,
+                );
+                self.last = rgba;
+            }
+        }
         let Some(name) = shot else { return };
         let (size, ours) = self.gpu.read(self.painter.page().expect("a page"));
         let (theirs_size, theirs) = load(&format!("{}/{name}", self.folder));
