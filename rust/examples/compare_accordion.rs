@@ -2,7 +2,8 @@
 //! the same pointer and keys at the same times, then the shader's parameters of every draw and the
 //! boxes, opacities, transforms and blurs of every element, side by side.
 //!
-//! `cargo run --example compare_accordion -- recording.json …` (`show` prints the first differences)
+//! `cargo run --example compare_accordion -- recording.json …` (`show` prints the first differences;
+//! `one.json+two.json` goes on with the second where the first ended)
 //!
 //! Beside what `common` reads, the log has `css` (element, what the browser computes for it; only when that
 //! changed), `gone` (kind, how many of it are left) and `shown` (the frame is over; the text of what has the focus).
@@ -98,7 +99,20 @@ fn main() {
     let show = std::env::args().any(|a| a == "show");
     for path in std::env::args().skip(1).filter(|a| a != "show") {
         println!("── {path}");
-        replay(&Trace::load(&path), path.contains("quick"), show);
+        let mut parts = path.split('+').map(Trace::load);
+        let Some(mut trace) = parts.next() else {
+            continue;
+        };
+        for mut next in parts {
+            trace.owner.append(&mut next.owner);
+            if let (Some(log), Some(more)) = (
+                trace.told["log"].as_array_mut(),
+                next.told["log"].as_array_mut(),
+            ) {
+                log.append(more);
+            }
+        }
+        replay(&trace, path.contains("quick"), show);
     }
 }
 
@@ -311,7 +325,12 @@ fn replay(trace: &Trace, quick: bool, show: bool) {
                 let same = if ours.is_empty() {
                     name.len() > 30 && !name.starts_with("The ")
                 } else {
-                    let short = |s: &str| s.chars().take(5).collect::<String>();
+                    // (A card is called by its name and a full stop.)
+                    let short = |s: &str| {
+                        s.chars()
+                            .take_while(|c| c.is_alphanumeric())
+                            .collect::<String>()
+                    };
                     short(name) == short(ours)
                 };
                 styles.same(

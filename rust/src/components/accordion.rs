@@ -390,7 +390,8 @@ impl Spring {
         if self.rests() {
             return false;
         }
-        let slices = (dt / 0.000_25).ceil().clamp(1.0, 4000.0);
+        // (Less a little: the original counts in ms, and a difference of times in seconds is a hair off.)
+        let slices = (dt / 0.000_25 - 1e-6).ceil().clamp(1.0, 4000.0);
         let h = dt / slices;
         for _ in 0..slices as u32 {
             self.v += (-stiffness * (self.x - self.to) - damping * self.v) * h;
