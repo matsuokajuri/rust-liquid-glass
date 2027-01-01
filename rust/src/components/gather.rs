@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt as _;
 
-use crate::scene::{Item, Matrix, Own, Rect, Scene};
+use crate::scene::{Group, Item, Matrix, Own, Rect, Scene, Sheet};
 use crate::spring::unit;
 
 /// The lean and the ripple. `span` is the length the field is measured by, in CSS px (glimm: the
@@ -81,7 +81,8 @@ pub const GATHER: Numbers = Numbers {
 /// the page is held (seconds). A field that is still is pictured once.
 const RETAKE: f64 = 0.12;
 
-/// How long after a lean the field keeps its picture, in case another comes (seconds).
+/// How long after a lean the original keeps what it drew with, in case another comes (seconds). The painter keeps the
+/// picture here, for as long as the run does.
 pub const REST: f64 = 10.0;
 
 /// The furthest a lean goes: twice the gather's own. Past 1 the page is drawn in harder than a
@@ -159,7 +160,6 @@ enum Plan {
     Lean { frame: Frame, fixed: bool },
 }
 
-#[derive(Clone, Debug)]
 struct Run {
     id: RunId,
     began: f64,
@@ -168,9 +168,9 @@ struct Run {
     reach: f64,
     plan: Plan,
     gather: f64,
-    /// The field on the page, and how large its picture is.
+    /// The field on the page, and how many texels of its picture a CSS px is.
     at: Rect,
-    size: [u32; 2],
+    dpr: f64,
     window: [f64; 2],
     keep: Option<Keep>,
     soft: f64,
@@ -178,7 +178,7 @@ struct Run {
     pull: f64,
     fades: f64,
     haze: f64,
-    picture: u64,
+    picture: Rc<Sheet>,
     taken: f64,
     /// How far out of the point this frame shows anything (CSS px).
     far: f64,
@@ -267,10 +267,6 @@ pub struct Gather {
     pub moving: bool,
     run: Option<Run>,
     ids: u64,
-    pictures: u64,
-    /// How many are on the page that may lean it at any moment ([`Gather::hold`]).
-    held: u32,
-    ended: Option<f64>,
     field: Arc<Mutex<Option<Field>>>,
 }
 
@@ -281,9 +277,6 @@ impl Default for Gather {
             moving: false,
             run: None,
             ids: 0,
-            pictures: 0,
-            held: 0,
-            ended: None,
             field: Arc::default(),
         }
     }
@@ -336,7 +329,7 @@ impl Gather {
         let scale = (span / 600.0).clamp(0.25, 1.0);
         let haze = options.haze.unwrap_or(n.haze);
         self.ids += 1;
-        self.pictures += 1;
+        let at = Rect::new(left, top, w, h);
         let mut run = Run {
             id: RunId(self.ids),
             began: page.now,
@@ -344,15 +337,15 @@ impl Gather {
             reach,
             plan,
             gather: from,
-            at: Rect::new(left, top, w, h),
-            size: [w, h].map(|v| ((v * dpr).round() as u32).max(1)),
+            at,
+            dpr,
             window: page.window,
             keep: None,
             soft: options.soft.max(0.0),
             pull: n.pull,
             fades: n.falloff * span,
             haze: haze * scale,
-            picture: self.pictures,
+            picture: picture_of(at, dpr),
             taken: page.now,
             far: 0.0,
             uniforms: FieldUniforms {
@@ -435,36 +428,17 @@ impl Gather {
     /// Something that was missing from the picture is there now: it is taken again.
     pub fn take_again(&mut self) {
         if let Some(run) = self.run.as_mut().filter(|run| !run.fixed()) {
-            self.pictures += 1;
-            run.picture = self.pictures;
+            run.picture = picture_of(run.at, run.dpr);
         }
-    }
-
-    /// Keeps the picture's texture for as long as something that may lean the page is on it, until `hold(false)`.
-    pub fn hold(&mut self, on: bool) {
-        self.held = if on {
-            self.held.saturating_add(1)
-        } else {
-            self.held.saturating_sub(1)
-        };
     }
 
     /// One frame, at `now` (seconds); true while a run is on the page. `window`: the page's size, and a new one ends the run.
     pub fn step(&mut self, now: f64, window: [f64; 2]) -> bool {
         let n = self.numbers;
-        let (moving, pictures) = (self.moving, &mut self.pictures);
         if let Some(run) = &mut self.run
-            && (run.window != window || !run.step(now, &n, moving, pictures))
+            && (run.window != window || !run.step(now, &n, self.moving))
         {
             self.run = None;
-        }
-        if self.run.is_some() || self.held > 0 {
-            self.ended = None;
-        } else if now - *self.ended.get_or_insert(now) >= REST {
-            // The picture is as large as what a lean covers, and nobody sees it once it has ended.
-            if let Some(field) = &mut *self.field.lock().unwrap_or_else(PoisonError::into_inner) {
-                field.picture = None;
-            }
         }
         self.run.is_some()
     }
@@ -482,9 +456,8 @@ impl Gather {
         self.run.as_ref().map(|run| run.at)
     }
 
-    /// Paints the field of this run, over the page and under what opens over the page. What has been painted
-    /// before it is what it leans, so this is called on every frame of the run, also where nothing shows yet:
-    /// its picture of the page is taken on the first.
+    /// Paints the field of this run, over the page and under what opens over the page. Called on every frame of the
+    /// run, also where nothing shows yet: its picture of the page is taken on the first.
     pub fn paint(&self, id: RunId, scene: &mut Scene) {
         let Some(run) = self.run.as_ref().filter(|run| run.id == id) else {
             return;
@@ -492,8 +465,7 @@ impl Gather {
         scene.items.push(Item::Own(Rc::new(Shown {
             field: Arc::clone(&self.field),
             at: run.at,
-            size: run.size,
-            picture: run.picture,
+            picture: Rc::clone(&run.picture),
             far: run.far,
             uniforms: run.uniforms,
         })));
@@ -506,6 +478,22 @@ impl Gather {
             *field = Some(Field::new(gpu, format));
         }
     }
+}
+
+/// The picture of the page under the field, painted as the glass has its own (dom-snapshot.ts).
+fn picture_of(at: Rect, dpr: f64) -> Rc<Sheet> {
+    let mut scene = Scene::default();
+    let there = Group {
+        matrix: Matrix::shift(-at.x, -at.y),
+        ..Group::default()
+    };
+    scene.group(there, |s| s.items.push(Item::Page(1.0)));
+    Rc::new(Sheet {
+        size: [at.w, at.h].map(|v| ((v * dpr).round() as u32).max(1)),
+        scale: dpr,
+        version: 0,
+        items: scene.items,
+    })
 }
 
 impl Run {
@@ -530,12 +518,11 @@ impl Run {
         u.uKeepSoft = (self.soft * keep.drawn) as f32;
     }
 
-    fn step(&mut self, now: f64, n: &Numbers, moving: bool, pictures: &mut u64) -> bool {
+    fn step(&mut self, now: f64, n: &Numbers, moving: bool) -> bool {
         if !self.fixed() && now - self.taken >= RETAKE - 1e-9 {
             self.taken = now;
             if moving {
-                *pictures += 1;
-                self.picture = *pictures;
+                self.picture = picture_of(self.at, self.dpr);
             }
         }
         let Some(page) = self.frame(now - self.began, n) else {
@@ -601,18 +588,6 @@ struct Field {
     format: wgpu::TextureFormat,
     smooth: wgpu::Sampler,
     draw: wgpu::RenderPipeline,
-    copy: wgpu::RenderPipeline,
-    /// Which picture of the page is in the texture, and its levels.
-    picture: Option<(u64, wgpu::Texture)>,
-}
-
-/// One level of the picture.
-fn level(texture: &wgpu::Texture, base_mip_level: u32, count: Option<u32>) -> wgpu::TextureView {
-    texture.create_view(&wgpu::TextureViewDescriptor {
-        base_mip_level,
-        mip_level_count: count,
-        ..Default::default()
-    })
 }
 
 impl Field {
@@ -621,33 +596,31 @@ impl Field {
             label: Some("gather"),
             source: wgpu::ShaderSource::Wgsl(include_str!("gather.wgsl").into()),
         });
-        let pipeline = |entry: &str, format, blend| {
-            gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("gather"),
-                layout: None,
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
+        let draw = gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("gather"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         Self {
             gpu: gpu.clone(),
             format,
@@ -657,13 +630,7 @@ impl Field {
                 mipmap_filter: wgpu::MipmapFilterMode::Linear,
                 ..Default::default()
             }),
-            draw: pipeline(
-                "fs",
-                format,
-                Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-            ),
-            copy: pipeline("copy", PICTURE, None),
-            picture: None,
+            draw,
         }
     }
 
@@ -671,26 +638,24 @@ impl Field {
         self.gpu == *gpu && self.format == format
     }
 
-    /// One pass over `to`, reading `from`.
-    fn pass(
+    fn draw(
         &self,
         on: &mut wgpu::CommandEncoder,
-        pipeline: &wgpu::RenderPipeline,
-        uniforms: &[u8],
-        from: &wgpu::TextureView,
+        uniforms: &FieldUniforms,
+        picture: &wgpu::TextureView,
         to: &wgpu::TextureView,
-        scissor: Option<[u32; 4]>,
+        [x, y, w, h]: [u32; 4],
     ) {
         let buffer = self
             .gpu
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("gather"),
-                contents: uniforms,
+                contents: bytemuck::bytes_of(uniforms),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
         let bind = self.gpu.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("gather"),
-            layout: &pipeline.get_bind_group_layout(0),
+            layout: &self.draw.get_bind_group_layout(0),
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -702,7 +667,7 @@ impl Field {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::TextureView(from),
+                    resource: wgpu::BindingResource::TextureView(picture),
                 },
             ],
         });
@@ -713,10 +678,7 @@ impl Field {
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: match scissor {
-                        Some(_) => wgpu::LoadOp::Load,
-                        None => wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    },
+                    load: wgpu::LoadOp::Load,
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -725,88 +687,36 @@ impl Field {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        if let Some([x, y, w, h]) = scissor {
-            pass.set_scissor_rect(x, y, w, h);
-        }
-        pass.set_pipeline(pipeline);
+        pass.set_scissor_rect(x, y, w, h);
+        pass.set_pipeline(&self.draw);
         pass.set_bind_group(0, &bind, &[]);
         pass.draw(0..3, 0..1);
     }
-
-    /// Takes the picture of the page, and makes every smaller level of it from the one before, each half of it
-    /// rounded down, as WebGL's `generateMipmap` has them.
-    fn take(
-        &mut self,
-        on: &mut wgpu::CommandEncoder,
-        page: &wgpu::TextureView,
-        part: [f64; 4],
-        size: [u32; 2],
-        picture: u64,
-    ) {
-        let old = self.picture.take().map(|(_, texture)| texture);
-        let fits = |t: &wgpu::Texture| [t.width(), t.height()] == size;
-        let texture = old.filter(fits).unwrap_or_else(|| {
-            self.gpu.create_texture(&wgpu::TextureDescriptor {
-                label: Some("the page, leaning"),
-                size: wgpu::Extent3d {
-                    width: size[0],
-                    height: size[1],
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: size[0].max(size[1]).ilog2() + 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: PICTURE,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })
-        });
-        for i in 0..texture.mip_level_count() {
-            let (from, part) = match i.checked_sub(1) {
-                None => (page.clone(), part),
-                Some(before) => (level(&texture, before, Some(1)), [0.0, 0.0, 1.0, 1.0]),
-            };
-            let [w, h] = size.map(|v| f64::from((v >> i).max(1)));
-            let uniforms = [f(part), f([w, h, 0.0, 0.0])];
-            let to = level(&texture, i, Some(1));
-            self.pass(
-                on,
-                &self.copy,
-                bytemuck::cast_slice(&uniforms),
-                &from,
-                &to,
-                None,
-            );
-        }
-        self.picture = Some((picture, texture));
-    }
 }
-
-/// The picture is stored as the original stores its own.
-const PICTURE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// One frame of the field, as it stands in a [`Scene`].
 struct Shown {
     field: Arc<Mutex<Option<Field>>>,
     at: Rect,
-    size: [u32; 2],
-    picture: u64,
+    picture: Rc<Sheet>,
     far: f64,
     uniforms: FieldUniforms,
 }
 
 impl Own for Shown {
+    fn pictures(&self) -> Vec<Rc<Sheet>> {
+        vec![Rc::clone(&self.picture)]
+    }
     fn draw(
         &self,
         gpu: &wgpu::Device,
         _queue: &wgpu::Queue,
         pass: &mut wgpu::CommandEncoder,
         page: &wgpu::TextureView,
-        behind: &wgpu::TextureView,
+        _behind: &wgpu::TextureView,
         matrix: Matrix,
         size: [u32; 2],
-        _pictures: &[wgpu::TextureView],
+        pictures: &[wgpu::TextureView],
     ) {
         let mut held = self.field.lock().unwrap_or_else(PoisonError::into_inner);
         let format = page.texture().format();
@@ -822,15 +732,6 @@ impl Own for Shown {
         let shown = [x1 - x0, y1 - y0];
         if !(shown[0] >= 1.0 && shown[1] >= 1.0) || size.contains(&0) {
             return;
-        }
-        if field
-            .picture
-            .as_ref()
-            .is_none_or(|(held, _)| *held != self.picture)
-        {
-            let [w, h] = size.map(f64::from);
-            let part = [x0 / w, y0 / h, shown[0] / w, shown[1] / h];
-            field.take(pass, behind, part, self.size, self.picture);
         }
         if self.far <= 0.0 {
             return;
@@ -861,18 +762,9 @@ impl Own for Shown {
             }
             (scissor[i], scissor[i + 2]) = (low, high - low);
         }
-        let Some((_, texture)) = &field.picture else {
-            return;
-        };
-        let picture = level(texture, 0, None);
-        field.pass(
-            pass,
-            &field.draw,
-            bytemuck::bytes_of(&uniforms),
-            &picture,
-            page,
-            Some(scissor),
-        );
+        if let [picture] = pictures {
+            field.draw(pass, &uniforms, picture, page, scissor);
+        }
     }
 }
 

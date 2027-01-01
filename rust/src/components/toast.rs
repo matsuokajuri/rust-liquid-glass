@@ -39,6 +39,8 @@ const CORNERS: f64 = 22.0;
 const EDGE: f64 = 1.0;
 const PAD: [f64; 3] = [16.0, 12.0, 12.0];
 const BETWEEN: f64 = 12.0;
+/// The icons of the header's buttons: a small GlassButton has its icons 14 px large, whatever their own class says.
+const ICON: f64 = 14.0;
 /// How long after a toast is shown the page begins to lean in for it: by then a toast that was only
 /// passing through has gone.
 const LEAD: f64 = 0.048;
@@ -905,6 +907,12 @@ impl Toaster {
         self.panes.iter().map(place).collect()
     }
 
+    /// The view of a toast's glass (0: it is not on the page).
+    pub fn view_of(&self, id: ToastId) -> Id {
+        let p = self.panes.iter().find(|p| p.id == id);
+        p.map_or(0, |p| p.view)
+    }
+
     /// What is in a toast: its mark, its text, its cancel and its action, in the toast's own place.
     fn parts(&self, p: &Pane, at: Rect) -> Parts {
         let inner = at.grown(-EDGE);
@@ -1424,7 +1432,7 @@ impl Toaster {
             // (The icons are this component's own lines: these runs have a size and no picture.)
             let face = |w: &Words, shown| {
                 let icon = Words {
-                    size: [12.0; 2],
+                    size: [ICON; 2],
                     ..Words::default()
                 };
                 Reveal::new(w.clone(), icon, false, 0.0, shown)
@@ -1856,8 +1864,8 @@ impl Toaster {
                     s.group(how, |s| {
                         face.paint(at, color, s);
                         if shut.opacity > 0.0 {
-                            let at = [at[0], at[1] + (tall - 12.0) / 2.0];
-                            s.group(shut, |s| icon.paint(at, 12.0, color, s));
+                            let at = [at[0], at[1] + (tall - ICON) / 2.0];
+                            s.group(shut, |s| icon.paint(at, ICON, color, s));
                         }
                         if self.by_key && self.focus == Some(spot) {
                             ring(r, 16.0, s);
@@ -1908,7 +1916,7 @@ fn haze_layers(
     cut: [f64; 2],
     at: Rect,
     clear: f64,
-) -> Vec<(f64, Option<Paint>)> {
+) -> Vec<(f64, Vec<Paint>)> {
     let n = haze.layers.round().max(1.0);
     // (1² + 2² + … + n²: layer k is k times as blurred as the first.)
     let squares = (n * (n + 1.0) * (2.0 * n + 1.0)) / 6.0;
@@ -1930,8 +1938,11 @@ fn haze_layers(
             let i = i as f64;
             let across = mask(90.0, at.w, [haze.ramp_x; 2], cut, i, clear);
             let down = [haze.ramp_top, haze.ramp_bottom];
-            let _down = mask(180.0, at.h, down, [0.0; 2], i, 1.0);
-            (fixed((most * (i + 1.0)) / squares.sqrt(), 2), Some(across))
+            let down = mask(180.0, at.h, down, [0.0; 2], i, 1.0);
+            (
+                fixed((most * (i + 1.0)) / squares.sqrt(), 2),
+                vec![across, down],
+            )
         })
         .collect()
 }
