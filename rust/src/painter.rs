@@ -348,6 +348,27 @@ fn grown(m: &Matrix) -> f64 {
     (a * d - b * c).abs().sqrt()
 }
 
+/// Whether the one box lies in the other.
+fn holds(of: &Rect, on: &Rect) -> bool {
+    on.x >= of.x - 1e-6
+        && on.y >= of.y - 1e-6
+        && on.right() <= of.right() + 1e-6
+        && on.bottom() <= of.bottom() + 1e-6
+}
+
+/// Into how many chords Skia cuts each round corner of a box on a canvas: Wang's formula for the conic that a quarter
+/// of a circle is, to a quarter of a px, and then the next power of two. 0: it has none.
+fn canvas_chords(corners: [f64; 4], m: &Matrix) -> f32 {
+    let radius = corners.into_iter().fold(0.0, f64::max) * grown(m);
+    if radius <= 0.0 {
+        return 0.0;
+    }
+    let apart = std::f64::consts::SQRT_2;
+    let far = (4.0 * radius / apart - 1.0).max(0.0) * (2.0 - apart);
+    let n = ((4.0 * radius + far) / (2.0 * apart)).sqrt();
+    n.log2().ceil().clamp(0.0, 5.0).exp2() as f32
+}
+
 /// What a list is being painted for.
 #[derive(Clone, Copy)]
 struct Walk<'a> {
@@ -1140,15 +1161,10 @@ impl Painter {
             .collect();
         self.small.truncate(all.len());
         for (i, s) in all.into_iter().enumerate() {
-            let size = [s.at.w, s.at.h].map(|v| (v * f.dpr).round().max(1.0) as u32);
-            let to = Matrix([
-                f64::from(size[0]) / s.at.w,
-                0.0,
-                0.0,
-                f64::from(size[1]) / s.at.h,
-                0.0,
-                0.0,
-            ]);
+            // (Its canvas has whole px and no more than 2 to a CSS px; what is painted on it keeps to the scale.)
+            let size = s.uniforms.uSize.map(|v| v.clamp(1.0, 8192.0) as u32);
+            let scale = f.dpr.min(2.0);
+            let to = Matrix([scale, 0.0, 0.0, scale, 0.0, 0.0]);
             let mark = self.book.mark();
             self.seen = Default::default();
             let mut sides = [self.blank.view.clone(), self.blank.view.clone()];
@@ -1240,7 +1256,36 @@ impl Painter {
                         i += 1;
                         continue;
                     }
-                    self.fill(&of, *corners, paint, &place, layer);
+                    // On a canvas, one right on top of another.
+                    if let (
+                        false,
+                        Paint::Flat(under),
+                        Some(Item::Fill(on, round, Paint::Flat(over))),
+                    ) = (w.page, paint, items.get(i))
+                        && *corners != [0.0; 4]
+                        && *round != [0.0; 4]
+                        && holds(&of, on)
+                    {
+                        let at = self.note(&[
+                            small([on.x, on.y, on.w, on.h]),
+                            small(fitted(on, *round)),
+                            premultiplied(*over, 1.0),
+                        ]);
+                        let corners = fitted(&of, *corners);
+                        let cut = canvas_chords(corners, &place.matrix);
+                        let it = self.shape(
+                            0,
+                            &of,
+                            corners,
+                            premultiplied(*under, 1.0),
+                            [cut, at, 0.0, 0.0],
+                            [0.0, place.opacity as f32],
+                        );
+                        self.put(it, &around(&place.matrix, &of), &place, layer, None);
+                        i += 1;
+                        continue;
+                    }
+                    self.fill(&of, *corners, paint, &place, layer, !w.page);
                 }
                 Item::Line(r, corners, width, color) => {
                     let r = snap(r);
@@ -1275,7 +1320,7 @@ impl Painter {
                     let cast = Rect::new(of.x + by[0], of.y + by[1], of.w, of.h).grown(grow);
                     if cast.w <= 0.0 || cast.h <= 0.0 {
                         if *inset {
-                            self.fill(&of, corners, &Paint::Flat(*color), &place, layer);
+                            self.fill(&of, corners, &Paint::Flat(*color), &place, layer, !w.page);
                         }
                         continue;
                     }
@@ -1616,14 +1661,21 @@ impl Painter {
         paint: &Paint,
         place: &Place,
         layer: &mut Layer,
+        canvas: bool,
     ) {
         let (kind, color, at, count) = self.stops(paint, r, 1.0);
+        let corners = fitted(r, corners);
+        let cut = if canvas {
+            canvas_chords(corners, &place.matrix)
+        } else {
+            0.0
+        };
         let it = self.shape(
             0,
             r,
-            fitted(r, corners),
+            corners,
             color,
-            [0.0, 0.0, kind, count],
+            [cut, 0.0, kind, count],
             [at, place.opacity as f32],
         );
         self.put(it, &around(&place.matrix, r), place, layer, None);

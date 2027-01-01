@@ -61,6 +61,43 @@ fn covered(m: vec4<f32>, p: vec2<f32>, box_: vec4<f32>, round: vec4<f32>) -> f32
     return clamp(0.5 - e.far / along(m, e.out), 0.0, 1.0);
 }
 
+// The same as a canvas cuts it (`roundRect`, then `fill`): four samples a pixel (1 where one is inside), and each
+// corner `n` chords.
+fn cut(m: vec4<f32>, p: vec2<f32>, box_: vec4<f32>, round: vec4<f32>, n: f32) -> vec4<f32> {
+    let e = edge(p, box_, round);
+    let far = e.far / along(m, e.out);
+    if far > 1.5 { return vec4(0.0); }
+    if far < -1.5 { return vec4(1.0); }
+    let s = spots(m, p);
+    var all_ = vec4(0.0);
+    for (var i = 0; i < 4; i++) {
+        let lo = vec2(s[0][i], s[1][i]) - box_.xy;
+        let hi = box_.zw - lo;
+        if any(lo < vec2(0.0)) || any(hi <= vec2(0.0)) { continue; }
+        let r = array(round.x, round.y, round.z, round.w);
+        let c = array(r[0] - lo, r[1] - vec2(hi.x, lo.y), r[2] - hi, r[3] - vec2(lo.x, hi.y));
+        var inside = 1.0;
+        for (var k = 0; k < 4; k++) {
+            if any(c[k] <= vec2(0.0)) { continue; }
+            let q = c[k] / r[k];
+            var a = vec2(1.0, 0.0);
+            for (var j = 1.0; j <= n; j += 1.0) {
+                let b = quarter(j / n);
+                if (b.x - a.x) * (q.y - a.y) < (b.y - a.y) * (q.x - a.x) { inside = 0.0; }
+                a = b;
+            }
+        }
+        all_[i] = inside;
+    }
+    return all_;
+}
+// A quarter of a circle as Skia has it: a conic.
+fn quarter(t: f32) -> vec2<f32> {
+    let u = 1.0 - t;
+    let w = 1.41421356 * t * u;
+    return vec2(u * u + w, t * t + w) / (u * u + w + t * t);
+}
+
 // A closed outline, non-zero: `at` its first point, two to a vec4.
 fn point(at: u32, i: u32) -> vec2<f32> {
     let v = d[at + i / 2u];
@@ -180,8 +217,22 @@ fn fs(q: Quad) -> @location(0) vec4<f32> {
     let kind = u32(t.z);
     switch kind {
         // A box, in one colour or a gradient. extra.x: the stops, more.w: how many, more.z: the kind of paint.
+        // more.x: it is painted on a canvas, its corners in so many chords. more.y: then there is another on it (`d`: its
+        // box, corners and colour), and the two are blended sample by sample before the pixel is made of them.
         case 0u: {
-            return painted(more.z, p, box_, color, u32(extra.x), u32(more.w)) * (covered(m, p, box_, round) * extra.y * keep);
+            var here: f32;
+            if more.x > 0.0 {
+                let lower = cut(m, p, box_, round, more.x);
+                here = dot(lower, vec4(0.25));
+                if more.y > 0.0 {
+                    let at = u32(more.y);
+                    let over = d[at + 2u];
+                    let upper = cut(m, p, d[at], d[at + 1u], more.x);
+                    let left = here - dot(lower * upper, vec4(0.25)) * over.a;
+                    return (color * left + over * dot(upper, vec4(0.25))) * (extra.y * keep);
+                }
+            } else { here = covered(m, p, box_, round); }
+            return painted(more.z, p, box_, color, u32(extra.x), u32(more.w)) * (here * extra.y * keep);
         }
         // A border: the box without what lies `more.x` inside it.
         case 1u: {
