@@ -161,6 +161,10 @@ pub trait Opens: Component {
     fn opener(&self) -> &Opener;
     /// The names the recording's rows have in the scene: the picture of what each says.
     fn rows(&self) -> Vec<PictureId>;
+    /// Those of its submenu.
+    fn inner(&self) -> Vec<PictureId> {
+        Vec::new()
+    }
     /// An `opacity-…` of its own on what says this, which is not in the recording.
     fn faint(&self, _says: &str) -> f64 {
         1.0
@@ -198,7 +202,7 @@ struct AtRest {
 }
 
 impl AtRest {
-    fn of(extra: &Value) -> Self {
+    fn of(extra: &Value, [rects, words]: [&str; 2]) -> Self {
         let items = [
             "option",
             "menuitem",
@@ -206,16 +210,16 @@ impl AtRest {
             "menuitemradio",
             "item",
         ];
-        let mut rows = boxes_of(extra, "rects", &items);
+        let mut rows = boxes_of(extra, rects, &items);
         let row = if rows.is_empty() { "pick" } else { "item" };
         if rows.is_empty() {
-            rows = boxes_of(extra, "rects", &["popover-close"]);
+            rows = boxes_of(extra, rects, &["popover-close"]);
         }
-        let all = extra["rects"].as_array().into_iter().flatten();
+        let all = extra[rects].as_array().into_iter().flatten();
         let inner = |r: &&Value| r[0] == "DIV" && (r[1] == "" || r[1] == "listbox");
         let list = all.clone().find(inner).map(tagged).unwrap_or_default();
         let icons = all.filter(|r| r[0] == "svg").map(tagged).collect();
-        let words = extra["words"].as_array().into_iter().flatten();
+        let words = extra[words].as_array().into_iter().flatten();
         let words = words.map(|w| {
             // (The letters stand in their line by whole px: the line's middle is what they are off by.)
             let high = w[8].as_str().and_then(|s| s.strip_suffix("px"));
@@ -318,6 +322,16 @@ pub struct Parts {
 }
 
 impl Parts {
+    pub fn watching(show: bool) -> Self {
+        let from = std::env::var("FROM").ok().and_then(|v| v.parse().ok());
+        Self {
+            show,
+            from: from.unwrap_or(0.0),
+            unseen: 1,
+            ..Self::default()
+        }
+    }
+
     /// `most`: what the browser rounds on its own.
     pub fn hold(&mut self, ms: f64, what: &str, theirs: f64, ours: f64, most: f64) {
         let w = self.worst.entry(what.to_owned()).or_default();
@@ -368,12 +382,12 @@ impl Parts {
     }
 }
 
-fn rect(v: &Value) -> Rect {
+pub fn rect(v: &Value) -> Rect {
     Rect::new(n(&v[0]), n(&v[1]), n(&v[2]), n(&v[3]))
 }
 
 /// A number of a filter: `blur(3px) brightness(0.5)`.
-fn filter(part: &Value, name: &str, none: f64) -> f64 {
+pub fn filter(part: &Value, name: &str, none: f64) -> f64 {
     let all = part["f"].as_str().unwrap_or("");
     let at = all.find(&format!("{name}("));
     at.and_then(|i| {
@@ -385,7 +399,7 @@ fn filter(part: &Value, name: &str, none: f64) -> f64 {
 }
 
 /// A colour of a computed style: its alpha, and its red, green and blue where the notation has them.
-fn alpha(css: &Value) -> Option<f64> {
+pub fn alpha(css: &Value) -> Option<f64> {
     let s = css.as_str()?;
     let inner = s.split('(').nth(1)?.trim_end_matches(')');
     if let Some((_, a)) = inner.split_once('/') {
@@ -399,7 +413,7 @@ fn alpha(css: &Value) -> Option<f64> {
     )
 }
 
-fn rgb(css: &Value) -> Option<[f64; 3]> {
+pub fn rgb(css: &Value) -> Option<[f64; 3]> {
     let s = css.as_str()?.strip_prefix("rgb")?;
     let inner = s.split('(').nth(1)?.trim_end_matches(')');
     let mut all = inner
@@ -409,8 +423,8 @@ fn rgb(css: &Value) -> Option<[f64; 3]> {
 }
 
 /// The rounding of a browser: a box is laid out in 1/64 px, and its edges in the recording in 1/10000.
-const BOX: f64 = 0.04;
-const CLEAR: f64 = 2e-3;
+pub const BOX: f64 = 0.04;
+pub const CLEAR: f64 = 2e-3;
 
 /// Plays one recording.
 pub fn run(
@@ -447,18 +461,12 @@ pub fn run(
     }
     let mut draws = Check::default();
     draws.show = show;
-    let from = std::env::var("FROM").ok().and_then(|v| v.parse().ok());
-    let mut parts = Parts {
-        show,
-        from: from.unwrap_or(0.0),
-        unseen: 1,
-        ..Parts::default()
-    };
+    let mut parts = Parts::watching(show);
     // The control's canvas is the recording's first, the surface's the one that opens; the rest are submenus.
     let mut canvases: Vec<(u64, Id)> =
         vec![(trace.told["views"][0]["id"].as_u64().unwrap_or(0), TRIGGER)];
     let mut out = false;
-    let rest = AtRest::of(extra);
+    let rest = [["rects", "words"], ["sub_rects", "sub_words"]].map(|of| AtRest::of(extra, of));
     let mut theirs: BTreeMap<(String, usize), Value> = BTreeMap::new();
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut due: Option<f64> = None;
@@ -540,9 +548,8 @@ pub fn run(
                     .find(|c| c.0 == canvas)
                     .map(|c| c.1)
                     .unwrap_or_else(|| {
-                        let id = SUBS + canvases.iter().filter(|c| c.1 >= SUBS).count() as Id;
-                        canvases.push((canvas, id));
-                        id
+                        canvases.push((canvas, SUBS));
+                        SUBS
                     });
                 if let Some(u) = engine.uniforms(id) {
                     draws.draw(ms, id, &l[5], &u);
@@ -558,8 +565,7 @@ pub fn run(
                 let known = canvases.iter().find(|c| c.0 == canvas).map(|c| c.1);
                 // (A surface that was gone comes back with a canvas of its own.)
                 let id = known.unwrap_or_else(|| {
-                    let sub = SUBS + canvases.iter().filter(|c| c.1 >= SUBS).count() as Id;
-                    let id = if out { sub } else { PANEL };
+                    let id = if out { SUBS } else { PANEL };
                     canvases.push((canvas, id));
                     id
                 });
@@ -608,7 +614,7 @@ fn compare(
     scene: &[Flat],
     part: &dyn Opens,
     engine: &Engine,
-    rest: &AtRest,
+    [rest, sub_rest]: &[AtRest; 2],
     pictures: &Pictures,
 ) {
     let of = |name: &str, i: usize| theirs.get(&(name.to_owned(), i)).unwrap_or(&Value::Null);
@@ -744,8 +750,26 @@ fn compare(
         parts.hold(ms, &format!("{what} blur"), soft, f.how[1], 2e-2);
         parts.hold(ms, &format!("{what} light"), light, f.how[2], 2e-3);
     };
-    for i in 0..counts.get(rest.row).copied().unwrap_or(0) {
-        let t = of(rest.row, i);
+    // (The rows of a submenu count as rows of its menu too.)
+    let count = |name: &str| counts.get(name).copied().unwrap_or(0);
+    let inner = part.inner();
+    let own = count(rest.row) - count("subitem");
+    let sub = engine.views.get(&SUBS).and_then(|v| v.host.as_ref());
+    let there = f64::from(u8::from(sub.is_some()));
+    parts.hold(ms, "submenu there", count("sub") as f64, there, 0.0);
+    if let Some(h) = sub.filter(|_| count("sub") > 0) {
+        parts.boxes(
+            ms,
+            "submenu",
+            rect(&of("sub", 0)["b"]),
+            Rect::new(h.x, h.y, h.w, h.h),
+            BOX,
+        );
+    }
+    let all = (0..own).map(|i| (rest, rest.row, i, &rows, clear));
+    let all = all.chain((0..count("subitem")).map(|i| (sub_rest, "subitem", i, &inner, 1.0)));
+    for (rest, kind, i, rows, clear) in all {
+        let t = of(kind, i);
         if t.is_null() || n(&t["b"][2]) == 0.0 {
             continue;
         }
@@ -857,7 +881,7 @@ fn painted(part: &dyn Opens, engine: &Engine) -> Scene {
     scene
 }
 
-fn key(name: &str) -> Option<Key> {
+pub fn key(name: &str) -> Option<Key> {
     Some(match name {
         "Enter" => Key::Enter,
         " " => Key::Space,

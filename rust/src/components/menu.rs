@@ -7,13 +7,12 @@ use std::collections::BTreeMap;
 use super::opener::{self, Opener, Piece, Turn};
 use super::rows::{self, AROUND, CORNERS, Kind, Look, Marks, Row};
 use super::{Component, Event, Key, Tick};
-use crate::css::{QUICK_OUT, Transition};
 use crate::engine::{Engine, Id, View};
 use crate::layer::Host;
 use crate::makes;
 use crate::place::{Align, Over, Side, Spot};
 use crate::popup::{Carry, Opening, Panel};
-use crate::scene::{Group, Matrix, Owner, Rect, Scene};
+use crate::scene::{Matrix, Owner, Rect, Scene};
 use crate::spring::Tempo;
 use crate::surface::luminance;
 use crate::text::TypeAhead;
@@ -25,10 +24,6 @@ const IN: f64 = 20.0;
 const OFF: f64 = 8.0;
 const SUB_OFF: f64 = 14.0;
 const SUB_ALONG: f64 = -6.0;
-/// A submenu's way in and out.
-const SUB_IN: f64 = 0.15;
-const SUB_OUT: f64 = 0.1;
-const SUB_SCALE: f64 = 0.97;
 /// How long the pointer rests on a row before its submenu opens (`delay`).
 const REST: f64 = 0.1;
 /// How long it may rest on its way to the open submenu, and how far that way spreads past the submenu's ends.
@@ -59,27 +54,19 @@ struct Level {
     heading: Option<Heading>,
 }
 
-/// A submenu on the page: open, or on its way out.
+/// A submenu on the page.
+///
+/// It is there at once and gone at once. Its classes ask for a fade and a little growth (`data-[starting-style]` and
+/// `data-[ending-style]`), but on the page neither is seen: it is laid out before it gets the first attribute, which
+/// goes again within the frame, so the way in starts where it ends; and it never gets the second.
 #[derive(Clone, Debug)]
 struct Sub {
     /// The places of the rows that lead to it.
     path: Chosen,
-    /// Its box as laid out, and the point it is scaled about, from its top left.
     at: Rect,
-    origin: [f64; 2],
-    opacity: Transition,
-    scale: Transition,
     open: bool,
-    /// It was put on the page on this frame: it sets out on the next.
-    fresh: bool,
-}
-
-impl Sub {
-    fn scaled(&self, now: f64) -> Matrix {
-        let k = self.scale.value(now);
-        let about = [self.at.x + self.origin[0], self.at.y + self.origin[1]];
-        Matrix::about(about, [k, k], [0.0; 2])
-    }
+    /// It was there for the last time.
+    gone: bool,
 }
 
 pub struct GlassMenu {
@@ -478,77 +465,48 @@ impl GlassMenu {
                 continue;
             };
             let row = Rect::new(list.x + row.x, list.y + row.y, row.w, row.h);
-            let least = if self.still { 1.0 } else { SUB_SCALE };
-            let sub = self.subs.entry(id).or_insert_with(|| Sub {
-                path: Vec::new(),
-                at: Rect::default(),
-                origin: [0.0; 2],
-                opacity: Transition::at(0.0),
-                scale: Transition::at(least),
-                open: true,
-                fresh: true,
-            });
-            (sub.open, sub.path) = (true, path);
-            // (What is scaled is placed by its scaled size, and its distances with it.)
-            let k = sub.scale.value(self.now);
             let spot = Spot {
                 side: Side::Right,
                 align: Align::Start,
-                off: SUB_OFF * k,
-                along: SUB_ALONG * k,
+                off: SUB_OFF,
+                along: SUB_ALONG,
                 over: None,
                 by_script: true,
             };
-            let shown = [size[0] * k, size[1] * k];
-            let (at, side) = spot.place(row, row.h, shown, engine.window, engine.dpr);
-            // `--transform-origin`: the row's middle, on the side the submenu comes from.
-            let y = (row.y + row.h / 2.0 - at.y).clamp(0.0, size[1]);
-            let x = if side == Side::Left { size[0] } else { 0.0 };
-            sub.origin = [x, (y + 0.5).floor()];
-            sub.at = Rect::new(
-                at.x - sub.origin[0] * (1.0 - k),
-                at.y - sub.origin[1] * (1.0 - k),
-                size[0],
-                size[1],
-            );
+            let (at, _) = spot.place(row, row.h, size, engine.window, engine.dpr);
+            let at = Rect::new(at.x, at.y, size[0], size[1]);
+            let (open, gone) = (true, false);
+            let sub = Sub {
+                path,
+                at,
+                open,
+                gone,
+            };
+            self.subs.insert(id, sub);
         }
     }
 
-    /// Their way in and out; the glass of each is on the page as long as it is.
-    fn step_subs(&mut self, last: f64, engine: &mut Engine) -> bool {
-        let (now, still, dark) = (self.now, self.still, self.dark);
-        let mut moving = false;
+    /// The glass of each is on the page as long as it is: a frame longer than it is open.
+    fn step_subs(&mut self, engine: &mut Engine) -> bool {
+        let page = if self.dark { [0.0; 3] } else { [1.0; 3] };
+        let mut closing = false;
         self.subs.retain(|id, sub| {
-            let (to, time) = if sub.open {
-                (1.0, SUB_IN)
-            } else {
-                (0.0, SUB_OUT)
-            };
-            if std::mem::take(&mut sub.fresh) {
-                moving = true;
-            } else {
-                sub.opacity.turn(to, last, now, time, QUICK_OUT);
-                let small = if still { 1.0 } else { SUB_SCALE };
-                let to = if sub.open { 1.0 } else { small };
-                sub.scale.turn(to, last, now, time, QUICK_OUT);
-            }
-            let goes = sub.opacity.moving(now) || sub.scale.moving(now);
-            moving |= goes;
-            if !sub.open && !goes {
+            if sub.gone {
                 engine.views.remove(id);
                 return false;
             }
-            let page = if dark { [0.0; 3] } else { [1.0; 3] };
+            sub.gone = !sub.open;
+            closing |= sub.gone;
             let v = engine
                 .views
                 .entry(*id)
-                .or_insert_with(|| View::new(makes::sheet(dark)));
+                .or_insert_with(|| View::new(makes::sheet(self.dark)));
             v.host = Some(Host::of(sub.at, [CORNERS; 4], page));
             v.wide = Some(sub.at.w);
             v.visible = true;
             true
         });
-        moving
+        closing
     }
 
     /// The box of every row of the open lists on the page, by level.
@@ -687,7 +645,7 @@ impl Component for GlassMenu {
     }
 
     fn step(&mut self, tick: Tick, engine: &mut Engine) -> bool {
-        let last = std::mem::replace(&mut self.now, tick.now);
+        self.now = tick.now;
         self.still = tick.still;
         for level in 0..self.levels.len() {
             let l = &mut self.levels[level];
@@ -712,16 +670,7 @@ impl Component for GlassMenu {
         self.opener.hover(engine);
         self.place_subs(engine);
         let waits = |l: &Level| l.soon.is_some() || l.heading.is_some_and(|h| h.until.is_finite());
-        self.step_subs(last, engine) || self.levels.iter().any(waits)
-    }
-
-    fn shape(&mut self, engine: &mut Engine) {
-        for (id, sub) in &self.subs {
-            if let Some(m) = engine.views.get_mut(id).and_then(|v| v.lens.as_mut()) {
-                m.screen = sub.scaled(self.now).map(m.screen);
-                m.scale *= sub.scale.value(self.now);
-            }
-        }
+        self.step_subs(engine) || self.levels.iter().any(waits)
     }
 
     fn paint(&self, engine: &Engine, scene: &mut Scene) {
@@ -760,24 +709,12 @@ impl Component for GlassMenu {
                 marks: self.marks,
                 counts_lines: false,
             };
-            let shown = Group {
-                opacity: sub.opacity.value(self.now),
-                ..Group::default()
-            };
-            let moved = Group {
-                matrix: sub.scaled(self.now),
-                ..Group::default()
-            };
             scene.within(Owner::Skip, |scene| {
                 scene.within(Owner::Host(*id), |scene| {
-                    scene.group(shown, |scene| {
-                        scene.glass(*id);
-                        scene.group(moved, |scene| {
-                            let at = [sub.at.x + AROUND, sub.at.y + AROUND];
-                            let wide = sub.at.w - 2.0 * AROUND;
-                            rows::paint(scene, rows, at, wide, look, lit, &Carry::default());
-                        });
-                    });
+                    scene.glass(*id);
+                    let at = [sub.at.x + AROUND, sub.at.y + AROUND];
+                    let wide = sub.at.w - 2.0 * AROUND;
+                    rows::paint(scene, rows, at, wide, look, lit, &Carry::default());
                 });
             });
         }

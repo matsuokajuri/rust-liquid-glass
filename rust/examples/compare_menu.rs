@@ -10,7 +10,7 @@ mod pixels;
 
 use liquid_glass::components::menu::GlassMenu;
 use liquid_glass::components::opener::{Opener, Piece};
-use liquid_glass::components::rows::{Marks, Row};
+use liquid_glass::components::rows::{Kind, Marks, Row};
 use liquid_glass::place::{Align, Side};
 use liquid_glass::popup::Opening;
 use liquid_glass::scene::PictureId;
@@ -97,9 +97,20 @@ impl Opens for GlassMenu {
         &self.opener
     }
     fn rows(&self) -> Vec<PictureId> {
-        let items = self.rows.iter().filter(|r| r.is_item());
-        items.map(|r| r.label.letters[0].0).collect()
+        labels(&self.rows)
     }
+    fn inner(&self) -> Vec<PictureId> {
+        let inner = self.rows.iter().find_map(|r| match &r.kind {
+            Kind::Sub(_, inner) => Some(labels(inner)),
+            _ => None,
+        });
+        inner.unwrap_or_default()
+    }
+}
+
+fn labels(rows: &[Row]) -> Vec<PictureId> {
+    let items = rows.iter().filter(|r| r.is_item());
+    items.map(|r| r.label.letters[0].0).collect()
 }
 
 fn main() {

@@ -71,8 +71,8 @@ const TOP: f64 = 24.0;
 const ICON: f64 = 20.0;
 const FAINT: f64 = 0.6;
 const HALF: f64 = 0.5;
-/// What completes the text lies on a wash as tall as the letters of the font reach (16 px of it).
-const WASH: f64 = 21.0;
+/// What completes the text lies on a wash as tall as its line.
+const WASH: f64 = 24.0;
 const WASH_CORNERS: f64 = 5.0;
 /// Text longer than this is not completed.
 const COMPLETES: usize = 32;
@@ -229,19 +229,24 @@ pub struct GlassSearch {
     over: Option<On>,
     pressed: Option<On>,
     /// Since when it is waited on, and whether its layers are out.
+    waited_on: bool,
     since: Option<f64>,
     apart: bool,
-    /// Until when its droplets are on their way in.
+    /// Until when its droplets are on their way in, and whether that time is up.
     melting: Option<f64>,
+    melted: bool,
 
     tall: Spring,
     /// How tall the glass is, and what cuts the results: a frame behind it.
     height: f64,
     cut: f64,
     goal: (f64, bool),
+    measured: f64,
     driven: bool,
     pad: Transition,
     line: Transition,
+    /// It was on the page on the last frame.
+    lined: bool,
     flows: bool,
     flowing: Option<f64>,
     /// When it was first seen.
@@ -299,16 +304,20 @@ impl GlassSearch {
             hovered: false,
             over: None,
             pressed: None,
+            waited_on: false,
             since: None,
             apart: false,
             melting: None,
+            melted: false,
             tall: Spring::at(HEIGHT),
             height: HEIGHT,
             cut: HEIGHT,
             goal: (HEIGHT, false),
+            measured: 0.0,
             driven: false,
             pad: Transition::at(END),
             line: Transition::at(0.0),
+            lined: false,
             flows: false,
             flowing: None,
             born: None,
@@ -348,7 +357,7 @@ impl GlassSearch {
     /// Gives the field the keyboard, or takes it away.
     pub fn set_focus(&mut self, on: bool) {
         self.focus = on.then_some(Focus::Field);
-        self.wait();
+        self.wait(true);
     }
 
     /// What is to be looked up in the layers that answer later, once for each.
@@ -485,20 +494,22 @@ impl GlassSearch {
             self.focus = None;
         }
         self.follow();
-        self.wait();
+        self.wait(true);
         self.flow();
     }
 
-    /// The layers bud off once the empty field has been waited on, under focus or the pointer.
-    fn wait(&mut self) {
+    /// The layers bud off once the empty field has been waited on, under focus or the pointer. `now`: a press or a key
+    /// counts from when it happened; a hover from the first frame that shows it.
+    fn wait(&mut self, now: bool) {
         let waits = (self.focus.is_some() || self.hovered) && !self.active() && self.fit() > 0;
-        if !waits {
+        self.waited_on = waits;
+        if waits && now {
+            self.since.get_or_insert(self.now);
+        } else if !waits {
             self.since = None;
             if std::mem::take(&mut self.apart) {
-                self.melting = Some(self.now + MELT);
+                (self.melting, self.melted) = (Some(self.now + MELT), false);
             }
-        } else if self.since.is_none() {
-            self.since = Some(self.now);
         }
     }
 
@@ -535,8 +546,13 @@ impl GlassSearch {
         self.rows.first().filter(|_| self.open && back)
     }
 
-    /// The box the text has.
-    fn text_box(&self) -> Rect {
+    /// The box of the glass now, as far as it has opened.
+    pub fn stands(&self) -> Rect {
+        Rect::new(self.at.x, self.at.y, self.at.w, self.height)
+    }
+
+    /// The box the text has: where the window of an input method belongs.
+    pub fn text_box(&self) -> Rect {
         let x = self
             .chosen_box()
             .map_or(self.at.x + EDGE + IN + LENS, |r| r.right())
@@ -640,17 +656,13 @@ impl GlassSearch {
     /// What lies there.
     fn hit(&self, engine: &Engine, at: [f64; 2]) -> Option<On> {
         if self.apart {
-            let rides = engine.views.get(&self.id).map(|v| v.layer.rides());
-            for (i, ride) in rides.unwrap_or_default().iter().enumerate() {
-                let r = self.droplet(i);
-                let [x, y] = r.middle();
-                let far = (at[0] - x - ride.x).hypot(at[1] - y);
-                if far <= HEIGHT / 2.0 * ride.size {
-                    return Some(On::Droplet(i));
-                }
+            let all = self.droplets(engine);
+            let on = |(r, _): &(Rect, f64)| r.hit(&[r.w / 2.0; 4], &Matrix::ONE, at);
+            if let Some(i) = all.iter().rposition(on) {
+                return Some(On::Droplet(i));
             }
         }
-        let host = Rect::new(self.at.x, self.at.y, self.at.w, self.height);
+        let host = self.stands();
         let corner = (HEIGHT / 2.0).min(self.height / 2.0);
         if !host.hit(&[corner; 4], &Matrix::ONE, at) {
             return None;
@@ -681,6 +693,20 @@ impl GlassSearch {
             }
         }
         Some(On::Body)
+    }
+
+    /// The box of each layer's droplet as it rides out of the field, and how far out it is (0 to 1).
+    pub fn droplets(&self, engine: &Engine) -> Vec<(Rect, f64)> {
+        let rides = engine.views.get(&self.id).map(|v| v.layer.rides());
+        let rides = rides.unwrap_or_default().into_iter().enumerate();
+        rides
+            .map(|(i, ride)| {
+                let [x, y] = self.droplet(i).middle();
+                let size = HEIGHT * ride.size;
+                let at = Rect::new(x + ride.x - size / 2.0, y - size / 2.0, size, size);
+                (at, ride.out)
+            })
+            .collect()
     }
 
     /// The box of each result on the page, as it is listed now.
@@ -730,7 +756,7 @@ impl GlassSearch {
             } else {
                 engine.leave(self.id);
             }
-            self.wait();
+            self.wait(false);
         }
         if let Some(On::Row(i)) = self.over.filter(|_| was != at)
             && self.rows.get(i).is_some_and(|r| !r.item.disabled)
@@ -745,7 +771,7 @@ impl GlassSearch {
         self.pressed = self.over;
         let Some(on) = self.over else {
             self.focus = None;
-            self.wait();
+            self.wait(true);
             return false;
         };
         let body = self.body(&self.shown);
@@ -761,7 +787,7 @@ impl GlassSearch {
             On::Droplet(i) => Focus::Droplet(i),
             On::Row(_) | On::Body => Focus::Field,
         });
-        self.wait();
+        self.wait(true);
         true
     }
 
@@ -820,7 +846,7 @@ impl GlassSearch {
                 return true;
             }
             self.focus = self.next(focus, shift);
-            self.wait();
+            self.wait(true);
             return self.focus.is_some();
         }
         if focus != Focus::Field {
@@ -879,8 +905,15 @@ impl GlassSearch {
     /// The field's height: it rides a spring into its results and back over them. Open, a new count of results gives
     /// it its new height at once.
     fn grow(&mut self, dt: f64, quick: bool) {
-        let body = if self.open && self.melting.is_none() {
+        // (The page tells how tall the results are once it has laid them out: a frame late.)
+        let now = if self.open || self.leaving {
             (self.body(&self.shown).tall + 0.5).floor()
+        } else {
+            0.0
+        };
+        let body = std::mem::replace(&mut self.measured, now);
+        let body = if self.open && self.melting.is_none() {
+            body
         } else {
             0.0
         };
@@ -895,6 +928,7 @@ impl GlassSearch {
             }
         }
         if !self.driven {
+            self.leaving = false;
             return;
         }
         let [mass, stiffness, damping] = match (self.open, quick) {
@@ -914,6 +948,8 @@ impl GlassSearch {
         self.height = fixed(self.tall.x.max(HEIGHT * 0.85), 2);
         if !moving {
             self.land();
+            // (The page lets go of the results after this frame.)
+            self.leaving = !self.open;
         }
     }
 
@@ -935,7 +971,7 @@ impl GlassSearch {
             }
         };
         v.make.surface = self.surface;
-        let at = Rect::new(self.at.x, self.at.y, self.at.w, self.height);
+        let at = self.stands();
         v.host = Some(Host::of(at, [HEIGHT / 2.0; 4], self.behind));
         v.wide = Some(self.at.w);
         let fit = self.fit();
@@ -1084,6 +1120,9 @@ impl Component for GlassSearch {
         let last = std::mem::replace(&mut self.now, tick.now);
         (self.still, self.window) = (tick.still, engine.window);
         self.born.get_or_insert(tick.now);
+        if std::mem::take(&mut self.melted) {
+            self.melting = None;
+        }
         let quick = engine.tempo_of(self.tempo) == Tempo::Quick;
         self.grow(tick.dt, quick);
         let room = self.fit() as f64 * (HEIGHT + APART);
@@ -1096,9 +1135,10 @@ impl Component for GlassSearch {
         let time = if tick.still { 0.0 } else { time };
         self.pad.turn(pad, last, tick.now, time, SOFT_OUT);
         // (It is there at once with the results, and fades with the last letter.)
-        if self.open && self.line.target() == 0.0 && !self.line.moving(tick.now) {
+        let lined = std::mem::replace(&mut self.lined, self.open || self.leaving);
+        if self.open && !lined {
             self.line.set(1.0);
-        } else if self.open || self.leaving {
+        } else if self.lined {
             let to = f64::from(u8::from(self.open));
             self.line.turn(to, last, tick.now, LINE_FADE, QUICK_OUT);
         } else {
@@ -1111,20 +1151,20 @@ impl Component for GlassSearch {
         }
         self.mount(engine);
         // A timer that has run out by this frame is seen on the next one: the page answers it after it has drawn.
-        let mut soon = self.driven || self.pad.moving(tick.now) || self.line.moving(tick.now);
-        if let Some(since) = self.since.filter(|_| !self.apart) {
-            soon = true;
+        if self.waited_on && !self.apart {
+            let since = *self.since.get_or_insert(tick.now);
             self.apart = tick.now >= since + self.layers_after.max(0.0);
         }
-        if let Some(until) = self.melting {
-            soon = true;
-            if tick.now >= until {
-                self.melting = None;
-            }
-        }
+        self.melted = self.melting.is_some_and(|until| tick.now >= until);
         self.flow();
-        let caret = self.focus == Some(Focus::Field);
-        soon || caret || self.flows || self.arriving()[1] != 1.0
+        self.driven
+    }
+
+    fn waits(&self) -> bool {
+        let timed = self.waited_on && !self.apart || self.melting.is_some();
+        let moves = self.pad.moving(self.now) || self.line.moving(self.now) || self.flows;
+        // (The caret blinks.)
+        timed || moves || self.focus == Some(Focus::Field) || self.arriving()[1] != 1.0
     }
 
     fn shape(&mut self, engine: &mut Engine) {
