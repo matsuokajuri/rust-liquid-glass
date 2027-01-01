@@ -764,7 +764,7 @@ impl DateReel {
 
     /// Sets it from elsewhere, and the reels turn to it (`controller.setValue`). False: it is no such value.
     pub fn set_value(&mut self, value: Option<&str>, engine: &Engine) -> bool {
-        self.wake_at(engine.clock);
+        self.wake(engine);
         let Some(text) = value else {
             self.put(None);
             return true;
@@ -819,7 +819,7 @@ impl DateReel {
         if self.intro != Intro::Wait {
             return;
         }
-        self.wake_at(engine.clock);
+        self.wake(engine);
         self.intro = Intro::Play;
         for (order, reel) in self.reels.iter_mut().enumerate() {
             let (order, count) = (order as f64, reel.spec.count as f64);
@@ -1127,8 +1127,9 @@ impl DateReel {
     }
 
     /// The reels' own clock starts where they set off.
-    fn wake_at(&mut self, now: f64) {
-        self.now = self.now.max(now);
+    fn wake(&mut self, engine: &Engine) {
+        self.now = self.now.max(engine.clock);
+        self.still = engine.still;
         if !self.turning() {
             (self.last, self.woke) = (self.now, true);
         }
@@ -1512,7 +1513,7 @@ impl DateReel {
 
     /// Text from the clipboard: an ISO value, or a date in figures (or with a month's name) in the language's order.
     pub fn paste(&mut self, text: &str, engine: &Engine) -> bool {
-        self.wake_at(engine.clock);
+        self.wake(engine);
         if !self.free() {
             return false;
         }
@@ -1606,7 +1607,7 @@ fn widest(say: &Say, f: Field, spec: &Spec) -> f64 {
 
 impl Component for DateReel {
     fn event(&mut self, event: &Event, engine: &mut Engine) -> bool {
-        self.wake_at(engine.clock);
+        self.wake(engine);
         match event {
             Event::Down(at) => self.down(*at),
             Event::Move(at) => self.drag(at[1]),
@@ -1758,5 +1759,370 @@ impl DateReel {
             ((at + long).min(all) - at.max(0.0)).max(0.0) / long.max(1e-9)
         };
         w * h <= 0.0 || part(self.at[0], wide, w) * part(self.at[1], tall, h) >= 0.5
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn made(with: impl FnOnce(&mut Setup)) -> (DateReel, Engine) {
+        let mut setup = Setup {
+            intro: false,
+            now: (Date::new(2026, 3, 14).unwrap(), [9, 30]),
+            ..Setup::default()
+        };
+        with(&mut setup);
+        let say: Say = Rc::new(|_, v, _| Words::whole(0, [30.0, 28.0], &v.to_string()));
+        let it = DateReel::new(setup, [100.0, 100.0], say);
+        (it, Engine::default())
+    }
+
+    /// Runs it until nothing moves, ten seconds at most.
+    fn rest(it: &mut DateReel, engine: &mut Engine) {
+        for _ in 0..900 {
+            let now = engine.clock + 1.0 / 90.0;
+            if !engine.frame_with(now, &mut [it]) {
+                return;
+            }
+        }
+        panic!("it never comes to rest");
+    }
+
+    fn write(it: &mut DateReel, engine: &mut Engine, text: &str) {
+        for c in text.chars() {
+            it.event(&Event::Text(c.to_string()), engine);
+        }
+    }
+
+    fn press(it: &mut DateReel, engine: &mut Engine, key: Key) -> bool {
+        let (down, shift) = (true, false);
+        it.event(&Event::Key { key, down, shift }, engine)
+    }
+
+    /// The middle of a reel, `rows` off the band.
+    fn on(it: &DateReel, f: Field, rows: f64) -> [f64; 2] {
+        let looks = it.looks();
+        let look = looks.iter().find(|l| l.field == f).unwrap();
+        let [x, y] = look.at.middle();
+        [x, y + rows * ROW]
+    }
+
+    /// The row of each reel that stands in the band. (They are in the order of the page's elements, which are used in turn.)
+    fn middle(it: &DateReel) -> Vec<Row> {
+        let near = |l: &Look| {
+            let seen = l.rows.iter().filter(|r| r.seen);
+            *seen.min_by(|a, b| a.y.abs().total_cmp(&b.y.abs())).unwrap()
+        };
+        it.looks().iter().map(near).collect()
+    }
+
+    fn says(it: &DateReel) -> Vec<i32> {
+        middle(it).iter().filter_map(|r| r.value).collect()
+    }
+
+    #[test]
+    fn days_are_numbered_without_a_gap() {
+        let first = Date::new(1, 1, 1).unwrap();
+        let mut last = first;
+        for n in first.number() + 1..=Date::new(9999, 12, 31).unwrap().number() {
+            let d = Date::of_number(n);
+            let follows = if d.day > 1 {
+                (d.year, d.month, d.day) == (last.year, last.month, last.day + 1)
+            } else {
+                let turned = last.day == days_in(last.year, last.month);
+                let month = last.month % 12 + 1;
+                turned && d.month == month && d.year == last.year + i32::from(month == 1)
+            };
+            assert!(follows && d.number() == n, "{last:?} {d:?}");
+            last = d;
+        }
+        assert_eq!(Date::new(1970, 1, 1).unwrap().number(), 0);
+        assert_eq!(Date::new(2000, 2, 29).unwrap().number(), 11_016);
+        // (A Saturday, and the Thursday the count begins with.)
+        assert_eq!(Date::new(2026, 3, 14).unwrap().weekday(), 6);
+        assert_eq!(Date::of_number(0).weekday(), 4);
+    }
+
+    #[test]
+    fn months_have_their_days() {
+        let all: Vec<i32> = (0..=13).map(|m| days_in(2026, m)).collect();
+        assert_eq!(all, [0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31, 0]);
+        let february = [1900, 2000, 2024, 2100].map(|y| days_in(y, 2));
+        assert_eq!(february, [28, 29, 29, 28]);
+        assert_eq!(Date::new(2026, 2, 29), None);
+        assert_eq!(Date::new(0, 1, 1), None);
+    }
+
+    #[test]
+    fn only_values_that_are_one_are_read() {
+        let time = |s: &str| Moment::parse(s).and_then(|m| m.time);
+        assert_eq!(time("2026-03-14T09:30"), Some([9, 30, 0]));
+        assert_eq!(time("09:30:15.250"), Some([9, 30, 15]));
+        for no in [
+            "",
+            "T",
+            "24:00",
+            "9:30",
+            "09:60",
+            "09:30:",
+            "2026-3-4",
+            "2026-02-30",
+            "2026-03-14T",
+            "x",
+        ] {
+            let whole = Moment::parse(no).is_none_or(|m| m.date.is_some() && no.ends_with('T'));
+            assert!(whole, "{no}");
+        }
+        let cmp = |a: &str, b: &str| Moment::parse(a).unwrap().cmp(&Moment::parse(b).unwrap());
+        assert!(cmp("2026-03-14T09:30", "2026-03-14").is_eq());
+        assert!(cmp("2026-03-14T09:30", "2026-03-14T09:31").is_lt());
+        assert!(cmp("2027-01-01", "2026-12-31T23:59").is_gt());
+    }
+
+    #[test]
+    fn languages_have_their_order_and_clock() {
+        let of = |tag: &str| {
+            let (it, _) = made(|s| s.locale = Locale::of(tag));
+            it.looks().iter().map(|l| l.field).collect::<Vec<_>>()
+        };
+        assert_eq!(of("en-US"), [Month, Day, Year, Hour, Minute, Period]);
+        assert_eq!(of("en-GB"), [Day, Month, Year, Hour, Minute]);
+        assert_eq!(of("tr"), [Day, Month, Year, Hour, Minute]);
+        assert_eq!(of("ja"), [Year, Month, Day, Hour, Minute]);
+        assert_eq!(of("ko-KR"), [Year, Month, Day, Period, Hour, Minute]);
+        assert_eq!(of("nothing at all"), [Day, Month, Year, Hour, Minute]);
+    }
+
+    /// Digits fill a part and go on by themselves once no other digit fits; a separator typed out of habit then does
+    /// not go on once more.
+    #[test]
+    fn a_date_is_typed_in_one_go() {
+        for typed in ["123120250845p", "12/31/2025 8:45 p", "12-31-2025 08:45 PM"] {
+            let (mut it, mut engine) = made(|_| {});
+            it.set_focus(Some(Month));
+            write(&mut it, &mut engine, typed);
+            assert_eq!(it.value(), Some("2025-12-31T20:45"), "{typed}");
+            assert!(it.changed() && !it.changed());
+            rest(&mut it, &mut engine);
+            assert_eq!(says(&it), [12, 31, 2025, 8, 45, 1]);
+        }
+    }
+
+    #[test]
+    fn a_short_month_holds_the_day() {
+        let (mut it, mut engine) = made(|_| {});
+        it.set_value(Some("2024-01-31T09:30"), &engine);
+        it.set_focus(Some(Month));
+        press(&mut it, &mut engine, Key::Up);
+        assert_eq!(it.value(), Some("2024-02-29T09:30"));
+        it.set_focus(Some(Year));
+        press(&mut it, &mut engine, Key::Up);
+        assert_eq!(it.value(), Some("2025-02-28T09:30"));
+        // A day is there once more with the month that has it, but only what was chosen.
+        it.set_focus(Some(Month));
+        press(&mut it, &mut engine, Key::Down);
+        assert_eq!(it.value(), Some("2025-01-28T09:30"));
+    }
+
+    #[test]
+    fn backspace_empties_a_part_and_then_goes_back() {
+        let (mut it, mut engine) = made(|s| s.mode = Mode::Date);
+        it.set_focus(Some(Year));
+        press(&mut it, &mut engine, Key::Backspace);
+        assert_eq!((it.value(), it.focus()), (None, Some(Year)));
+        press(&mut it, &mut engine, Key::Backspace);
+        assert_eq!(it.focus(), Some(Day));
+        // An empty part starts from today.
+        it.set_focus(Some(Year));
+        press(&mut it, &mut engine, Key::Up);
+        assert_eq!(it.value(), Some("2026-03-14"));
+    }
+
+    /// With a step of five the arrows go from entry to entry, a typed minute stays until the focus leaves it.
+    #[test]
+    fn a_minute_between_two_entries_goes_to_the_nearer_one() {
+        let (mut it, mut engine) = made(|s| s.minute_step = 5);
+        it.set_focus(Some(Minute));
+        write(&mut it, &mut engine, "4");
+        assert_eq!(it.value(), Some("2026-03-14T09:04"));
+        // Full, the focus goes on, and leaves it.
+        write(&mut it, &mut engine, "3");
+        assert_eq!(it.focus(), Some(Period));
+        assert_eq!(it.value(), Some("2026-03-14T09:45"));
+        let (mut it, mut engine) = made(|s| (s.minute_step, s.twelve) = (5, Some(false)));
+        it.set_focus(Some(Minute));
+        write(&mut it, &mut engine, "43");
+        assert_eq!(it.value(), Some("2026-03-14T09:43"));
+        it.set_focus(None);
+        assert_eq!(it.value(), Some("2026-03-14T09:45"));
+        it.set_focus(Some(Minute));
+        press(&mut it, &mut engine, Key::Up);
+        assert_eq!(it.value(), Some("2026-03-14T09:50"));
+    }
+
+    #[test]
+    fn a_value_may_be_out_of_bounds() {
+        let (mut it, engine) = made(|s| {
+            s.mode = Mode::Date;
+            (s.min, s.max) = (Some("2026-03-10".into()), Some("2026-04-20".into()));
+            s.unavailable = vec![
+                Away::Weekdays(vec![0]),
+                Away::On(Date::new(2026, 3, 20).unwrap()),
+                Away::Between(
+                    Date::new(2026, 4, 1).unwrap(),
+                    Date::new(2026, 4, 3).unwrap(),
+                ),
+            ];
+        });
+        let mut may = |day: &str| {
+            it.set_value(Some(day), &engine);
+            !it.invalid()
+        };
+        assert!(may("2026-03-10") && may("2026-03-14") && may("2026-04-20") && may("2026-04-04"));
+        for no in [
+            "2026-03-09",
+            "2026-04-21",
+            "2026-03-15",
+            "2026-03-20",
+            "2026-04-01",
+            "2026-04-03",
+        ] {
+            assert!(!may(no), "{no}");
+        }
+        assert!(!it.set_value(Some("2026-02-30"), &engine));
+    }
+
+    #[test]
+    fn dates_are_pasted_as_people_write_them() {
+        let (mut it, engine) = made(|s| {
+            s.mode = Mode::Date;
+            s.locale = Locale::of("en-GB");
+            s.locale.months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun"]
+                .map(Into::into)
+                .to_vec();
+        });
+        for (text, date) in [
+            ("2025-12-31", "2025-12-31"),
+            (" 3/4/2027 ", "2027-04-03"),
+            ("03042027", "2027-04-03"),
+            ("030427", "2027-04-03"),
+            ("3.4.47", "1947-04-03"),
+            ("5 June 2024", "2024-06-05"),
+            ("June 5", "2026-06-05"),
+        ] {
+            assert!(it.paste(text, &engine), "{text}");
+            assert_eq!(it.value(), Some(date), "{text}");
+        }
+        for no in [
+            "",
+            "31/2/2026",
+            "1/2/3/4",
+            "five",
+            "123",
+            "99999999999999999999",
+        ] {
+            assert!(!it.paste(no, &engine), "{no}");
+        }
+        assert_eq!(it.value(), Some("2026-06-05"));
+    }
+
+    /// A reel that ends stretches past its end under the finger, and comes back to it.
+    #[test]
+    fn a_reel_is_dragged_flicked_and_ends() {
+        let (mut it, mut engine) = made(|_| {});
+        let [x, y] = on(&it, Period, 0.0);
+        it.event(&Event::Down([x, y]), &mut engine);
+        assert!(it.held());
+        for i in 1..=10 {
+            engine.clock += 0.011;
+            it.event(&Event::Move([x, y + 20.0 * f64::from(i)]), &mut engine);
+        }
+        // (Most of a row, for the more than five it was pulled.)
+        let past = it.reels.last().unwrap().pos;
+        assert!((-2.0..-0.5).contains(&past), "{past}");
+        it.event(&Event::Up([x, y + 200.0]), &mut engine);
+        rest(&mut it, &mut engine);
+        assert_eq!(it.value(), Some("2026-03-14T09:30"));
+        // A tap two rows under the band brings that entry.
+        let at = on(&it, Day, 1.9);
+        it.event(&Event::Down(at), &mut engine);
+        it.event(&Event::Up(at), &mut engine);
+        rest(&mut it, &mut engine);
+        assert_eq!(it.value(), Some("2026-03-16T09:30"));
+    }
+
+    #[test]
+    fn nothing_turns_what_is_disabled_or_only_read() {
+        for read in [false, true] {
+            let (mut it, mut engine) = made(|s| (s.disabled, s.read_only) = (!read, read));
+            let at = on(&it, Day, 2.0);
+            it.event(&Event::Down(at), &mut engine);
+            it.event(&Event::Up(at), &mut engine);
+            it.event(&Event::Wheel(at, [0.0, 300.0]), &mut engine);
+            it.set_focus(Some(Day));
+            assert_eq!(it.focus().is_some(), read);
+            write(&mut it, &mut engine, "9");
+            press(&mut it, &mut engine, Key::Up);
+            press(&mut it, &mut engine, Key::Backspace);
+            assert!(!it.paste("2020-01-01", &engine));
+            rest(&mut it, &mut engine);
+            assert_eq!(it.value(), Some("2026-03-14T09:30"));
+            assert!(!it.changed());
+            // What is only read can still be gone through.
+            press(&mut it, &mut engine, Key::Right);
+            assert_eq!(it.focus(), read.then_some(Year));
+        }
+    }
+
+    #[test]
+    fn with_reduced_motion_it_is_there_at_once() {
+        let (mut it, mut engine) = made(|_| {});
+        engine.still = true;
+        it.set_value(Some("2031-11-02T18:05"), &engine);
+        engine.frame_with(0.011, &mut [&mut it]);
+        assert_eq!(says(&it), [11, 2, 2031, 6, 5, 1]);
+        assert!(
+            middle(&it)
+                .iter()
+                .all(|r| r.y == 0.0 && r.scale == [1.0; 2])
+        );
+    }
+
+    #[test]
+    fn nothing_odd_breaks_it() {
+        for step in [0, -3, 7, 1000] {
+            let (mut it, mut engine) = made(|s| {
+                s.minute_step = step;
+                (s.min, s.max) = (Some("2030-01-01".into()), Some("nonsense".into()));
+            });
+            (it.setup.min, it.setup.max) = (Some("9999-01-01".into()), Some("0001".into()));
+            it.set_up(it.setup.clone());
+            for at in [[f64::NAN; 2], [1e300, -1e300], [110.0, 220.0], [0.0; 2]] {
+                it.event(&Event::Down(at), &mut engine);
+                it.event(&Event::Move([at[1], at[0]]), &mut engine);
+                it.event(&Event::Wheel(at, [f64::NAN, 1e9]), &mut engine);
+                it.event(&Event::Up(at), &mut engine);
+            }
+            for f in [Year, Month, Day, Hour, Minute, Period] {
+                it.set_focus(Some(f));
+                write(&mut it, &mut engine, "0٣é🙂99999—p");
+                for key in [
+                    Key::Up,
+                    Key::PageDown,
+                    Key::Home,
+                    Key::End,
+                    Key::Backspace,
+                    Key::Delete,
+                ] {
+                    press(&mut it, &mut engine, key);
+                }
+            }
+            for i in 0..200 {
+                engine.frame_with(f64::from(i) * 0.05, &mut [&mut it]);
+            }
+            it.looks();
+            it.paint(&engine, &mut Scene::default());
+        }
     }
 }

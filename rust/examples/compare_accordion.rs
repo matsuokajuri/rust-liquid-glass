@@ -9,6 +9,10 @@
 //! changed), `gone` (kind, how many of it are left) and `shown` (the frame is over; the text of what has the focus).
 
 mod common;
+#[path = "common/gpu.rs"]
+mod gpu;
+#[path = "common/pixels.rs"]
+mod pixels;
 
 use std::collections::BTreeMap;
 
@@ -18,7 +22,9 @@ use liquid_glass::components::accordion::{
 };
 use liquid_glass::components::{Component, Event, Key};
 use liquid_glass::engine::Engine;
-use liquid_glass::scene::{Rect, Words};
+use liquid_glass::scene::{Rect, Scene, Words};
+use liquid_glass::surface::Surface;
+use pixels::Shots;
 use serde_json::Value;
 
 type Said = BTreeMap<String, Value>;
@@ -112,12 +118,16 @@ fn main() {
                 log.append(more);
             }
         }
-        replay(&trace, path.contains("quick"), show);
+        replay(&trace, &path, show);
     }
 }
 
-fn replay(trace: &Trace, quick: bool, show: bool) {
+fn replay(trace: &Trace, path: &str, show: bool) {
     let log = trace.log();
+    // (What the page was given besides its defaults.)
+    let opts = &trace.told["extra"];
+    let quick = path.contains("quick");
+    let mut shots = Shots::beside(path, 1.5);
     let start = n(&log[0][0]);
     let first: Said = log
         .iter()
@@ -192,6 +202,9 @@ fn replay(trace: &Trace, quick: bool, show: bool) {
                 } else {
                     [w - 56.0, h - 56.0]
                 }),
+                disabled: opts["off"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|x| n(x) as usize == i)),
                 ..Entry::default()
             }
         })
@@ -207,7 +220,11 @@ fn replay(trace: &Trace, quick: bool, show: bool) {
         });
     let dark = trace.dark();
     let mut engine = Engine::default();
-    (engine.dpr, engine.window) = (1.5, [1440.0, 900.0]);
+    let window = match &opts["view"] {
+        Value::Null => [1440.0, 900.0],
+        v => [n(&v[0]), n(&v[1])],
+    };
+    (engine.dpr, engine.window) = (1.5, window);
     let setup = Setup {
         variant: if tiles {
             Variant::Tiles
@@ -217,6 +234,17 @@ fn replay(trace: &Trace, quick: bool, show: bool) {
         quick,
         dark,
         behind,
+        multiple: opts["multiple"] == true,
+        collapsible: opts["collapsible"] != false,
+        bounce: opts["bounce"] != false,
+        disabled: opts["disabled"] == true,
+        tint: opts["tint"].as_f64(),
+        blur: opts["blur"].as_f64().unwrap_or(Setup::default().blur),
+        surface: match opts["surface"].as_str() {
+            Some("liquid") => Surface::Liquid,
+            Some("frosted") => Surface::Frosted,
+            _ => Surface::Hybrid,
+        },
         ..Setup::default()
     };
     let top = rect(items[0]);
@@ -250,7 +278,12 @@ fn replay(trace: &Trace, quick: bool, show: bool) {
     // The pointer has been on the page for a while, in its corner.
     it.event(&Event::Move([5.0; 2]), &mut engine);
     for i in (1..200).rev() {
-        engine.frame_with((start - f64::from(i) * 11.0) / 1000.0, &mut [&mut it]);
+        let now = (start - f64::from(i) * 11.0) / 1000.0;
+        let moving = engine.frame_with(now, &mut [&mut it]);
+        // (As long as a picture of the surroundings takes to come and to fade in.)
+        if let Some(shots) = shots.as_mut().filter(|_| i < 120) {
+            shots.frame(painted(&it, &engine), &engine, now, moving, None);
+        }
     }
 
     let mut check = Check::default();
@@ -260,11 +293,16 @@ fn replay(trace: &Trace, quick: bool, show: bool) {
         ..Styles::default()
     };
     let (mut theirs, mut frame, mut lost) = (Said::new(), -1.0, 0);
-    for (l, owner) in log.iter().zip(&trace.owner) {
+    for (at, (l, owner)) in log.iter().zip(&trace.owner).enumerate() {
         let (ms, kind) = (n(&l[0]), l[1].as_str().unwrap_or(""));
         if matches!(kind, "tick" | "draw" | "copy" | "shown") && ms != frame {
             frame = ms;
-            engine.frame_with(ms / 1000.0, &mut [&mut it]);
+            let moving = engine.frame_with(ms / 1000.0, &mut [&mut it]);
+            if let Some(shots) = &mut shots {
+                let here = log[at..].iter().take_while(|l| n(&l[0]) == ms);
+                let shot = here.filter(|l| l[1] == "shot").find_map(|l| l[2].as_str());
+                shots.frame(painted(&it, &engine), &engine, ms / 1000.0, moving, shot);
+            }
         }
         let at = [n(&l[2]), n(&l[3])];
         let said = |down: bool| {
@@ -349,6 +387,15 @@ fn replay(trace: &Trace, quick: bool, show: bool) {
         println!("{lost} draws of glass that has no shape here");
     }
     styles.report();
+    if let Some(shots) = shots {
+        shots.report();
+    }
+}
+
+fn painted(it: &Accordion, engine: &Engine) -> Scene {
+    let mut scene = Scene::default();
+    it.paint(engine, &mut scene);
+    scene
 }
 
 /// Every element of the page as the browser had it on this frame, and as the component has it.

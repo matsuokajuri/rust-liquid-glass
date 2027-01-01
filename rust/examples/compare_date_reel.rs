@@ -5,17 +5,22 @@
 //! `cargo run --example compare_date_reel -- recording.json …` (`show` prints the first differences)
 
 mod common;
+#[path = "common/gpu.rs"]
+mod gpu;
+#[path = "common/pixels.rs"]
+mod pixels;
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use common::{Trace, n};
 use liquid_glass::components::date_reel::{
-    Date, DateReel, Field, HEIGHT, Locale, Mode, ROWS, Setup,
+    Away, Date, DateReel, Field, HEIGHT, Locale, Mode, ROW, ROWS, Setup, name,
 };
 use liquid_glass::components::{Component, Event, Key};
 use liquid_glass::engine::Engine;
-use liquid_glass::scene::Words;
+use liquid_glass::scene::{Rect, Scene, Words};
+use pixels::Shots;
 use serde_json::Value;
 
 type Said = BTreeMap<String, Value>;
@@ -94,7 +99,7 @@ fn main() {
     let show = std::env::args().any(|a| a == "show");
     for path in std::env::args().skip(1).filter(|a| a != "show") {
         println!("── {path}");
-        replay(&Trace::load(&path), show);
+        replay(&Trace::load(&path), &path, show);
     }
 }
 
@@ -128,8 +133,12 @@ fn value(said: &Said, fields: &[Field], mode: Mode) -> Option<String> {
     })
 }
 
-/// Names as the page writes them, to compare what the rows say.
-fn says(f: Field, v: i32, twelve: bool, lang: &str) -> String {
+/// The names a page in this language has: as recorded, or those of the two languages the website speaks.
+fn locale(lang: &str, extra: &Value) -> Locale {
+    let given = |k: &str| -> Option<Vec<String>> {
+        let all = extra[k].as_array()?.iter();
+        Some(all.map(|v| v.as_str().unwrap_or("").into()).collect())
+    };
     let english = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec";
     let turkish = "Oca Şub Mar Nis May Haz Tem Ağu Eyl Eki Kas Ara";
     let months = if lang.starts_with("tr") {
@@ -137,17 +146,40 @@ fn says(f: Field, v: i32, twelve: bool, lang: &str) -> String {
     } else {
         english
     };
-    let i = (v.max(1) - 1) as usize;
-    match f {
-        Field::Month => months.split(' ').nth(i).unwrap_or("?").to_string(),
-        Field::Period => if v == 0 { "AM" } else { "PM" }.to_string(),
-        Field::Minute => format!("{v:02}"),
-        Field::Hour if !twelve => format!("{v:02}"),
-        _ => v.to_string(),
+    let mut it = Locale::of(lang);
+    it.months = given("months").unwrap_or_else(|| months.split(' ').map(Into::into).collect());
+    if let Some([am, pm]) = given("periods").as_deref() {
+        it.periods = [am.clone(), pm.clone()];
     }
+    it
 }
 
-fn replay(trace: &Trace, show: bool) {
+fn day(v: &Value) -> Option<Date> {
+    let s = v.as_str()?;
+    Date::new(s.get(..4)?.parse().ok()?, two(s, 5), two(s, 8))
+}
+
+/// The days that cannot be chosen, as the page was given them.
+fn away(v: &Value) -> Vec<Away> {
+    let one = |v: &Value| {
+        if let Some(d) = day(v) {
+            return Some(Away::On(d));
+        }
+        if let Some(days) = v["dayOfWeek"].as_array() {
+            return Some(Away::Weekdays(days.iter().map(|d| n(d) as i32).collect()));
+        }
+        Some(Away::Between(day(&v["from"])?, day(&v["to"])?))
+    };
+    v.as_array().into_iter().flatten().filter_map(one).collect()
+}
+
+fn painted(it: &DateReel, engine: &Engine) -> Scene {
+    let mut scene = Scene::default();
+    it.paint(engine, &mut scene);
+    scene
+}
+
+fn replay(trace: &Trace, path: &str, show: bool) {
     let log = trace.log();
     let start = n(&log[0][0]);
     let css = |l: &Value| Some((l[2].as_str()?.to_string(), l[3].clone()));
@@ -185,13 +217,22 @@ fn replay(trace: &Trace, show: bool) {
     let twelve = has(Field::Period);
     let text = |k: &str| opts[k].as_str().map(str::to_string);
     let intro = !first["root.0"]["@data-reel-intro"].is_null();
+    let names = locale(&lang, extra);
+    let order: Vec<Field> = names.order.into_iter().filter(|f| has(*f)).collect();
+    if order != fields {
+        println!("  the order: theirs {fields:?}, ours {order:?}");
+    }
     let setup = Setup {
         mode,
         twelve: has(Field::Hour).then_some(twelve),
-        locale: Locale::of(&lang),
+        locale: names.clone(),
+        unavailable: away(&opts["unavailable"]),
+        dark: trace.dark(),
         min: text("min"),
         max: text("max"),
-        minute_step: opts["minuteStep"].as_i64().unwrap_or(5) as i32,
+        minute_step: opts["minuteStep"]
+            .as_i64()
+            .unwrap_or(if opts["locale"].is_null() { 5 } else { 1 }) as i32,
         disabled: opts["disabled"] == true,
         read_only: opts["readOnly"] == true,
         intro,
@@ -203,15 +244,25 @@ fn replay(trace: &Trace, show: bool) {
         .copied()
         .zip(cols.iter().map(|c| n(&c["at"][2]) - 16.0))
         .collect();
-    let lang_ = lang.clone();
+    let mut shots = Shots::beside(path, 1.5);
+    // (On the pictures each entry is a block in its colour, as large as its line.)
+    let block = shots.as_mut().map_or(0, |s| {
+        s.bare = false;
+        s.plain([255; 4])
+    });
+    let tongue = names.clone();
     let say = move |f: Field, v: i32, _: bool| {
         let w = wide.iter().find(|(x, _)| *x == f).map_or(0.0, |(_, w)| *w);
-        Words::whole(0, [w, 28.0], &says(f, v, twelve, &lang_))
+        Words::whole(block, [w, ROW], &name(f, v, twelve, &tongue))
     };
     let at = [n(&cols[0]["at"][0]), n(&cols[0]["at"][1])];
     let away = if intro { [0.0, 5000.0] } else { at };
     let mut engine = Engine::default();
-    engine.window = [1440.0, 900.0];
+    engine.window = match &extra["view"] {
+        Value::Null => [1440.0, 900.0],
+        v => [n(&v[0]), n(&v[1])],
+    };
+    engine.dpr = 1.5;
     engine.clock = start / 1000.0;
     let mut it = DateReel::new(setup, away, Rc::new(say))
         .with_value(value(&first, &fields, mode).as_deref());
@@ -244,7 +295,14 @@ fn replay(trace: &Trace, show: bool) {
                 it.seen(&engine);
             }
             frame = ms;
-            engine.frame_with(ms / 1000.0, &mut [&mut it]);
+            let moving = engine.frame_with(ms / 1000.0, &mut [&mut it]);
+            if let Some(shots) = &mut shots {
+                let here = log[i..].iter().take_while(|l| n(&l[0]) == ms);
+                let shot = here.filter(|l| l[1] == "shot").find_map(|l| l[2].as_str());
+                let [w, h] = it.size();
+                shots.around = vec![Rect::new(at[0], at[1], w, h).grown(6.0)];
+                shots.frame(painted(&it, &engine), &engine, ms / 1000.0, moving, shot);
+            }
         }
         engine.clock = ms / 1000.0;
         let at = [n(&l[2]), n(&l[3])];
@@ -284,12 +342,15 @@ fn replay(trace: &Trace, show: bool) {
                 let (what, now) = css(l).unwrap_or_default();
                 theirs.insert(what, now);
             }
-            "shown" => compare(&it, &theirs, ms - start, &mut styles, (twelve, &lang)),
+            "shown" => compare(&it, &theirs, ms - start, &mut styles, (twelve, &names)),
             _ => {}
         }
     }
     println!("ends at {:?}", it.value());
     styles.report();
+    if let Some(shots) = shots {
+        shots.report();
+    }
 }
 
 /// Whether the ring of the focus shows on an input.
@@ -305,7 +366,7 @@ fn compare(
     theirs: &Said,
     ms: f64,
     styles: &mut Styles,
-    (twelve, lang): (bool, &str),
+    (twelve, names): (bool, &Locale),
 ) {
     let looks = it.looks();
     let place = &theirs["col.0"]["at"];
@@ -353,7 +414,7 @@ fn compare(
         for (k, row) in look.rows.iter().enumerate() {
             let says = row
                 .value
-                .map_or(String::new(), |v| says(look.field, v, twelve, lang));
+                .map_or(String::new(), |v| name(look.field, v, twelve, names));
             for (side, band) in [("faint", false), ("sharp", true)] {
                 let v = &theirs[&format!("{side}.{}", i * ROWS + k)];
                 let what = format!("{what} {side} {k}");
