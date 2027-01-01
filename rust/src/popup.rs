@@ -926,18 +926,30 @@ impl Popup {
     pub fn anchor(&self, stretch: Stretch) -> Option<Rect> {
         let h = self.host?;
         let [x, y] = h.middle();
-        let even = stretch.sx == 1.0 && stretch.sy == 1.0;
-        let scale = |k: f64| {
-            let g = self.grow();
-            if even { fixed(g, 4) } else { fixed(g * k, 5) }
-        };
-        let (w, t) = (h.w * scale(stretch.sx), h.h * scale(stretch.sy));
+        let [kx, ky] = self.zoomed(stretch);
+        let (w, t) = (h.w * kx, h.h * ky);
         Some(Rect::new(
             x + fixed(stretch.x, 3) - w / 2.0,
             y + fixed(stretch.y, 3) - t / 2.0,
             w,
             t,
         ))
+    }
+
+    /// The control's `translate` and `scale` as its style has them, if it is moved.
+    pub fn borne(&self, stretch: Stretch) -> Option<([f64; 2], [f64; 2])> {
+        let to = [fixed(stretch.x, 3), fixed(stretch.y, 3)];
+        (to != [0.0; 2]).then(|| (to, self.zoomed(stretch)))
+    }
+
+    /// Its `scale`: how far it is swollen, times the stretch of a pull.
+    fn zoomed(&self, stretch: Stretch) -> [f64; 2] {
+        let g = self.grow();
+        if stretch.sx == 1.0 && stretch.sy == 1.0 {
+            [fixed(g, 4); 2]
+        } else {
+            [stretch.sx, stretch.sy].map(|k| fixed(g * k, 5))
+        }
     }
 
     /// Puts the surface where its control is now.

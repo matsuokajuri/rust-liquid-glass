@@ -96,6 +96,8 @@ pub struct Opener {
     /// A ring shows that the keyboard is on it (`:focus-visible`).
     pub ring: bool,
     hovered: bool,
+    /// Where the surface lay as the pointer was last looked for.
+    laid: Option<Rect>,
     /// Pressed while shut: it opens when let go on the control.
     waiting: bool,
     pointer: Option<[f64; 2]>,
@@ -122,6 +124,7 @@ impl Opener {
             by_key: false,
             ring: false,
             hovered: false,
+            laid: None,
             waiting: false,
             pointer: None,
         }
@@ -278,9 +281,13 @@ impl Opener {
                     .map_or(Stretch::default(), |v| v.stretch),
             )
         });
-        let r = stands.unwrap_or(self.at);
-        let corner = self.corners.min(r.w / 2.0).min(r.h / 2.0);
-        r.hit(&[corner; 4], &Matrix::ONE, at)
+        let (own, r) = (self.at, stands.unwrap_or(self.at));
+        let corner = self.corners.min(own.w / 2.0).min(own.h / 2.0);
+        // (Its corners are scaled with it.)
+        let [[x0, y0], [x1, y1]] = [own.middle(), r.middle()];
+        let by = [r.w / own.w.max(1e-6), r.h / own.h.max(1e-6)];
+        let how = Matrix::about(own.middle(), by, [x1 - x0, y1 - y0]);
+        own.hit(&[corner; 4], &how, at)
     }
 
     fn on_button(&self, engine: &Engine, at: [f64; 2]) -> bool {
@@ -297,17 +304,25 @@ impl Opener {
             Some(at) => engine.pointer(at),
             None => engine.pointer_gone(),
         }
-        self.hover(engine);
+        self.look(engine);
     }
 
     /// A press or its end is here. (The light goes by where the pointer moves alone.)
     fn touched(&mut self, engine: &mut Engine, at: [f64; 2]) {
         self.pointer = Some(at);
-        self.hover(engine);
+        self.look(engine);
     }
 
-    /// Whether the pointer is over the control, which also changes when something opens over it.
+    /// Whether the pointer is over the control changes as something opens over it, too. (A browser looks again once it
+    /// has laid something out anew, which a control does not need to be for its swelling and its being pulled.)
     pub fn hover(&mut self, engine: &mut Engine) {
+        let sheet = self.sheet(engine);
+        if std::mem::replace(&mut self.laid, sheet) != sheet {
+            self.look(engine);
+        }
+    }
+
+    fn look(&mut self, engine: &mut Engine) {
         let over = self.pointer.is_some_and(|at| self.on_control(engine, at));
         if over != self.hovered {
             self.hovered = over;

@@ -84,7 +84,7 @@ pub fn new(mut kit: Kit<'_>) -> Box<dyn Sheet> {
         Row::item(write("Delete")).destructive(),
     ];
     let face = vec![Piece::Icon(kit.picture(16.0, icons::ROWS), 1.0)];
-    let mut menu = GlassMenu::new(kit.id(), kit.id(), [40.0, TOP + 40.0], face, rows);
+    let mut menu = GlassMenu::new(kit.id(), kit.id(), [40.0, TOP + 152.0], face, rows);
     (menu.marks, menu.dark) = (marks, dark);
 
     rows = ["Duplicate", "Rename", "Move to…"]
@@ -92,7 +92,7 @@ pub fn new(mut kit: Kit<'_>) -> Box<dyn Sheet> {
         .into();
     rows[2] = rows[2].clone().disabled();
     let face = vec![Piece::Text(kit.words("Options", 14.0, true))];
-    let mut options = GlassDropdownMenu::new(kit.id(), kit.id(), [112.0, TOP + 44.0], face, rows);
+    let mut options = GlassDropdownMenu::new(kit.id(), kit.id(), [112.0, TOP + 156.0], face, rows);
     (options.menu.marks, options.menu.dark) = (marks, dark);
 
     let orders = ORDERS.map(|n| kit.words(n, 14.0, true)).to_vec();
@@ -101,7 +101,7 @@ pub fn new(mut kit: Kit<'_>) -> Box<dyn Sheet> {
         row.closes = Some(true);
     }
     let face = vec![Piece::Text(orders[0].clone())];
-    let mut order = GlassDropdownMenu::new(kit.id(), kit.id(), [230.0, TOP + 44.0], face, rows)
+    let mut order = GlassDropdownMenu::new(kit.id(), kit.id(), [230.0, TOP + 156.0], face, rows)
         .over(Over::Center);
     (order.menu.marks, order.menu.dark) = (marks, dark);
 
@@ -118,13 +118,13 @@ pub fn new(mut kit: Kit<'_>) -> Box<dyn Sheet> {
         Block::Text(kit.words("It can be brought back for 30 days.", 14.0, false)),
         Block::Closes(closes),
     ];
-    let delete = GlassPopover::new(kit.id(), kit.id(), [362.0, TOP + 40.0], face, blocks);
+    let delete = GlassPopover::new(kit.id(), kit.id(), [362.0, TOP + 152.0], face, blocks);
 
     let mut field = |x: f64, label: &str, placeholder: &str, choices| {
         let mut field = GlassSelect::new(
             kit.id(),
             kit.id(),
-            [x, TOP + 148.0],
+            [x, TOP + 18.0],
             kit.words(label, 14.0, true),
             kit.words(placeholder, 15.0, true),
             kit.picture(16.0, icons::DOWN),
@@ -182,7 +182,7 @@ pub fn new(mut kit: Kit<'_>) -> Box<dyn Sheet> {
         .into();
     let mut search = GlassSearch::new(
         kit.id(),
-        [500.0, TOP + 40.0, 420.0],
+        [600.0, TOP + 44.0, 320.0],
         vec![apps, files, people],
         kit.write(16.0, true),
         kit.words("Search", 16.0, false),
@@ -209,24 +209,6 @@ pub fn new(mut kit: Kit<'_>) -> Box<dyn Sheet> {
     for opener in sheet.openers() {
         opener.behind = page;
     }
-    //DEBUG
-    match std::env::var("OPEN").unwrap_or_default().as_str() {
-        "0" => sheet.menu.set_open(true),
-        "1" => sheet.options.menu.set_open(true),
-        "2" => sheet.order.menu.set_open(true),
-        "3" => sheet.delete.set_open(true),
-        "4" => sheet.country.set_open(true),
-        "5" => sheet.zone.set_open(true),
-        "6" => {
-            sheet.search.set_focus(true);
-            sheet.search.write("cal");
-        }
-        "7" => {
-            sheet.search.set_focus(true);
-        }
-        _ => {}
-    }
-    //END
     Box::new(sheet)
 }
 
@@ -390,13 +372,13 @@ impl Sheet for Menus {
 
     fn scenery(&self, s: &mut Scene, ink: Rgba, [_, h]: [f64; 2]) {
         for (x, y, w, tall, color, round) in [
-            (60.0, 66.0, 96.0, 96.0, 0x0025_63eb, 48.0),
-            (250.0, 20.0, 120.0, 18.0, 0x00f5_9e0b, 9.0),
-            (420.0, 60.0, 76.0, 76.0, 0x00dc_2626, 16.0),
+            (60.0, 66.0, 110.0, 110.0, 0x0025_63eb, 55.0),
+            (250.0, 130.0, 120.0, 18.0, 0x00f5_9e0b, 9.0),
+            (420.0, 60.0, 110.0, 110.0, 0x00dc_2626, 20.0),
             (690.0, 70.0, 130.0, 130.0, 0x000e_a5e9, 65.0),
-            (360.0, 230.0, 90.0, 60.0, 0x0016_a34a, 12.0),
+            (360.0, 260.0, 120.0, 80.0, 0x0016_a34a, 16.0),
             (110.0, 300.0, 150.0, 150.0, 0x0093_33ea, 75.0),
-            (560.0, 300.0, 240.0, 20.0, 0x00f5_9e0b, 10.0),
+            (600.0, 300.0, 240.0, 20.0, 0x00f5_9e0b, 10.0),
         ] {
             s.fill(Rect::new(x, TOP + y, w, tall), round, hex(color, 1.0));
         }

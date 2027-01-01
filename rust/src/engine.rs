@@ -58,6 +58,9 @@ pub struct View {
     /// How far its host goes once the glass is drawn and before the frame is shown: the canvas goes along with it (a
     /// surface whose control moves with the glass that holds the two).
     pub slip: [f64; 2],
+    /// What its host's style says, `translate` and `scale`, where the canvas is laid out in it on a fraction of a px that
+    /// undoes the first (the control of a popup): a browser paints it from a whole one on.
+    pub borne: Option<([f64; 2], [f64; 2])>,
     /// The glass whose host holds this one's: a button on a card. The two never melt together, and a press on this one
     /// is not the other's.
     pub inside: Option<Id>,
@@ -113,6 +116,7 @@ impl View {
             choices: true,
             stretched: None,
             slip: [0.0; 2],
+            borne: None,
             inside: None,
             dialog: None,
             through: false,
@@ -630,6 +634,7 @@ impl Engine {
         }
         let drawn = shape.as_ref().and_then(|s| p.trigger(s, self.dpr));
         v.cut = drawn.as_ref().and_then(|(_, cut)| cut.map(|c| (c, true)));
+        v.borne = p.borne(v.stretch);
         v.lens = drawn.map(|(m, _)| m);
         let Some(v) = self.views.get_mut(panel) else {
             return;

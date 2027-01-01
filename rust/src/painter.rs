@@ -1398,14 +1398,22 @@ impl Painter {
                     let mut r = w.stands(*id, m);
                     if w.page && m.scale == 1.0 && m.stretched == [1.0; 2] {
                         // (A canvas in something that was moved stands on the grid from there.)
+                        let grid = w.f.grid;
                         let [part, page] = [place.matrix.0, w.glass_to.0];
                         let by = if part[..4] == page[..4] && page[0] > 0.0 && page[3] > 0.0 {
                             [(part[4] - page[4]) / page[0], (part[5] - page[5]) / page[3]]
                         } else {
                             [0.0; 2]
                         };
-                        r = snapped(&Rect::new(r.x - by[0], r.y - by[1], r.w, r.h), w.f.grid);
+                        r = snapped(&Rect::new(r.x - by[0], r.y - by[1], r.w, r.h), grid);
                         (r.x, r.y) = (r.x + by[0], r.y + by[1]);
+                        // (Laid out a fraction of a px off its host's corner, painted from a whole one on, and scaled.)
+                        let borne = w.f.engine.views.get(id).and_then(|v| v.borne);
+                        if let Some((to, by)) = borne {
+                            let off = |at: f64| ((at * grid + 0.5 + 1e-6).floor() / grid) - at;
+                            r.x += off(r.x - to[0]) * by[0];
+                            r.y += off(r.y - to[1]) * by[1];
+                        }
                     }
                     let at = Place {
                         matrix: w.glass_to,
