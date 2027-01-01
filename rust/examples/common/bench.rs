@@ -313,6 +313,10 @@ pub fn run<P: Part>(path: &str, show: bool, build: impl Fn(&Given, &mut Pictures
     let (names, mut parts): (Vec<_>, Vec<_>) = parts.into_iter().unzip();
     let log = trace.log();
     let first = log.iter().map(|l| n(&l[0])).next().unwrap_or(0.0) / 1000.0;
+    // Where the pointer was on the page before.
+    if told["pointer"].is_array() {
+        engine.pointer([n(&told["pointer"][0]), n(&told["pointer"][1])]);
+    }
     for i in 0..400 {
         let now = first - f64::from(400 - i) / 60.0;
         let (moving, scene) = frame(&mut engine, &mut parts, now);
