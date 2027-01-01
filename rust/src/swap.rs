@@ -1,7 +1,7 @@
 //! What a button says or shows, and how that changes inside glass: `GlassSwap` and `GlassReveal` of glass-layer.tsx.
 
 use crate::components::Tick;
-use crate::css::{EASE_OUT, Ease, QUICK_OUT, SOFT_OUT, Transition, played};
+use crate::css::{EASE_OUT, Ease, QUICK_OUT, SOFT_OUT, Transition, laid, played, told};
 use crate::scene::{Group, Matrix, Rect, Rgba, Scene, Words};
 use crate::spring::Tempo;
 
@@ -257,12 +257,12 @@ impl Reveal {
         let t = self.open();
         let tall = self.word.size[1].max(self.icon.size[1]);
         if self.keep {
-            return [self.icon.size[0] + (self.gap + self.word.size[0]) * t, tall];
+            let beside = laid(told(self.gap + self.word.size[0]) * t);
+            return [self.icon.size[0] + beside, tall];
         }
-        [
-            self.icon.size[0] + (self.word.size[0] - self.icon.size[0]) * t,
-            tall,
-        ]
+        // (Its two widths are read back from the page, and are as exact as the page tells them.)
+        let [icon, word] = [&self.icon, &self.word].map(|w| told(w.size[0]));
+        [laid(icon + (word - icon) * t), tall]
     }
 
     /// Its top left at `at`.

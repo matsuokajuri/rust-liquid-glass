@@ -1343,8 +1343,8 @@ impl Painter {
                         continue;
                     };
                     let mut r = w.stands(m);
-                    if w.page && m.scale == 1.0 && m.stretched == [1.0; 2] {
-                        r = snapped(&r, w.f.grid);
+                    if w.page {
+                        r = on_grid(m, &r, w.f.grid);
                     }
                     let at = Place {
                         matrix: w.glass_to,
@@ -2407,6 +2407,23 @@ fn snapped(r: &Rect, grid: f64) -> Rect {
     let to = |v: f64| (v * grid + 0.5 + 1e-6).floor() / grid;
     let (x, y) = (to(r.x), to(r.y));
     Rect::new(x, y, to(r.x + r.w) - x, to(r.y + r.h) - y)
+}
+
+/// A glass's canvas, whose box on the page is `r`, on whole px. Inside a host that is scaled it is put there before the scale,
+/// seen from the host's corner.
+fn on_grid(m: &Lens, r: &Rect, grid: f64) -> Rect {
+    let [kx, ky] = m.stretched.map(|v| v * m.scale);
+    if [kx, ky] == [1.0; 2] {
+        return snapped(r, grid);
+    }
+    let own = Rect::new(m.left, m.top, m.width, m.height);
+    let to = snapped(&own, grid);
+    Rect::new(
+        r.x + (to.x - own.x) * kx,
+        r.y + (to.y - own.y) * ky,
+        to.w * kx,
+        to.h * ky,
+    )
 }
 
 /// The parts of a canvas that are drawn, in its device px: all of it, one box of it or all but that box (the seam

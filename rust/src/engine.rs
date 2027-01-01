@@ -59,6 +59,8 @@ pub struct View {
     /// Its host is disabled in words of its own (`data-disabled`: a whole toolbar), not as a button is: it swells under
     /// the pointer and a press as ever, but it is neither lit nor pulled.
     pub dull: bool,
+    /// A box of what the host holds that sticks out of it, where it lies at rest: the pointer on that is on the host too.
+    pub reach: Option<Rect>,
     /// How much of a press's flash it takes. `None`: all of it, or [`Make::flash`] for a surface that works out its own lens.
     pub share: Option<f64>,
     /// A choice pressed in it (a row of a list) lights it up around the choice. False: its owner brings that light itself.
@@ -123,6 +125,7 @@ impl View {
             light_of: None,
             disabled: false,
             dull: false,
+            reach: None,
             share: None,
             choices: true,
             stretched: None,
@@ -169,6 +172,7 @@ impl View {
             let ([w, h], [x, y]) = (self.laid(&host).map(|v| v * self.size), host.middle());
             let at_rest = super::scene::Rect::new(x - w / 2.0, y - h / 2.0, w, h);
             at_rest.hit(&host.corners, &self.carry(), at)
+                || (self.reach).is_some_and(|r| r.hit(&[0.0; 4], &self.carry(), at))
         })
     }
 

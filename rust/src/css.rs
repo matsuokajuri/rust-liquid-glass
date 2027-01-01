@@ -43,6 +43,18 @@ impl Ease {
     }
 }
 
+/// A length as the browser's layout keeps it: in 64ths of a px, what is over cut off and not rounded.
+pub fn laid(length: f64) -> f64 {
+    (length * 64.0 + 1e-9f64.copysign(length)).trunc() / 64.0
+}
+
+/// A length as `getComputedStyle` tells it: six digits, no more.
+pub fn told(length: f64) -> f64 {
+    let whole = length.abs().max(1.0).log10().floor() as i32 + 1;
+    let unit = 10f64.powi(6 - whole);
+    (length * unit).round() / unit
+}
+
 /// How far an animation is that began at `since` (`animation-fill-mode: both`): eased, 0 to 1.
 pub fn played(now: f64, since: f64, delay: f64, time: f64, ease: Ease) -> f64 {
     ease.at((now - since - delay) / time.max(1e-9))
@@ -146,6 +158,14 @@ impl Transition {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_width_that_is_read_back_loses_a_64th() {
+        assert_eq!(told(37.703125), 37.7031);
+        assert_eq!(laid(37.703125), 37.703125);
+        assert_eq!(laid(told(37.703125)), 37.6875);
+        assert_eq!((laid(told(43.0625)), laid(-0.02)), (43.0625, -0.015625));
+    }
 
     #[test]
     fn curves_go_from_one_end_to_the_other() {

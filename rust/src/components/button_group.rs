@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use super::button::{Colors, DISABLED, Glass, PILL, Placed, RING};
 use super::{Component, Event, Key, Tick};
-use crate::css::Transition;
+use crate::css::{Transition, laid};
 use crate::engine::{Engine, Id, View};
 use crate::scene::{Group, Matrix, Owner, Rect, Rgba, Scene, Words, hex, with_alpha};
 use crate::spring::Tempo;
@@ -221,7 +221,7 @@ impl GroupItem {
         let m = size.measures();
         let ends = match &self.face {
             Face::Plain(_) => self.padding.unwrap_or(m.ends),
-            Face::Word { ends, .. } => m.ends * ends.value(now),
+            Face::Word { ends, .. } => laid(m.ends * ends.value(now)),
         };
         self.width
             .unwrap_or(self.content(m.gap) + 2.0 * ends)

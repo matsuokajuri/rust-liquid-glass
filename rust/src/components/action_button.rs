@@ -11,7 +11,7 @@
 use super::button::{DISABLED, Glass, PILL, Placed, Pressing, ring};
 use super::sweep::{Call, Control, Place, Side, sweep_from};
 use super::{Component, Event, Tick};
-use crate::css::{Ease, LINEAR, SOFT_OUT, Transition, played};
+use crate::css::{Ease, LINEAR, SOFT_OUT, Transition, laid, played};
 use crate::engine::{Engine, Id};
 use crate::layer::Drops;
 use crate::scene::{Group, Item, Matrix, Owner, Paint, Rect, Rgba, Scene, Words};
@@ -290,7 +290,7 @@ impl GlassActionButton {
 
     fn label_width(&self) -> f64 {
         self.wide
-            .map_or(self.shown().size()[0], |w| w.value(self.now))
+            .map_or(self.shown().size()[0], |w| laid(w.value(self.now)))
     }
 
     /// Its box at rest, in page px.
@@ -299,9 +299,20 @@ impl GlassActionButton {
         let wide = 2.0 * self.glass.border()
             + m.lead
             + self.label_width()
-            + self.spacer.value(self.now)
+            + laid(self.spacer.value(self.now))
             + m.merged;
         Rect::new(self.at[0], self.at[1], wide, m.tall)
+    }
+
+    /// The label's box: larger than the text on every side, and so than the button above and below.
+    fn label_box(&self) -> Rect {
+        let (at, tall) = (self.rect(), self.shown().size()[1]);
+        Rect::new(
+            at.x + self.glass.border() + self.size.measures().lead - ROOM,
+            at.y + (at.h - tall) / 2.0 - ROOM,
+            self.label_width() + 2.0 * ROOM,
+            tall + 2.0 * ROOM,
+        )
     }
 
     fn paint_label(&self, at: [f64; 2], color: Rgba, scene: &mut Scene) {
@@ -428,6 +439,10 @@ impl Component for GlassActionButton {
         .put(self.id, engine);
         if let Some(view) = engine.views.get_mut(&self.id) {
             view.layer.drops = if idle { Drops::Apart } else { Drops::Merged };
+            // The box sticks out of the button, and the pointer on it is on the button.
+            let (label, [bx, by]) = (self.label_box(), view.layer.bend());
+            let (mid, w, h) = (label.middle(), label.w * bx, label.h * by);
+            view.reach = Some(Rect::new(mid[0] - w / 2.0, mid[1] - h / 2.0, w, h));
             if std::mem::take(&mut self.turned) {
                 view.again();
             }
@@ -468,22 +483,16 @@ impl Component for GlassActionButton {
             s.group(clear, |s| {
                 s.glass(self.id);
                 s.group(carried, |s| {
-                    let text = self.shown().size();
-                    let wide = self.label_width();
-                    let left = at.x + border + m.lead;
-                    let label = Rect::new(
-                        left - ROOM,
-                        at.y + (at.h - text[1]) / 2.0 - ROOM,
-                        wide + 2.0 * ROOM,
-                        text[1] + 2.0 * ROOM,
-                    );
+                    let label = self.label_box();
                     let faded = Group {
                         matrix: Matrix::about(label.middle(), bend, [0.0; 2]),
                         clip: Some((label, [0.0; 4])),
                         mask: vec![(label, fade(90.0, label.w)), (label, fade(180.0, label.h))],
                         ..Group::default()
                     };
-                    s.group(faded, |s| self.paint_label([left, label.y + ROOM], ink, s));
+                    s.group(faded, |s| {
+                        self.paint_label([label.x + ROOM, label.y + ROOM], ink, s)
+                    });
                     // (The drop's box hangs on the host's padding box: a border moves it in.)
                     let middle = [
                         at.x + at.w - border - m.tall / 2.0,
