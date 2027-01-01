@@ -2,6 +2,8 @@
 //! and the flat pills of text that lie on a pane (a toast's action, its cancel).
 
 use crate::css::{EASE_IN_OUT, Ease, played};
+use crate::engine::View;
+use crate::layer::Host;
 use crate::moves::{Moves, TAILWIND, Way};
 use crate::scene::{Group, Item, Matrix, Rect, Rgba, Scene, Words, hex, with_alpha};
 use crate::view::Rgb;
@@ -29,14 +31,37 @@ pub fn ring(at: Rect, corners: f64, scene: &mut Scene) {
     scene.line(around, corners, 2.0, hex(0x32_91ff, 1.0));
 }
 
-/// Whether a point is in a box with round corners.
+/// Whether a pointer is on a box with round corners. Chromium asks it of the square of one CSS px that starts at the
+/// pointer, against the box on whole pixels: a box is hit up to 1 px to the left of and above its edge.
 pub fn inside(at: Rect, corners: f64, [x, y]: [f64; 2]) -> bool {
-    if !at.has([x, y]) {
+    let at = Rect {
+        x: at.x.round(),
+        y: at.y.round(),
+        w: (at.x + at.w).round() - at.x.round(),
+        h: (at.y + at.h).round() - at.y.round(),
+    };
+    if x + 1.0 <= at.x || y + 1.0 <= at.y || x >= at.x + at.w || y >= at.y + at.h {
         return false;
     }
     let r = corners.min(at.w / 2.0).min(at.h / 2.0);
-    let from = |v: f64, low: f64, long: f64| (low + r - v).max(v - (low + long - r)).max(0.0);
+    // From the nearest point of the square to the box less its corners.
+    let from = |v: f64, low: f64, long: f64| (low + r - v - 1.0).max(v - (low + long - r)).max(0.0);
     from(x, at.x, at.w).hypot(from(y, at.y, at.h)) <= r
+}
+
+/// The glass of `v` on a host that is laid out at `r` and stands, scaled by `size`, about `middle`.
+pub(crate) fn scaled(v: &mut View, r: Rect, middle: [f64; 2], size: f64, corners: f64, page: Rgb) {
+    let (w, h) = ((r.w + 0.5).floor(), (r.h + 0.5).floor());
+    v.host = Some(Host {
+        x: middle[0] - w / 2.0,
+        y: middle[1] - h / 2.0,
+        w,
+        h,
+        corners: [corners; 4],
+        surface: page,
+    });
+    v.wide = Some(r.w * size);
+    v.visible = true;
 }
 
 /// A circle, or a part of one, as a line: about `c`, from angle `a` to `b` (radians, clockwise from the right).

@@ -7,8 +7,6 @@
 //! `keydown|keyup`, `draw` (gl canvas, viewport, canvas height, uniforms) and `copy` (host canvas, gl canvas, drawImage arguments).
 #![allow(dead_code)]
 
-pub mod panes;
-
 use std::collections::BTreeMap;
 
 use liquid_glass::view::Uniforms;

@@ -13,12 +13,12 @@
 
 use super::gather::{GATHER, Options, RunId};
 use super::parts::{
-    DRAW, Icon, Pill, PillLook, arc, beginning, drawn, grey, ink, inside, ring, spin,
+    DRAW, Icon, Pill, PillLook, arc, beginning, drawn, grey, ink, inside, ring, scaled, spin,
 };
 use super::{Component, Event, Key, Tick};
 use crate::css::{EASE_OUT, Ease, QUICK_OUT};
 use crate::engine::{Engine, Id, News, View};
-use crate::layer::{Host, Layer, Make, fixed};
+use crate::layer::{Layer, Make, fixed};
 use crate::makes;
 use crate::moves::{Moves, TAILWIND, Timing, Way, spring};
 use crate::scene::{Group, Item, Matrix, Owner, Paint, Rect, Scene, Words, with_alpha};
@@ -459,6 +459,12 @@ pub struct Toaster {
     ids: ToastId,
     run: Option<RunId>,
     arrived: bool,
+    /// It has been laid out anew since the last frame.
+    laid: bool,
+    /// What moves changes its size too, so the page is laid out on every frame.
+    sizing: bool,
+    /// The frame whose page was there as this one's styles were worked out.
+    was: f64,
     seen: Option<News>,
     listed: bool,
     /// `--toast-front-height`, `--toast-stack-height`, `--toast-count`.
@@ -518,6 +524,9 @@ impl Toaster {
             ids: 0,
             run: None,
             arrived: false,
+            laid: false,
+            sizing: false,
+            was: 0.0,
             seen: None,
             listed: false,
             front: 0.0,
@@ -588,12 +597,14 @@ impl Toaster {
 
     /// Sends one toast away, or (`None`) all of them.
     pub fn dismiss(&mut self, id: Option<ToastId>) {
-        let all: Vec<ToastId> = self.queue.iter().map(|e| e.id).collect();
-        for one in all {
-            if id.is_none_or(|id| id == one) {
-                self.close(one, Why::Dismissed);
+        let Some(id) = id else {
+            // (All of them at once: none that waits for room gets it on the way.)
+            for e in self.queue.drain(..) {
+                self.said.push(Said::Gone(e.id, Why::Dismissed));
             }
-        }
+            return self.arrange();
+        };
+        self.close(id, Why::Dismissed);
     }
 
     /// The handler of a pending button has finished, and the toast goes; where it failed, it stays.
@@ -784,6 +795,7 @@ impl Toaster {
             count += 1.0;
         }
         (self.stack, self.count) = (sum, count);
+        self.laid = true;
     }
 
     // ---- the time they have ----------------------------------------------------------------
@@ -1391,6 +1403,7 @@ impl Toaster {
             let gone = matches!(p.ending, Some(Some(t)) if t <= now);
             if gone {
                 engine.views.remove(&p.view);
+                self.laid = true;
             }
             !gone
         });
@@ -1452,9 +1465,9 @@ impl Toaster {
         h.shown = headed;
         h.clearing &= headed;
         let way = Way::new(0.3, QUICK_OUT);
-        h.at.go([to], now, (!still).then_some(&way));
+        h.at.go_seen([to], self.was, now, (!still).then_some(&way));
         let there = f64::from(u8::from(headed));
-        h.clear.go([there], now, Some(&way));
+        h.clear.go_seen([there], self.was, now, Some(&way));
         let mut moving = h.at.moving(now) | h.clear.moving(now);
         let pad = Way::new(REVEAL.0, REVEAL.1);
         let tick = Tick {
@@ -1466,6 +1479,7 @@ impl Toaster {
             h.faces[i].show(word);
             moving |= h.faces[i].step(tick);
             h.pads[i].go([if word { 14.0 } else { 10.0 }], now, Some(&pad));
+            self.sizing |= h.pads[i].moving(now);
             moving |= h.pads[i].moving(now);
         }
         moving
@@ -1474,6 +1488,7 @@ impl Toaster {
     /// The styles of this frame, and the transitions they set out on.
     fn styles(&mut self) -> bool {
         let (now, still, leave) = (self.now, self.still, self.leave);
+        let seen = self.was;
         let open = f64::from(u8::from(self.open()));
         let (wide, spring) = (self.wide(), self.spring());
         let on = |spot: Option<Spot>| spot.and_then(Spot::toast);
@@ -1522,8 +1537,9 @@ impl Toaster {
                     Some(Way::new(0.25, EASE_OUT)),
                 ],
             };
-            p.height.go([tall], now, height.as_ref());
+            p.height.go_seen([tall], seen, now, height.as_ref());
             let h = p.height.value(now)[0];
+            self.sizing |= p.height.moving(now);
             let to = match p.swiped.filter(|_| ending) {
                 Some(Aim::Left) => [-1.1 * wide, y],
                 Some(Aim::Right) => [1.1 * wide, y],
@@ -1531,10 +1547,10 @@ impl Toaster {
                 Some(Aim::Down) => [0.0, y + h],
                 None => [p.swipe[0], y + p.swipe[1]],
             };
-            p.at.go(to, now, at.as_ref());
-            p.size.go([size], now, scale.as_ref());
+            p.at.go_seen(to, seen, now, at.as_ref());
+            p.size.go_seen([size], seen, now, scale.as_ref());
             let there = f64::from(u8::from(!ending && !starting));
-            p.clear.go([there], now, clear.as_ref());
+            p.clear.go_seen([there], seen, now, clear.as_ref());
 
             // A toast behind the newest is as tall as it, and says nothing until the pile is opened into a list. (It goes quiet
             // a moment late: by then the newer toast has come up over it.)
@@ -1545,10 +1561,11 @@ impl Toaster {
             };
             let quiet = Way::new(0.2, TAILWIND).after(late);
             let blurs = ending && !still;
-            p.inner.go([says], now, (!blurs).then_some(&quiet));
+            p.inner
+                .go_seen([says], seen, now, (!blurs).then_some(&quiet));
             let away = Way::along(leave.time, Timing::stops(&[0.2, 0.55, 0.8, 0.93, 1.0]));
             let blur = if blurs { leave.blur } else { 0.0 };
-            p.blur.go([blur], now, blurs.then_some(&away));
+            p.blur.go_seen([blur], seen, now, blurs.then_some(&away));
 
             let way = Way::new(0.15, TAILWIND);
             let shows = f64::from(u8::from(near.contains(&Some(p.id)) && !ending));
@@ -1612,7 +1629,7 @@ impl Toaster {
             if v.make != make {
                 v.make = make.clone();
             }
-            put(v, r, middle, size, CORNERS, self.page);
+            scaled(v, r, middle, size, CORNERS, self.page);
         }
         let Some(h) = &self.header else { return };
         let row = self.row(h);
@@ -1631,7 +1648,7 @@ impl Toaster {
                 v.pull = false;
                 v
             });
-            put(v, r, r.middle(), 1.0, 999.0, self.page);
+            scaled(v, r, r.middle(), 1.0, 999.0, self.page);
         }
     }
 
@@ -1893,21 +1910,6 @@ struct Row {
     clear: Rect,
 }
 
-/// The glass of `v` on a host that is laid out at `r` and stands, scaled by `size`, about `middle`.
-fn put(v: &mut View, r: Rect, middle: [f64; 2], size: f64, corners: f64, page: Rgb) {
-    let (w, h) = ((r.w + 0.5).floor(), (r.h + 0.5).floor());
-    v.host = Some(Host {
-        x: middle[0] - w / 2.0,
-        y: middle[1] - h / 2.0,
-        w,
-        h,
-        corners: [corners; 4],
-        surface: page,
-    });
-    v.wide = Some(r.w * size);
-    v.visible = true;
-}
-
 /// The header's layers of frost for the toasts' blur of `blur` px, cut by `cut` px at the sides and `clear` of the
 /// way there: how blurred each is, and its masks (`hazeLayers`).
 fn haze_layers(
@@ -1983,6 +1985,7 @@ impl Component for Toaster {
     }
 
     fn step(&mut self, tick: Tick, engine: &mut Engine) -> bool {
+        let last = self.now;
         (self.now, self.still) = (tick.now, tick.still);
         // One place on the screen has news at a time.
         let place = self.side as u8 * 3 + self.align as u8;
@@ -1999,8 +2002,15 @@ impl Component for Toaster {
             self.dismiss(None);
         }
         self.due(engine);
-        // (The stack may have moved under a pointer that rests.)
-        self.hover(engine);
+        // (A browser looks again what is under a pointer that rests when the page has been laid out anew. What only
+        // moves, by a transform, does not count.)
+        self.was = self.now;
+        if std::mem::take(&mut self.laid) {
+            self.was = last;
+            self.hover(engine);
+        } else if self.sizing {
+            self.hover(engine);
+        }
         self.pull(tick.now);
         let (count, stack) = (self.count, self.stack);
         for p in &mut self.panes {
@@ -2016,6 +2026,7 @@ impl Component for Toaster {
                 };
             }
         }
+        self.sizing = false;
         let head = self.head_up();
         let moving = self.styles();
         self.place_glass(engine);

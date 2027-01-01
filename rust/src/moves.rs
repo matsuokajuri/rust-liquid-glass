@@ -129,6 +129,14 @@ impl<const N: usize> Moves<N> {
 
     /// The style says `to` on this frame. `None`: the property is not (or no longer) under `transition`: it is there at once.
     pub fn go(&mut self, to: [f64; N], now: f64, way: Option<&Way>) {
+        self.go_seen(to, now, now, way);
+    }
+
+    /// The same of a style that was worked out before this frame, when `seen` was the last one: it sets out from what
+    /// that frame showed. (A page that measures itself after a change has its styles worked out there and then, and the
+    /// clock of what moves stands still between frames. What only the frame itself finds out, as what is under the
+    /// pointer, goes from where things have got to on it.)
+    pub fn go_seen(&mut self, to: [f64; N], seen: f64, now: f64, way: Option<&Way>) {
         let Some(way) = way.filter(|w| w.time + w.wait > 0.0) else {
             *self = Self::at(to);
             return;
@@ -136,14 +144,14 @@ impl<const N: usize> Moves<N> {
         if to == self.to {
             return;
         }
-        let here = self.value(now);
+        let here = self.value(seen);
         if here == to {
             *self = Self::at(to);
             return;
         }
         let (mut share, mut back) = (1.0, here);
-        if self.moving(now) && self.back == to {
-            share = (self.along(now) * self.share + 1.0 - self.share)
+        if self.moving(seen) && self.back == to {
+            share = (self.along(seen) * self.share + 1.0 - self.share)
                 .abs()
                 .clamp(0.0, 1.0);
             back = self.to;
@@ -220,6 +228,16 @@ mod tests {
         assert!((m.left(0.75) - 0.25).abs() < 1e-12);
         m.go([5.0, 5.0], 0.8, None);
         assert_eq!((m.value(0.8), m.left(0.8)), ([5.0, 5.0], 0.0));
+    }
+
+    #[test]
+    fn what_was_worked_out_before_the_frame_sets_out_from_the_last_one() {
+        let way = Way::new(1.0, LINEAR);
+        let mut m = Moves::at([0.0]);
+        m.go([1.0], 0.0, Some(&way));
+        m.go_seen([0.5], 0.2, 0.3, Some(&way));
+        assert!((m.value(0.3)[0] - 0.2).abs() < 1e-12);
+        assert_eq!(m.left(0.3), 1.0);
     }
 
     /// The curve a toast arrives on, whose stops the original writes out as its fallback.
