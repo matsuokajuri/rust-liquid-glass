@@ -29,6 +29,7 @@ pub mod rows;
 pub mod search;
 pub mod select;
 pub mod slide_to_confirm;
+pub mod sweep;
 pub mod switch;
 pub mod tab_bar;
 pub mod tab_bar_motion;
