@@ -1534,7 +1534,8 @@ impl Painter {
                         } else {
                             [0.0; 2]
                         };
-                        r = snapped(&Rect::new(r.x - by[0], r.y - by[1], r.w, r.h), grid);
+                        let [x, y] = [(r.x, by[0]), (r.y, by[1])].map(|(v, by)| laid(v, by));
+                        r = snapped(&Rect::new(x, y, r.w, r.h), grid);
                         (r.x, r.y) = (r.x + by[0], r.y + by[1]);
                         if let Some(b) = w.f.engine.views.get(id).and_then(|v| v.borne) {
                             (r, through) = borne(&r, &b, grid, w.f.dpr, tex.size);
@@ -2745,13 +2746,23 @@ fn border(width: f64, grid: f64) -> f64 {
     (width * grid).floor().max(1.0) / grid
 }
 
+/// Where a canvas at `v` is laid out in a host that is moved `by` so much. Its `left` and `top` undo that, in 64ths of a
+/// px, cut off towards nothing; and since it reaches out of its host they are below that.
+fn laid(v: f64, by: f64) -> f64 {
+    if by == 0.0 {
+        v
+    } else {
+        ((v - by) * 64.0 - 1e-6).ceil() / 64.0
+    }
+}
+
 /// Where the canvas of a host lies that is moved and scaled, and the layer it comes through (see `canvas_on`).
 fn borne(r: &Rect, b: &Borne, grid: f64, dpr: f64, size: [u32; 2]) -> (Rect, [f64; 4]) {
     if b.to != [0.0; 2] {
         // Laid out a fraction of a px off its host's corner, it is painted from a whole one on, and then scaled.
-        let off = |at: f64| (at * grid + 0.5 + 1e-6).floor() / grid - at;
-        let x = r.x + off(r.x - b.to[0]) * b.by[0];
-        let y = r.y + off(r.y - b.to[1]) * b.by[1];
+        let off = |v: f64, by: f64| (laid(v, by) * grid + 0.5 + 1e-6).floor() / grid - (v - by);
+        let x = r.x + off(r.x, b.to[0]) * b.by[0];
+        let y = r.y + off(r.y, b.to[1]) * b.by[1];
         return (Rect::new(x, y, r.w, r.h), [0.0; 4]);
     }
     // Chrome keeps a canvas of fewer px than this in memory, not on the GPU, and paints it with the rest of its host.

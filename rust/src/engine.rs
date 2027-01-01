@@ -664,7 +664,7 @@ impl Engine {
             ..host
         });
         // (The lag of `--anchor-height` is a fraction of a px, and the browser lays the canvas on whole ones without it.)
-        v.slip = if p.item.is_some() { p.slip } else { [0.0; 2] };
+        v.slip = p.slip;
         // The surface's glass is drawn while the surface moves, and not for the light of a press alone: once the surface
         // is there, that stays on it as it was until something has it drawn again. It goes where its host does.
         let read = v.read;
