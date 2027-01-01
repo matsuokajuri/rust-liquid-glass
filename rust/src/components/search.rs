@@ -4,8 +4,8 @@
 //! Command.
 // MIT, https://github.com/bilalgursen/liquid-glass
 
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, VecDeque};
 
 use super::field::{Field, Write};
 use super::opener::{DISABLED, FOCUS, INK, WHITE};
@@ -203,6 +203,9 @@ pub struct GlassSearch {
     pub arrive: bool,
     /// A chosen result takes a while: the field empties only when you call [`Self::settle`].
     pub settles: bool,
+    /// So many frames after results are listed the field knows how tall they are. A page finds that out once it has laid
+    /// them out: mostly by the next frame.
+    pub learns: usize,
     /// How wide a scroll bar is that takes room of its own. 0 where bars lie over the page.
     pub bar: f64,
 
@@ -241,7 +244,8 @@ pub struct GlassSearch {
     height: f64,
     cut: f64,
     goal: (f64, bool),
-    measured: f64,
+    /// How tall the results have been on the last frames.
+    listed: VecDeque<f64>,
     driven: bool,
     pad: Transition,
     line: Transition,
@@ -283,6 +287,7 @@ impl GlassSearch {
             limit: 50,
             arrive: false,
             settles: false,
+            learns: 1,
             bar: 0.0,
             layer: None,
             sent: BTreeMap::new(),
@@ -313,7 +318,7 @@ impl GlassSearch {
             height: HEIGHT,
             cut: HEIGHT,
             goal: (HEIGHT, false),
-            measured: 0.0,
+            listed: VecDeque::new(),
             driven: false,
             pad: Transition::at(END),
             line: Transition::at(0.0),
@@ -905,15 +910,17 @@ impl GlassSearch {
     /// The field's height: it rides a spring into its results and back over them. Open, a new count of results gives
     /// it its new height at once.
     fn grow(&mut self, dt: f64, quick: bool) {
-        // (The page tells how tall the results are once it has laid them out: a frame late.)
-        let now = if self.open || self.leaving {
+        let listed = if self.open || self.leaving {
             (self.body(&self.shown).tall + 0.5).floor()
         } else {
             0.0
         };
-        let body = std::mem::replace(&mut self.measured, now);
+        self.listed.push_back(listed);
+        while self.listed.len() > self.learns + 1 {
+            self.listed.pop_front();
+        }
         let body = if self.open && self.melting.is_none() {
-            body
+            self.listed[0]
         } else {
             0.0
         };

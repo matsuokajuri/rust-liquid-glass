@@ -290,14 +290,14 @@ fn one(scene: &mut Scene, row: &Row, b: Rect, look: Look, lit: bool) {
     if row.kind == Kind::Line {
         return scene.fill(b, 0.0, with_alpha(ink, 0.15));
     }
-    if lit {
-        scene.fill(b, ROW_CORNERS, with_alpha(ink, 0.1));
-    }
     let ink = match (row.destructive, look.dark) {
         (true, true) => RED_ON_DARK,
         (true, false) => RED,
         _ => ink,
     };
+    if lit {
+        scene.fill(b, ROW_CORNERS, with_alpha(ink, 0.1));
+    }
     let color = with_alpha(ink, 1.0);
     if row.kind == Kind::Label {
         return row

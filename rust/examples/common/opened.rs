@@ -414,12 +414,44 @@ pub fn alpha(css: &Value) -> Option<f64> {
 }
 
 pub fn rgb(css: &Value) -> Option<[f64; 3]> {
-    let s = css.as_str()?.strip_prefix("rgb")?;
-    let inner = s.split('(').nth(1)?.trim_end_matches(')');
-    let mut all = inner
-        .split(',')
-        .map(|v| v.trim().parse::<f64>().unwrap_or(0.0) / 255.0);
-    Some([all.next()?, all.next()?, all.next()?])
+    let (kind, inner) = css.as_str()?.split_once('(')?;
+    let inner = inner.trim_end_matches(')').split('/').next()?;
+    let all = inner.split([',', ' ']).filter(|v| !v.is_empty());
+    let all: Vec<f64> = all.map(|v| v.parse().unwrap_or(0.0)).collect();
+    let [a, b, c] = *all.first_chunk::<3>()?;
+    match kind {
+        "rgb" | "rgba" => Some([a, b, c].map(|v| v / 255.0)),
+        "oklab" => Some(oklab([a, b, c])),
+        "oklch" => Some(oklab([
+            a,
+            b * c.to_radians().cos(),
+            b * c.to_radians().sin(),
+        ])),
+        _ => None,
+    }
+}
+
+/// CSS Color 4: what of it a screen can show.
+fn oklab([l, a, b]: [f64; 3]) -> [f64; 3] {
+    let lms = [
+        l + 0.396_337_777_4 * a + 0.215_803_757_3 * b,
+        l - 0.105_561_345_8 * a - 0.063_854_172_8 * b,
+        l - 0.089_484_177_5 * a - 1.291_485_548 * b,
+    ];
+    let [l, m, s] = lms.map(|v| v * v * v);
+    let linear = [
+        4.076_741_662_1 * l - 3.307_711_591_3 * m + 0.230_969_929_2 * s,
+        -1.268_438_004_6 * l + 2.609_757_401_1 * m - 0.341_319_396_5 * s,
+        -0.004_196_086_3 * l - 0.703_418_614_7 * m + 1.707_614_701 * s,
+    ];
+    linear.map(|v| {
+        let v = v.clamp(0.0, 1.0);
+        if v <= 0.003_130_8 {
+            v * 12.92
+        } else {
+            1.055 * v.powf(1.0 / 2.4) - 0.055
+        }
+    })
 }
 
 /// The rounding of a browser: a box is laid out in 1/64 px, and its edges in the recording in 1/10000.
@@ -455,7 +487,8 @@ pub fn run(
     for i in 0..400 {
         let now = first - f64::from(400 - i) * 0.011;
         let moving = engine.frame_with(now, &mut [part.as_mut()]);
-        if let Some(shots) = shots.as_mut().filter(|_| i >= 300) {
+        // (What a rim mirrors was pictured long before the recording begins.)
+        if let Some(shots) = shots.as_mut().filter(|_| !(120..300).contains(&i)) {
             shots.frame(painted(part.as_ref(), &engine), &engine, now, moving, None);
         }
     }
