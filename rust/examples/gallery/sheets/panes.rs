@@ -334,7 +334,7 @@ impl Sheet for Panes {
             (Event::Text(more), Some(i)) => {
                 let text = self.text[i].clone() + more;
                 self.write(i, text);
-                self.fields[i].correct();
+                self.fields[i].check(None);
             }
             (
                 Event::Key {

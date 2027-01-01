@@ -126,7 +126,8 @@ fn stage(trace: &Trace, path: &str) -> Stage {
             () if class.contains("rounded-none") => 0.0,
             () if class.contains("rounded-2xl") => 16.0,
             () if class.contains("rounded-full") => 1e9,
-            () if class.contains("rounded-[48px]") => 48.0,
+            // (The website's stylesheet has no such class, as none of its pages uses it: the card is square there.)
+            () if class.contains("rounded-[48px]") => 0.0,
             () => 28.0,
         };
         card.corners = [corners; 4];
@@ -220,7 +221,12 @@ impl Part for Stage {
         let card = self
             .cards
             .iter()
-            .filter(|c| Levels::size([c.at.w, c.at.h]) == reading.size && c.look.adaptive)
+            .filter(|c| c.look.adaptive)
+            .filter(|c| {
+                // (From a picture of half the size it is read at a little more than the card's: one px at most.)
+                let of = Levels::size([c.at.w, c.at.h]);
+                (0..2).all(|i| of[i].abs_diff(reading.size[i]) < 2)
+            })
             .min_by(|a, b| far(a).total_cmp(&far(b)));
         match card {
             Some(c) => drop(c.read(reading.levels(), engine)),

@@ -7,6 +7,7 @@
 //! The text is the caller's: it edits and lays it out, and says here what there is to see of it ([`Typed`]), with the
 //! caret and the selection as boxes. What the field takes from the pointer it says in turn ([`Said`]).
 
+use super::accordion::laid;
 use super::button::{Colors, DISABLED, Glass, RING};
 use super::parts::{Icon, ink, inside};
 use super::{Component, Event, Key, Tick};
@@ -15,7 +16,7 @@ use crate::engine::{Engine, Id, View};
 use crate::layer::{Drops, Host, Make, Optics};
 use crate::makes;
 use crate::moves::{Moves, Timing, Way};
-use crate::scene::{Group, Item, Matrix, Owner, Rect, Rgba, Scene, Words, hex};
+use crate::scene::{Group, Matrix, Owner, Rect, Rgba, Scene, Words, hex};
 use crate::surface::{Surface, luminance};
 use crate::view::Rgb;
 
@@ -183,6 +184,8 @@ pub struct GlassInput {
     room: Moves<1>,
     cross: Moves<3>,
     shake: Option<f64>,
+    /// When it last came to rest from that.
+    shook: f64,
     said: Vec<Said>,
     now: f64,
     still: bool,
@@ -221,27 +224,28 @@ impl Message {
 
     /// Goes on to this frame; true while it moves, or waits to go.
     fn step(&mut self, last: f64, now: f64, still: bool) -> bool {
-        self.pills.retain(|p| !p.leaving || p.way.moving(now));
+        // (The frame that shows the end of its way out still has it.)
+        self.pills.retain(|p| !p.leaving || p.way.moving(last));
         if let (Some(stay), Some(p)) = (
             self.hide_after,
             self.pills.iter_mut().rev().find(|p| !p.leaving),
         ) && now >= p.born + stay
         {
-            p.leave(last, still);
+            p.leave(now, still);
         }
         !self.pills.is_empty()
     }
 
-    /// Its pills as they are on this frame: box, opacity, scale and blur, older ones first.
-    pub fn pills(&self, now: f64) -> Vec<(Rect, [f64; 3])> {
+    /// Its pills as they are on this frame: where each is laid out, how clear it is, how far down it has moved, its
+    /// scale (about its middle) and its blur, older ones first.
+    pub fn pills(&self, now: f64) -> Vec<(Rect, [f64; 4])> {
         let [w, h] = self.words.size;
         let (w, h) = (w + 28.0, h + 12.0);
         let at = |p: &Pill| {
             let [clear, y, size, blur] = p.now(now);
-            let top = self.at[1] + y;
             (
-                Rect::new(self.at[0] - w / 2.0, top, w, h),
-                [clear.clamp(0.0, 1.0), size, blur.max(0.0)],
+                Rect::new(self.at[0] - w / 2.0, self.at[1], w, h),
+                [clear.clamp(0.0, 1.0), y, size, blur.max(0.0)],
             )
         };
         self.pills.iter().map(at).collect()
@@ -348,6 +352,7 @@ impl GlassInput {
             room: Moves::at([0.0]),
             cross: Moves::at([0.0, SMALL, SOFT]),
             shake: None,
+            shook: f64::NEG_INFINITY,
             said: Vec::new(),
             now: 0.0,
             still: false,
@@ -398,12 +403,15 @@ impl GlassInput {
         }
     }
 
-    /// The value is right: what was said of it goes.
-    pub fn correct(&mut self) {
+    /// What is wrong with the value as it stands, where it is checked again while it is typed (the Field does once a
+    /// submit has failed): the message of another fault comes in without a shake, and what was said goes with `None`.
+    pub fn check(&mut self, which: Option<usize>) {
         let (now, still) = (self.now, self.still);
-        for m in self.messages.iter_mut().filter(|m| m.wrong) {
-            m.wrong = false;
-            m.replace(false, now, still);
+        for (i, m) in self.messages.iter_mut().enumerate() {
+            let wrong = which == Some(i);
+            if std::mem::replace(&mut m.wrong, wrong) != wrong {
+                m.replace(wrong, now, still);
+            }
         }
     }
 
@@ -449,7 +457,7 @@ impl GlassInput {
             left += w.size[0] + GAP;
             at
         });
-        right -= self.room.value(self.now)[0];
+        right -= laid(self.room.value(self.now)[0]);
         let end = self.end.as_ref().map(|w| {
             right -= w.size[0];
             let at = middle(right, w.size);
@@ -566,6 +574,7 @@ impl GlassInput {
             let icon = self.size.measures()[2];
             let how = Group {
                 matrix: Matrix::about(at.middle(), [size; 2], [0.0; 2]),
+                stands: Some([at.x, at.y]),
                 opacity: clear.min(1.0),
                 blur,
                 ..Group::default()
@@ -576,7 +585,10 @@ impl GlassInput {
             });
         }
         if self.ring && self.focus == Some(Spot::Droplet) {
-            scene.line(at.grown(4.0), at.h / 2.0 + 4.0, 2.0, RING);
+            // (No glass pictures an outline.)
+            scene.within(Owner::Skip, |s| {
+                s.line(at.grown(4.0), at.h / 2.0 + 4.0, 2.0, RING);
+            });
         }
     }
 
@@ -587,23 +599,17 @@ impl GlassInput {
         } else {
             [hex(0xce_2c3c, 31.0 / 255.0), hex(0xa1_2d39, 1.0)]
         });
-        for (r, [clear, size, blur]) in m.pills(self.now) {
+        for (r, [clear, y, size, blur]) in m.pills(self.now) {
             let r = moved(r, self.at[0], self.at[1]);
             let how = Group {
-                matrix: Matrix::about(r.middle(), [size; 2], [0.0; 2]),
+                matrix: Matrix::about(r.middle(), [size; 2], [0.0, y]),
+                stands: Some([r.x, r.y]),
+                backdrop: Some((r, [r.h / 2.0; 4], 3.0)),
                 opacity: clear,
                 blur,
                 ..Group::default()
             };
             scene.group(how, |s| {
-                let corners = [r.h / 2.0; 4];
-                s.items.push(Item::Backdrop {
-                    at: r,
-                    corners,
-                    blur: 3.0,
-                    saturate: 1.0,
-                    mask: Vec::new(),
-                });
                 s.fill(r, r.h / 2.0, fill);
                 m.words.paint([r.x + 14.0, r.y + 6.0], color, s);
             });
@@ -716,12 +722,13 @@ impl Component for GlassInput {
         // (Nothing moves into the first frame, nor under reduced motion.)
         let moves = self.begun && !self.still;
         let closes = Way::new(ROOM, EASE);
-        self.room.go([room], now, moves.then_some(&closes));
-        self.cross.go(cross, now, moves.then_some(&way));
+        self.room
+            .go_seen([room], last, now, moves.then_some(&closes));
+        self.cross.go_seen(cross, last, now, moves.then_some(&way));
         self.begun = true;
 
         if self.shake.is_some_and(|t| now - t >= SHAKE_TIME) {
-            self.shake = None;
+            (self.shake, self.shook) = (None, now);
         }
         let mut moving = self.shake.is_some() | self.room.moving(now) | self.cross.moving(now);
         for (i, m) in self.messages.iter_mut().enumerate() {
@@ -742,6 +749,10 @@ impl Component for GlassInput {
             view.make = make;
         }
         (view.pull, view.visible, view.disabled) = (false, true, self.disabled);
+        // (A message that comes up under it is not in its rim: nothing tells the original's.)
+        view.blind = true;
+        // (Nor is it told that it stands still again: it sees so when it is next drawn.)
+        view.untold = self.shake.is_some() || now - self.shook < 0.25;
         let drops = match (self.clearable, out) {
             (false, _) => Drops::None,
             (_, true) => Drops::Apart,
@@ -765,6 +776,7 @@ impl Component for GlassInput {
     fn paint(&self, engine: &Engine, scene: &mut Scene) {
         let carried = Group {
             matrix: Matrix::shift(self.shift(), 0.0),
+            stands: Some(self.at),
             ..Group::default()
         };
         scene.group(carried, |s| {
@@ -827,6 +839,23 @@ mod tests {
     }
 
     #[test]
+    fn a_way_turned_back_sets_out_from_what_was_last_seen() {
+        let (mut i, mut e) = input();
+        i.typed.words = words(30.0);
+        run(&mut i, &mut e, 0, 60);
+        i.typed.words = words(0.0);
+        run(&mut i, &mut e, 60, 65);
+        let seen = i.places().input.w;
+        // (Whole 64ths of a px, as browsers lay out.)
+        assert_eq!((seen * 64.0).fract(), 0.0);
+        i.typed.words = words(30.0);
+        run(&mut i, &mut e, 65, 66);
+        assert_eq!(i.places().input.w, seen);
+        run(&mut i, &mut e, 66, 67);
+        assert!(i.places().input.w < seen);
+    }
+
+    #[test]
     fn the_droplet_clears() {
         let (mut i, mut e) = input();
         i.typed.words = words(30.0);
@@ -851,7 +880,7 @@ mod tests {
         assert!(i.shift() != 0.0 && i.messages[0].pills.len() == 1);
         run(&mut i, &mut e, 12, 60);
         assert!(i.shift() == 0.0 && i.messages[0].shows());
-        assert_eq!(i.messages[0].pills(0.6)[0].1, [1.0, 1.0, 0.0]);
+        assert_eq!(i.messages[0].pills(0.6)[0].1, [1.0, 0.0, 1.0, 0.0]);
         run(&mut i, &mut e, 60, 206);
         assert_eq!(i.said(), [Said::Message(0, true), Said::Message(0, false)]);
         run(&mut i, &mut e, 206, 240);
@@ -859,7 +888,7 @@ mod tests {
         // It comes again on the next submit.
         i.fail(Some(0));
         assert!(i.messages[0].shows());
-        i.correct();
+        i.check(None);
         assert!(!i.messages[0].shows());
     }
 }

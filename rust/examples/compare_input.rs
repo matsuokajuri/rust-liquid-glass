@@ -75,7 +75,7 @@ fn stage(trace: &Trace) -> Stage {
         };
         if p["material"] == "tinted" {
             it.glass.colors = Some(Colors {
-                fill: hex(0x7c_3aed, 1.0),
+                fill: hex(0x32_91ff, 1.0),
                 hover: None,
                 border: None,
                 ink: [1.0; 4],
@@ -107,15 +107,18 @@ fn stage(trace: &Trace) -> Stage {
                 for l in log.iter().filter(|l| l[1] == "css") {
                     let k = l[2].as_str().unwrap_or("");
                     if starts(Some(k), "pill") && !seen.iter().any(|s| s.0 == k) {
-                        seen.push((k, n(&l[3]["s"][0]) - 28.0));
+                        // (Its height is a whole number of px, so that says how large it is pictured.)
+                        let r = rect(&l[3]);
+                        let wide = r.w * n(&l[3]["s"][1]) / r.h;
+                        seen.push((k, (wide * 64.0).round() / 64.0 - 28.0));
                     }
                 }
+                // (The first to come says that there is no address, the next other one that it is none.)
                 let mut wide: Vec<f64> = seen.into_iter().map(|s| s.1).collect();
-                wide.sort_by(f64::total_cmp);
                 wide.dedup();
                 wide.get(nth).copied().unwrap_or(150.0)
             };
-            it.messages = vec![pill(5, wide(1)), pill(6, wide(0))];
+            it.messages = vec![pill(5, wide(0)), pill(6, wide(1))];
             let under = it.under();
             for m in &mut it.messages {
                 m.at = under;
@@ -159,16 +162,21 @@ impl One {
         self.it.typed.words = typed(&self.text, self.it.size.font()[1]);
     }
 
-    /// The form is sent: the browser's own checks of an email address that is required.
-    fn submit(&mut self) {
-        let wrong = match () {
+    /// The browser's own checks of an email address that is required.
+    fn fault(&self) -> Option<usize> {
+        match () {
             () if self.text.is_empty() => Some(0),
             () if !self.text.contains('@') => Some(1),
             () => None,
-        };
-        self.wrong = wrong.is_some();
-        if wrong.is_some() {
-            self.it.fail(wrong);
+        }
+    }
+
+    /// The form is sent.
+    fn submit(&mut self) {
+        let fault = self.fault();
+        self.wrong = fault.is_some();
+        if fault.is_some() {
+            self.it.fail(fault);
         }
     }
 }
@@ -260,20 +268,16 @@ impl Part for Stage {
         self
     }
 
-    fn told(&mut self, entry: &[Value], rest: &[Value], _engine: &mut Engine) {
+    fn told(&mut self, entry: &[Value], _rest: &[Value], _engine: &mut Engine) {
         match entry[3].as_str().unwrap_or("") {
             "type" => {
-                // (When the Field takes back what it said of the value is its own business: as the page's did.)
-                let frame = rest.iter().take_while(|l| l[1] != "end");
-                let right = frame.filter(|l| l[1] == "css" && starts(l[2].as_str(), "input"));
-                let right = right.clone().count() > 0
-                    && right.into_iter().all(|l| l[3]["@aria-invalid"] != "true");
                 if let Some(one) = self.focused() {
                     let text = one.text.clone() + entry[4].as_str().unwrap_or("");
                     one.write(text);
-                    if one.wrong && right {
-                        one.wrong = false;
-                        one.it.correct();
+                    if one.wrong {
+                        let fault = one.fault();
+                        one.wrong = fault.is_some();
+                        one.it.check(fault);
                     }
                 }
             }
@@ -312,7 +316,8 @@ impl Part for Stage {
             };
             same("glass", own("glass").first(), glass);
             same("input", own("input").first(), by(places.input));
-            let beside = own("start");
+            let mut beside = own("start");
+            beside.sort_by(|a, b| rect(a).x.total_cmp(&rect(b).x));
             for (i, r) in [places.start, places.end].iter().flatten().enumerate() {
                 same("beside it", beside.get(i), by(*r));
             }
@@ -339,27 +344,29 @@ impl Part for Stage {
             }
             let mut theirs: Vec<(u32, &Value)> = said
                 .iter()
-                .filter(|(k, _)| starts(Some(k), "pill"))
+                .filter(|(k, v)| starts(Some(k), "pill") && n(&v["o"]) > 0.0)
                 .map(|(k, v)| (k[5..].parse().unwrap_or(0), v))
                 .collect();
+            // (One that has gone stays for as long as the browser takes to tell React so, and cannot be seen.)
             theirs.sort_by_key(|p| p.0);
             let now = self.now;
-            let mut ours: Vec<(Rect, [f64; 3])> =
+            let mut ours: Vec<(Rect, [f64; 4])> =
                 it.messages.iter().flat_map(|m| m.pills(now)).collect();
+            ours.retain(|o| o.1[0] > 0.0);
             styles.same(ms, &what, "pills", theirs.len() as f64, ours.len() as f64);
             for (_, v) in theirs {
                 // (Two at once differ in width, or the older one is the clearer: the nearest is its twin.)
                 let (r, clear) = (rect(v), n(&v["o"]));
                 let far =
-                    |o: &(Rect, [f64; 3])| (o.0.w * o.1[1] - r.w).abs() + (o.1[0] - clear).abs();
+                    |o: &(Rect, [f64; 4])| (o.0.w * o.1[2] - r.w).abs() + (o.1[0] - clear).abs();
                 let nearest =
                     (0..ours.len()).min_by(|a, b| far(&ours[*a]).total_cmp(&far(&ours[*b])));
-                let Some((at, [o, size, blur])) = nearest.map(|i| ours.remove(i)) else {
+                let Some((at, [o, down, size, blur])) = nearest.map(|i| ours.remove(i)) else {
                     break;
                 };
                 let [x, y] = at.middle();
                 let (w, h) = (at.w * size, at.h * size);
-                let at = Rect::new(it.at[0] + x - w / 2.0, it.at[1] + y - h / 2.0, w, h);
+                let at = Rect::new(it.at[0] + x - w / 2.0, it.at[1] + y + down - h / 2.0, w, h);
                 styles.rect(ms, &what, "pill", r, by(at));
                 styles.same(ms, &what, "pill fades", clear, o);
                 styles.same(ms, &what, "pill's blur", number(&v["f"], 0.0), blur);

@@ -369,9 +369,10 @@ impl GlassDialog {
         std::mem::take(&mut self.said)
     }
 
-    /// What has the focus, and whether it shows.
+    /// What has the focus, and whether it shows. (A dialog over this one has it meanwhile, and gives it back.)
     pub fn focused(&self) -> Option<(Spot, bool)> {
-        Some((self.focus?, self.by_key))
+        let focus = self.focus.filter(|_| !self.inert)?;
+        Some((focus, self.by_key))
     }
 
     /// Gives the focus to one of its parts.
@@ -745,7 +746,7 @@ impl GlassDialog {
         }
         for (i, a) in self.answers.iter().enumerate() {
             if let (Some(at), Some(b)) = (places.answers.get(i), shown.buttons.get(i)) {
-                let focus = self.by_key && self.focus == Some(Spot::Answer(i));
+                let focus = self.focused() == Some((Spot::Answer(i), true));
                 self.paint_answer(a, b, *at, dark, focus, scene);
             }
         }
@@ -823,6 +824,12 @@ impl Component for GlassDialog {
             self.pointer = Some(*at);
         }
         let open = self.is_open() && !self.inert;
+        // (The focus that comes back to it shows if the keyboard was the last to be used.)
+        match event {
+            Event::Down(_) if self.inert => self.by_key = false,
+            Event::Key { down: true, .. } if self.inert => self.by_key = true,
+            _ => {}
+        }
         match *event {
             Event::Move(at) => engine.pointer(at),
             Event::Gone => {
@@ -1026,6 +1033,21 @@ mod tests {
                 on(Spot::Answer(0))
             ]
         );
+    }
+
+    #[test]
+    fn under_another_dialog_it_has_no_focus_and_gets_it_back() {
+        let mut d = dialog(false, &[50.0]);
+        let mut e = Engine::default();
+        d.open(true);
+        let had = d.focused();
+        assert!(had.is_some());
+        d.inert = true;
+        assert_eq!(d.focused(), None);
+        // (Whether a ring comes back with it is for how the one over it was closed.)
+        d.event(&Event::Down([5.0; 2]), &mut e);
+        d.inert = false;
+        assert_eq!(d.focused(), had.map(|(spot, _)| (spot, false)));
     }
 
     #[test]

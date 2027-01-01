@@ -14,7 +14,7 @@ mod pixels;
 
 use common::{Trace, n};
 use liquid_glass::components::dialog::{Answer, GlassDialog, Spot, Variant, lined};
-use liquid_glass::components::{Component, Event, Tick};
+use liquid_glass::components::{Component, Event, Key, Tick};
 use liquid_glass::engine::{Engine, Id};
 use liquid_glass::scene::{Group, Item, Matrix, Paint, PictureId, Rect, Scene, with_alpha};
 use liquid_glass::surface::Surface;
@@ -36,14 +36,15 @@ struct One {
     pane: Option<String>,
     parts: Vec<String>,
     dim: Option<String>,
-    /// It has come up under a pointer that rests, and the browser has not looked yet.
-    unseen: bool,
+    /// Something was typed over what its field said.
+    typed: bool,
 }
 
 struct Stage {
     all: Vec<One>,
     /// A frame they open in (`inline`).
     frame: Option<Rect>,
+    pointer: Option<[f64; 2]>,
 }
 
 fn main() {
@@ -81,12 +82,16 @@ fn stage(trace: &Trace) -> Stage {
             pane: None,
             parts: Vec::new(),
             dim: None,
-            unseen: false,
+            typed: false,
         }
     };
     let all = extra["parts"].as_array();
     let all = all.into_iter().flatten().enumerate().map(one).collect();
-    Stage { all, frame }
+    Stage {
+        all,
+        frame,
+        pointer: None,
+    }
 }
 
 impl Component for Stage {
@@ -94,6 +99,13 @@ impl Component for Stage {
         self.stack();
         let mut any = false;
         for one in &mut self.all {
+            if let Event::Key {
+                down: true, key, ..
+            } = event
+            {
+                let here = one.it.focused().is_some_and(|f| f.0 == Spot::Body(0));
+                one.typed = one.typed && *key != Key::Tab || here && *key == Key::Space;
+            }
             any |= one.it.event(event, engine);
         }
         any
@@ -116,9 +128,10 @@ impl Component for Stage {
                 one.it.paint_with(engine, s, |s, at, ink| {
                     let field = Rect::new(at.x - 8.0, at.y, at.w + 16.0, at.h);
                     s.fill(field, 24.0, with_alpha([ink[0], ink[1], ink[2]], 0.08));
-                    if one.it.focused().is_some_and(|f| f.0 == Spot::Body(0)) {
-                        let blue = liquid_glass::scene::hex(0x32_91ff, 1.0);
-                        s.line(field.grown(4.0), 28.0, 2.0, blue);
+                    // (The name in it, which the browser picks as the focus comes.)
+                    if one.it.focused().is_some_and(|f| f.0 == Spot::Body(0)) && !one.typed {
+                        let name = Rect::new(field.x + 20.0, field.y + 14.0, 91.0, 20.0);
+                        s.fill(name, 0.0, liquid_glass::scene::hex(0x32_91ff, 0.25));
                     }
                 });
             }
@@ -130,7 +143,7 @@ impl Stage {
     fn stack(&mut self) {
         let over = self.all.get(1).is_some_and(|e| e.it.is_open());
         for (i, one) in self.all.iter_mut().enumerate() {
-            one.it.inert = one.unseen || (i == 0 && over);
+            one.it.inert = i == 0 && over;
         }
     }
 }
@@ -184,13 +197,10 @@ impl Part for Stage {
     }
 
     fn noticed(&mut self, at: [f64; 2], engine: &mut Engine) {
-        for one in &mut self.all {
-            one.unseen = false;
-        }
         self.event(&Event::Move(at), engine);
     }
 
-    fn told(&mut self, entry: &[Value], rest: &[Value], _engine: &mut Engine) {
+    fn told(&mut self, entry: &[Value], rest: &[Value], engine: &mut Engine) {
         let what = entry[3].as_str().unwrap_or("");
         let name = entry.get(4).and_then(Value::as_str).unwrap_or("d");
         let Some(one) = self.all.iter_mut().find(|o| o.name == name) else {
@@ -232,10 +242,20 @@ impl Part for Stage {
                     k.starts_with("answer#") && l[3]["outlineStyle"] == "solid"
                 });
                 one.it.open(ring);
+                one.typed = false;
                 let until = ["pointermove", "pointerdown", "keydown", "told"];
                 let mut rest = rest.iter().skip(1).filter_map(|l| l[1].as_str());
                 let mut rest = rest.by_ref().take_while(|k| !until.contains(k));
-                one.unseen = rest.any(|k| k == "pointerenter");
+                // It comes up under a pointer that rests, and the browser has not looked yet.
+                let unseen = rest.any(|k| k == "pointerenter");
+                for under in &mut self.all {
+                    if under.name != name || unseen {
+                        under.it.event(&Event::Gone, engine);
+                    }
+                }
+                if let Some(at) = self.pointer {
+                    engine.pointer(at);
+                }
             }
             "close" => one.it.close(),
             "settle" => {

@@ -42,7 +42,8 @@ impl Styles {
             w.0 = d;
             w.1 = format!("{what} at {ms:.0} ms: theirs {theirs:.5}, ours {ours:.5}");
         }
-        if self.show && d > 0.02 && self.shown < 60 {
+        let asked = || std::env::var("KIND").map_or(true, |k| kind.starts_with(&k));
+        if self.show && d > 0.02 && self.shown < 60 && asked() {
             self.shown += 1;
             println!("  {ms:.1} ms {what} {kind}: theirs {theirs:.5}, ours {ours:.5}");
         }
@@ -271,7 +272,15 @@ pub fn play(path: &str, trace: &Trace, show: bool, it: &mut dyn Part) {
     engine.dpr = n(&extra["dpr"]);
     engine.window = [n(&extra["view"][0]), n(&extra["view"][1])];
     engine.still = extra["still"] == true;
-    it.on().event(&Event::Move([5.0; 2]), &mut engine);
+    // (The pointer comes onto the page as long before the recording as the first draws are still on their way to its
+    // light: a light that goes over by 6 of what is left every second.)
+    let firsts = log.iter().filter(|l| l[1] == "draw").take(20);
+    let came = firsts
+        .flat_map(|l| [n(&l[5]["uLightMix"][0]), n(&l[5]["uFaceAim"][0])])
+        .find(|v| (0.5..1.0).contains(v))
+        .map_or(499.0, |v| {
+            ((1.0 - v).ln() / (1.0 - 6.0 * 0.011f64).ln()).round() - 1.0
+        });
     let pixels = std::env::var("PIXELS").map_or(true, |v| v != "0");
     let mut shots = pixels.then(|| Shots::beside(path, engine.dpr)).flatten();
     if let Some(shots) = &mut shots {
@@ -293,6 +302,9 @@ pub fn play(path: &str, trace: &Trace, show: bool, it: &mut dyn Part) {
             for v in engine.views.values_mut() {
                 v.read = v.read.wrapping_add(1);
             }
+        }
+        if f64::from(i) == came {
+            it.on().event(&Event::Move([5.0; 2]), &mut engine);
         }
         let moving = engine.frame_with(ms / 1000.0, &mut [it.on()]);
         if i == 499 {
@@ -430,10 +442,21 @@ pub fn play(path: &str, trace: &Trace, show: bool, it: &mut dyn Part) {
 fn early<'a>(log: &'a [Value], owner: &[Option<u32>]) -> Vec<&'a str> {
     let (mut there, mut drawn) = (BTreeMap::new(), Vec::new());
     let mut early = Vec::new();
+    // (What was there as the recording began had its picture.)
+    let start = log
+        .iter()
+        .find(|l| l[1] == "tick")
+        .map_or(0.0, |l| n(&l[0]));
     for (i, l) in log.iter().enumerate() {
         let name = l[2].as_str().unwrap_or("");
         match l[1].as_str() {
-            Some("css") if l[3]["g"].is_number() => drop(there.insert(name, n(&l[3]["g"]) as u32)),
+            Some("css") if l[3]["g"].is_number() => {
+                let canvas = n(&l[3]["g"]) as u32;
+                there.insert(name, canvas);
+                if n(&l[0]) <= start {
+                    drawn.push(canvas);
+                }
+            }
             Some("gone") => {
                 if let Some(c) = there.remove(name) {
                     drawn.retain(|d| *d != c);
@@ -539,7 +562,7 @@ fn key(name: &str) -> Option<Key> {
     })
 }
 
-/// Runs every recording named on the command line (`show`: with the first differences).
+/// Runs every recording named on the command line (`show`: with the first differences; of one kind, if `KIND` names one).
 pub fn all(build: impl Fn(&Trace, &str) -> Box<dyn Part>) {
     let show = std::env::args().any(|a| a == "show");
     for path in std::env::args().skip(1).filter(|a| a != "show") {

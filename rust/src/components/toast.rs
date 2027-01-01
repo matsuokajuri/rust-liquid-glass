@@ -357,6 +357,8 @@ struct Pane {
     ending: Option<Option<f64>>,
     swiped: Option<Aim>,
     swipe: [f64; 2],
+    /// How far the pointer has taken it on this frame, which is after its glass was drawn: that follows a frame later.
+    slid: [f64; 2],
     swiping: bool,
     /// `--toast-index` and `--toast-offset`; the same as of the last frame, with the stack's measures; and what it keeps on its way out.
     place: Place,
@@ -803,6 +805,7 @@ impl Toaster {
             ending: None,
             swiped: None,
             swipe: [0.0; 2],
+            slid: [0.0; 2],
             swiping: false,
             place: Place::default(),
             stood: Place::default(),
@@ -1715,7 +1718,8 @@ impl Toaster {
         let make = self.tinted();
         for p in &self.panes {
             let (r, size) = self.box_of(p);
-            let middle = Self::matrix(r, size).map(r.middle());
+            let [x, y] = Self::matrix(r, size).map(r.middle());
+            let middle = [x - p.slid[0], y - p.slid[1]];
             let views = &mut engine.views;
             let v = views
                 .entry(p.view)
@@ -1724,6 +1728,7 @@ impl Toaster {
                 v.make = make.clone();
             }
             scaled(v, r, middle, size, CORNERS, self.page);
+            v.slid = p.slid;
         }
         let Some(h) = &self.header else { return };
         let row = self.row(h);
@@ -2122,7 +2127,13 @@ impl Component for Toaster {
         }
         self.due(engine);
         let laid = std::mem::take(&mut self.laid);
+        for p in &mut self.panes {
+            p.slid = p.swipe;
+        }
         self.pull(tick.now);
+        for p in &mut self.panes {
+            p.slid = [0, 1].map(|i| p.swipe[i] - p.slid[i]);
+        }
         let (count, stack) = (self.count, self.stack);
         for p in &mut self.panes {
             if p.start == Start::Made {
@@ -2184,5 +2195,145 @@ impl Component for Toaster {
                 s.within(Owner::Host(p.view), |s| self.paint_pane(p, engine, s));
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(w: f64) -> Words {
+        Words::whole(1, [w, 20.0], "")
+    }
+
+    /// A toaster, its engine and its clock: a hundred frames a second.
+    struct Page(Toaster, Engine, u32);
+
+    impl Page {
+        fn new() -> Self {
+            let t = Toaster::new(1, [800.0, 600.0], [1.0; 3], words(60.0), words(30.0));
+            Self(t, Engine::default(), 0)
+        }
+
+        fn run(&mut self, seconds: f64) {
+            for _ in 0..(seconds * 100.0).round() as u32 {
+                self.2 += 1;
+                self.1
+                    .frame_with(f64::from(self.2) / 100.0, &mut [&mut self.0]);
+            }
+        }
+
+        fn says(&mut self, event: Event) {
+            self.0.event(&event, &mut self.1);
+        }
+
+        fn show(&mut self, n: u32) -> Vec<ToastId> {
+            let toast = || Toast::new(Kind::Plain, words(100.0));
+            (0..n).map(|_| self.0.show(toast())).collect()
+        }
+
+        fn at(&self, id: ToastId) -> Rect {
+            let places = self.0.places();
+            places.iter().find(|p| p.0 == id).unwrap().1
+        }
+    }
+
+    #[test]
+    fn they_pile_up_and_a_press_opens_the_pile() {
+        let mut p = Page::new();
+        let ids = p.show(3);
+        p.run(1.0);
+        // Those behind are smaller, and look out from under the newest.
+        let [back, middle, front] = [0, 1, 2].map(|i| p.at(ids[i]));
+        assert_eq!((front.x, front.y, front.w), (424.0, 16.0, 360.0));
+        assert!(middle.w < front.w && back.w < middle.w);
+        assert!(middle.y + middle.h > front.y + front.h && back.y + back.h > middle.y + middle.h);
+        let on = front.middle();
+        for event in [Event::Move(on), Event::Down(on), Event::Up(on)] {
+            p.says(event);
+        }
+        assert!(p.0.open());
+        p.run(1.0);
+        let [back, middle, front] = [0, 1, 2].map(|i| p.at(ids[i]));
+        assert!(front.w == 360.0 && middle.w == 360.0 && back.w == 360.0);
+        assert!((middle.y - front.y - front.h - GAP).abs() < 1e-6);
+        assert!((back.y - middle.y - middle.h - GAP).abs() < 1e-6);
+    }
+
+    #[test]
+    fn its_time_stands_still_under_the_pointer() {
+        let mut p = Page::new();
+        let id = p.show(1)[0];
+        p.run(4.0);
+        p.says(Event::Move(p.at(id).middle()));
+        p.run(4.0);
+        assert_eq!(p.0.toasts().collect::<Vec<_>>(), [id]);
+        p.says(Event::Move([10.0, 500.0]));
+        p.run(0.9);
+        assert!(p.0.said().is_empty());
+        p.run(0.3);
+        assert_eq!(p.0.said(), [Said::Gone(id, Why::Timeout)]);
+        p.run(1.0);
+        assert!(p.0.places().is_empty());
+    }
+
+    #[test]
+    fn a_swipe_sends_it_away_and_its_glass_follows_a_frame_later() {
+        let mut p = Page::new();
+        let id = p.show(1)[0];
+        p.run(1.0);
+        let on = p.at(id).middle();
+        p.says(Event::Move(on));
+        p.says(Event::Down(on));
+        for by in [10.0, 30.0] {
+            p.says(Event::Move([on[0] + by, on[1]]));
+            p.run(0.01);
+        }
+        assert_eq!(p.at(id).x, 424.0 + 30.0);
+        let v = &p.1.views[&p.0.view_of(id)];
+        let host = v.host.unwrap();
+        // (Where the glass takes its picture of the page, and how much further it is painted.)
+        assert!((host.x + v.slid[0] - 454.0).abs() < 1e-9 && v.slid[0] > 0.0);
+        p.run(0.01);
+        assert_eq!(p.1.views[&p.0.view_of(id)].slid, [0.0; 2]);
+        p.says(Event::Move([on[0] + 80.0, on[1]]));
+        p.says(Event::Up([on[0] + 80.0, on[1]]));
+        assert_eq!(p.0.said(), [Said::Gone(id, Why::Swipe)]);
+        p.run(1.0);
+        assert!(p.0.places().is_empty());
+    }
+
+    #[test]
+    fn a_loading_toast_waits_until_it_is_told_how_it_went() {
+        let mut p = Page::new();
+        let id = p.0.show(Toast::new(Kind::Loading, words(100.0)));
+        p.run(20.0);
+        assert!(p.0.said().is_empty());
+        assert!(p.0.update(id, Toast::new(Kind::Success, words(100.0))));
+        p.run(5.5);
+        assert_eq!(p.0.said(), [Said::Gone(id, Why::Timeout)]);
+        assert!(!p.0.update(id, Toast::new(Kind::Error, words(100.0))));
+    }
+
+    #[test]
+    fn a_handler_that_takes_its_time_keeps_it() {
+        let mut p = Page::new();
+        let id = p.0.show(Toast {
+            action: Some(words(40.0)),
+            waits: true,
+            ..Toast::new(Kind::Plain, words(100.0))
+        });
+        p.run(1.0);
+        let r = p.at(id);
+        let on = [r.x + r.w - 30.0, r.middle()[1]];
+        for event in [Event::Move(on), Event::Down(on), Event::Up(on)] {
+            p.says(event);
+        }
+        assert_eq!(p.0.said(), [Said::Action(id)]);
+        p.says(Event::Gone);
+        p.run(10.0);
+        assert!(p.0.said().is_empty());
+        p.0.settle(id, true);
+        assert_eq!(p.0.said(), [Said::Gone(id, Why::Action)]);
     }
 }
