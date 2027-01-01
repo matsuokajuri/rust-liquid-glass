@@ -289,6 +289,8 @@ pub struct Painter {
     late: bool,
     /// A walk that only looks whether anything has changed: the original does not take a picture there.
     looks: bool,
+    /// A straight line of an icon and how wide it is, which waits for the next path to be drawn with it.
+    shaft: Option<(Rect, f64)>,
     /// The page has something that is smoothed by samples ([`sampled`]).
     sampled: bool,
 }
@@ -442,6 +444,20 @@ fn straight(points: &[[f64; 2]]) -> Vec<[f64; 4]> {
 /// Nothing but a line from one point to another.
 fn one_line(runs: &[Vec<[f64; 4]>]) -> bool {
     matches!(runs, [only] if only.len() == 2)
+}
+
+/// The box that a single straight line along an axis is.
+fn boxed(runs: &[Vec<[f64; 4]>], width: f64) -> Option<Rect> {
+    let [a, b] = runs.first().filter(|_| one_line(runs))?[..] else {
+        return None;
+    };
+    let r = Rect::new(
+        a[0].min(b[0]),
+        a[1].min(b[1]),
+        (a[0] - b[0]).abs(),
+        (a[1] - b[1]).abs(),
+    );
+    (r.w == 0.0 || r.h == 0.0).then(|| r.grown(width / 2.0))
 }
 
 /// An icon of whole circles and single straight lines: Skia smooths both by the distance, and then the circles are what
@@ -701,6 +717,7 @@ impl Painter {
             owner: (0, 0),
             late: false,
             looks: false,
+            shaft: None,
             sampled: false,
         }
     }
@@ -1611,6 +1628,15 @@ impl Painter {
                     let all: Vec<_> = Path::parse_as(d, cut).placed(*scale, *at).bends().collect();
                     // (One straight line is no path to Skia, but a box with round ends.)
                     let alone = one_line(&all);
+                    if let Some(shaft) =
+                        boxed(&all, *width).filter(|_| place.mixed && width * by >= 1.0)
+                        && let Some(Item::Drawn { color: next, .. }) = items.get(i)
+                        && next == color
+                        && mixed(&items[i..=i])
+                    {
+                        self.shaft = Some((shaft, *width));
+                        continue;
+                    }
                     self.line(&all, *width, *color, alone, &place, layer);
                 }
                 Item::Glass(id) => {
@@ -2491,28 +2517,38 @@ impl Painter {
             return;
         }
         let count = all.len() as f32;
+        // One straight way along an axis is a rounded box to Skia (GrStyledShape): beside a path that is smoothed by
+        // samples it is drawn with four of them too, each smoothed by the distance.
+        let shaft = self.shaft.take();
+        let color = premultiplied(color, place.opacity);
+        if let Some(r) = boxed(runs, width).filter(|_| place.mixed) {
+            let round = [width / 2.0; 4];
+            let it = self.shape(0, &r, round, color, [-1.0, 0.0, 0.0, 0.0], [0.0, 1.0]);
+            self.put(it, &around(&place.matrix, &r), place, layer, None);
+            return;
+        }
+        if let Some((r, width)) = shaft {
+            all.extend([small([r.x, r.y, r.w, r.h]), [width as f32 / 2.0; 4]]);
+        }
         let at = self.note(&all);
         let all = runs
             .iter()
             .flatten()
             .fold(NOWHERE, |r, p| join(r, [p[0], p[1], p[0], p[1]]));
         let r = Rect::new(all[0], all[1], all[2] - all[0], all[3] - all[1]).grown(width / 2.0);
-        // One straight way along an axis is a rounded box to Skia (GrStyledShape): beside a path that is smoothed by
-        // samples it is drawn with four of them too, each smoothed by the distance.
-        if place.mixed && one_line(runs) && (all[0] == all[2] || all[1] == all[3]) {
-            let round = [width / 2.0; 4];
-            let color = premultiplied(color, place.opacity);
-            let it = self.shape(0, &r, round, color, [-1.0, 0.0, 0.0, 0.0], [0.0, 1.0]);
-            self.put(it, &around(&place.matrix, &r), place, layer, None);
-            return;
-        }
+        let (r, over) = shaft.map_or((r, 0.0), |(s, _)| {
+            let [a, b, c, d] = [&r, &s]
+                .map(|r| [r.x, r.y, r.right(), r.bottom()])
+                .into_iter()
+                .fold(NOWHERE, join);
+            (Rect::new(a, b, c - a, d - b), 1.0)
+        });
         let turns = match runs {
             [only] if circular(only) => 0.0,
             _ => turns(width, &place.matrix),
         };
         let more = [width as f32, turns, f32::from(u8::from(alone)), count];
-        let color = premultiplied(color, place.opacity);
-        let it = self.shape(5, &r, [0.0; 4], color, more, [at, 0.0]);
+        let it = self.shape(5, &r, [0.0; 4], color, more, [at, over]);
         self.put(it, &around(&place.matrix, &r), place, layer, None);
     }
 
