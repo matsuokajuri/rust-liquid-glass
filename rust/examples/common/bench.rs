@@ -36,6 +36,7 @@ pub fn css(v: &Value) -> Option<[f64; 4]> {
         .split([' ', ',', '/'])
         .filter(|s| !s.is_empty())
         .filter_map(|s| {
+            let s = if s == "none" { "0" } else { s };
             s.strip_suffix('%').map_or_else(
                 || s.parse().ok(),
                 |p| p.parse().ok().map(|p: f64| p / 100.0),
