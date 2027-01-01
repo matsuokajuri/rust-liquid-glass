@@ -217,11 +217,11 @@ fn replay(trace: &Trace, path: &str, show: bool) {
         })
         .collect();
     let ids: Vec<u32> = entries.iter().map(|e| e.id).collect();
-    // The page's colour under the glass, as the website found it.
+    // The page's colour under the glass, as the website found it. (A program may be tried out with nothing first.)
     let behind = log
         .iter()
         .zip(&trace.owner)
-        .find(|(l, o)| l[1] == "draw" && o.is_some())
+        .find(|(l, o)| l[1] == "draw" && o.is_some() && n(&l[5]["uSize"][0]) > 0.0)
         .map_or([0.0; 3], |(l, _)| {
             [0, 1, 2].map(|i| n(&l[5]["uSurface"][i]))
         });
@@ -380,16 +380,24 @@ fn replay(trace: &Trace, path: &str, show: bool) {
                     None => None,
                 };
                 let ours = ours.map_or("", |v| v["text"].as_str().unwrap_or(""));
-                let same = if ours.is_empty() {
-                    name.len() > 30 && !name.starts_with("The ")
-                } else {
-                    // (A card is called by its name and a full stop.)
-                    let short = |s: &str| {
-                        s.chars()
-                            .take_while(|c| c.is_alphanumeric())
-                            .collect::<String>()
-                    };
-                    short(name) == short(ours)
+                // (A card is called by its name and a full stop.)
+                let short = |s: &str| {
+                    s.chars()
+                        .take_while(|c| c.is_alphanumeric())
+                        .collect::<String>()
+                };
+                let is = |v: &Value| {
+                    let text = v["text"].as_str().unwrap_or("");
+                    let rest = name.strip_prefix(text).filter(|_| !text.is_empty());
+                    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(". "))
+                };
+                let card = matches!(it.focus(), Some(Focus::Card(_)));
+                // (With no focus in the accordion it is on the page, or on a button of it. A card without a name is
+                // called by what it says.)
+                let same = match ours.is_empty() {
+                    true => !views.iter().any(is),
+                    false if card && !views.iter().any(is) => name.len() > 30,
+                    false => short(name) == short(ours),
                 };
                 styles.same(
                     ms - start,

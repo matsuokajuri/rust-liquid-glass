@@ -224,6 +224,8 @@ struct Canvas {
     at: f64,
     key: [i64; 2],
     near: Vec<Id>,
+    /// The [`View::read`] of the last frame.
+    told: u32,
     /// When the pointer was last near it.
     pointed: f64,
     /// Some glass that is in the picture had not been drawn yet when it was taken.
@@ -960,6 +962,7 @@ impl Painter {
                 at: f64::NEG_INFINITY,
                 key: [0; 2],
                 near: Vec::new(),
+                told: v.read,
                 pointed: f64::NEG_INFINITY,
                 lacks: false,
                 taken: None,
@@ -1058,15 +1061,18 @@ impl Painter {
                     at: origin,
                     // (Without the px to spare on the right, which the glass does not reach.)
                     size: [2.0 * m.cx, m.height],
+                    canvas: size,
                     fits: [fx, fy],
                     fill: m.surface,
                 };
-                let why = [near != c.near, drawn];
+                let told = v.moves || v.read != c.told;
+                let why = [near != c.near, told, drawn];
                 origin = Taken::read(&mut c.taken, here, slack, why, f.now, &mut self.turns);
                 again = c.taken.is_some_and(|t| t.waits());
             } else {
                 c.taken = None;
             }
+            c.told = v.read;
             // (By whole px of its picture where that is moved, and not by halves of the page's.)
             let grain = if roomy { 64.0 } else { 2.0 };
             let key = origin.map(|v| (v * grain).round() as i64);
@@ -1926,7 +1932,14 @@ impl Painter {
             matrix = matrix.then(&Matrix([x, 0.0, 0.0, y, to.x - r.x * x, to.y - r.y * y]));
         }
         // (A transform of the `<svg>` itself goes about where its box has been put.)
-        matrix = matrix.then(&w.put(g)).then(&g.matrix);
+        let put = w.put(g);
+        matrix = matrix.then(&put).then(&g.matrix);
+        // What is in such a layer lies on whole px as seen from its corner.
+        let inner = Walk {
+            beside: [w.beside[0] + put.0[4], w.beside[1] + put.0[5]],
+            ..*w
+        };
+        let w = &inner;
         if undone(&matrix).is_none() {
             return;
         }
