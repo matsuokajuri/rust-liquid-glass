@@ -11,6 +11,7 @@
 //! then update it to what it came to), and [`Toaster::said`] tells what was pressed and what has gone.
 //! The window's focus is the caller's to report ([`Toaster::away`]), and F6 ([`Toaster::focus`]).
 
+use super::accordion::laid;
 use super::gather::{GATHER, Options, RunId};
 use super::parts::{
     DRAW, Icon, Pill, PillLook, arc, beginning, drawn, grey, ink, inside, ring, scaled, spin,
@@ -937,6 +938,15 @@ impl Toaster {
         (Rect::new(r.x + x, top + y, r.w, h), p.size.value(now)[0])
     }
 
+    /// Where a toast is laid out, and what its `translate` and `scale` make of that.
+    fn lies(&self, p: &Pane) -> (Rect, Matrix) {
+        let (r, size) = self.box_of(p);
+        let [x, y] = p.at.value(self.now);
+        let r = Rect::new(r.x - x, r.y - y, r.w, r.h);
+        let foot = [r.x + r.w / 2.0, r.y + r.h];
+        (r, Matrix::about(foot, [size; 2], [x, y]))
+    }
+
     /// Everything in a toast, as its scale moves it.
     fn matrix(at: Rect, size: f64) -> Matrix {
         Matrix::about([at.x + at.w / 2.0, at.y + at.h], [size; 2], [0.0; 2])
@@ -999,16 +1009,34 @@ impl Toaster {
         p.ending.is_none() && (p.front() || self.open())
     }
 
+    /// Whether the list has its header over it: not the last toast of one, nor while they all leave.
+    fn headed(&self) -> bool {
+        let staying = self.panes.iter().filter(|p| p.ending.is_none()).count();
+        self.open() && staying > 1
+    }
+
     /// The header's row, and its two buttons.
     fn row(&self, h: &Header) -> Row {
+        let Row { row, less, clear } = self.row_laid(h);
+        let moved = |r: Rect| Rect::new(r.x, r.y + h.at.value(self.now)[0], r.w, r.h);
+        Row {
+            row: moved(row),
+            less: less.map(moved),
+            clear: moved(clear),
+        }
+    }
+
+    /// The same as they are laid out, before the row's `translate`.
+    fn row_laid(&self, h: &Header) -> Row {
         let r = self.region();
         let top = match self.side {
             Side::Top => r.y,
             Side::Bottom => r.y + r.h - ROW,
         };
-        let row = Rect::new(r.x, top + h.at.value(self.now)[0], r.w, ROW);
+        let row = Rect::new(r.x, top, r.w, ROW);
         let y = row.y + (ROW - 32.0) / 2.0;
-        let wide = |i: usize| h.faces[i].size()[0] + 2.0 * (h.pads[i].value(self.now)[0] + EDGE);
+        let pad = |i: usize| laid(h.pads[i].value(self.now)[0]);
+        let wide = |i: usize| laid(h.faces[i].size()[0]) + 2.0 * (pad(i) + EDGE);
         let clear = Rect::new(row.x + row.w - 6.0 - wide(1), y, wide(1), 32.0);
         let less = (!self.expanded).then(|| Rect::new(clear.x - 8.0 - wide(0), y, wide(0), 32.0));
         Row { row, less, clear }
@@ -1040,7 +1068,8 @@ impl Toaster {
             };
             return (Some(spot), true);
         }
-        if let Some(h) = self.header.as_ref().filter(|h| h.shown) {
+        // (A list that folds has taken its header away from the pointer before its next frame.)
+        if let Some(h) = self.header.as_ref().filter(|h| h.shown && self.headed()) {
             let row = self.row(h);
             if inside(row.clear, 16.0, at) {
                 return (Some(Spot::Clear), true);
@@ -1468,7 +1497,7 @@ impl Toaster {
         } else if self.header.is_some() && self.header_goes.is_none() {
             self.header_goes = Some(now + KEPT);
         }
-        let headed = self.open() && count > 1 && staying > 1;
+        let headed = self.headed();
         // The header of a list at the bottom stands above the list, a gap over its newest toast.
         let lift = match self.side {
             Side::Top => 0.0,
@@ -1699,13 +1728,14 @@ impl Toaster {
 
     fn paint_pane(&self, p: &Pane, engine: &Engine, scene: &mut Scene) {
         let now = self.now;
-        let (r, size) = self.box_of(p);
+        let (r, matrix) = self.lies(p);
         let parts = self.parts(p, r);
         let dark = self.dark(p.view, engine);
         let color = ink(dark);
         let focus = |spot: Spot| self.by_key && self.focus == Some(spot);
         let whole = Group {
-            matrix: Self::matrix(r, size),
+            matrix,
+            stands: Some([r.x, r.y]),
             opacity: p.clear.value(now)[0],
             ..Group::default()
         };
@@ -1759,6 +1789,7 @@ impl Toaster {
         let size = p.corner_size.value(self.now)[0];
         let how = Group {
             matrix: Matrix::about(at.middle(), [size; 2], [0.0; 2]),
+            stands: Some([at.x, at.y]),
             opacity: p.corner.value(self.now)[0],
             ..Group::default()
         };
@@ -1848,85 +1879,97 @@ impl Toaster {
 
     fn paint_header(&self, h: &Header, engine: &Engine, scene: &mut Scene) {
         let now = self.now;
-        let (Row { row, less, clear }, there) = (self.row(h), h.clear.value(now)[0]);
+        let (Row { row, less, clear }, there) = (self.row_laid(h), h.clear.value(now)[0]);
         if there <= 0.0 {
             return;
         }
-        // The frost is cut where the screen ends, and its masks keep the places they have uncut.
-        let haze = self.haze;
-        let reach = haze.x.max(0.0);
-        let cut = [row.x, self.window[0] - row.x - row.w].map(|v| (reach - v).ceil().max(0.0));
-        let at = Rect::new(
-            row.x + cut[0] - reach,
-            row.y - haze.top,
-            row.w + 2.0 * reach - cut[0] - cut[1],
-            row.h + haze.top + haze.bottom,
-        );
-        for (blur, mask) in haze_layers(&haze, self.blur, cut, at, there) {
-            scene.items.push(Item::Backdrop {
-                at,
-                corners: [0.0; 4],
-                blur,
-                saturate: 1.0,
-                mask,
-            });
-        }
-        // The name in the tone of the toasts' glass.
-        let dark = self.panes.iter().any(|p| self.dark(p.view, engine))
-            || (self.panes.is_empty() && crate::surface::luminance(self.page) <= 0.5);
-        let fade = Group {
-            opacity: there,
+        let down = h.at.value(now)[0];
+        let moved = Group {
+            matrix: Matrix::shift(0.0, down),
+            stands: Some([row.x, row.y]),
             ..Group::default()
         };
-        scene.group(fade, |s| {
-            if let Some(w) = &self.title {
-                let end = less.map_or(clear.x, |r| r.x);
-                let at = [row.x + 16.0, row.y + (ROW - w.size[1]) / 2.0];
-                let line = Rect::new(at[0], at[1], (end - 8.0 - at[0]).max(0.0), w.size[1]);
-                let cut = Group {
-                    clip: (w.size[0] > line.w).then_some((line, [0.0; 4])),
-                    ..Group::default()
-                };
-                s.group(cut, |s| w.paint(at, with_alpha(ink(dark), 1.0), s));
-            }
-            // Towards the pile: the list folds up at the top of the screen, down at the bottom.
-            let fold = Icon::fold(self.side == Side::Top, 2.5);
-            let both = [
-                (less, fold, Spot::Less),
-                (Some(clear), Icon::cross(2.5), Spot::Clear),
-            ];
-            for (i, (r, icon, spot)) in both.into_iter().enumerate() {
-                let id = self.first + i as Id;
-                let (Some(r), Some(v)) = (r, engine.views.get(&id)) else {
-                    continue;
-                };
-                let color = with_alpha(ink(self.dark(id, engine)), 1.0);
-                let (face, pad) = (&h.faces[i], h.pads[i].value(now)[0]);
-                let [w, tall] = face.size();
-                let at = [r.x + EDGE + pad, r.y + (r.h - tall) / 2.0];
-                let how = Group {
-                    matrix: v.carry(),
-                    ..Group::default()
-                };
-                let shut = Group {
-                    opacity: 1.0 - face.open(),
-                    clip: Some((Rect::new(at[0], at[1], w, tall), [0.0; 4])),
-                    ..Group::default()
-                };
-                s.within(Owner::Host(id), |s| {
-                    s.glass(id);
-                    s.group(how, |s| {
-                        face.paint(at, color, s);
-                        if shut.opacity > 0.0 {
-                            let at = [at[0], at[1] + (tall - ICON) / 2.0];
-                            s.group(shut, |s| icon.paint(at, ICON, color, s));
-                        }
-                        if self.by_key && self.focus == Some(spot) {
-                            ring(r, 16.0, s);
-                        }
-                    });
+        scene.group(moved, |scene| {
+            // The frost is cut where the screen ends, and its masks keep the places they have uncut.
+            let haze = self.haze;
+            let reach = haze.x.max(0.0);
+            let cut = [row.x, self.window[0] - row.x - row.w].map(|v| (reach - v).ceil().max(0.0));
+            let at = Rect::new(
+                row.x + cut[0] - reach,
+                row.y - haze.top,
+                row.w + 2.0 * reach - cut[0] - cut[1],
+                row.h + haze.top + haze.bottom,
+            );
+            for (blur, mask) in haze_layers(&haze, self.blur, cut, at, there) {
+                scene.items.push(Item::Backdrop {
+                    at,
+                    corners: [0.0; 4],
+                    blur,
+                    saturate: 1.0,
+                    mask,
                 });
             }
+            // The name in the tone of the toasts' glass.
+            let dark = self.panes.iter().any(|p| self.dark(p.view, engine))
+                || (self.panes.is_empty() && crate::surface::luminance(self.page) <= 0.5);
+            let fade = Group {
+                opacity: there,
+                ..Group::default()
+            };
+            scene.group(fade, |s| {
+                if let Some(w) = &self.title {
+                    let end = less.map_or(clear.x, |r| r.x);
+                    let at = [row.x + 16.0, row.y + (ROW - w.size[1]) / 2.0];
+                    let line = Rect::new(at[0], at[1], (end - 8.0 - at[0]).max(0.0), w.size[1]);
+                    let cut = Group {
+                        clip: (w.size[0] > line.w).then_some((line, [0.0; 4])),
+                        ..Group::default()
+                    };
+                    s.group(cut, |s| w.paint(at, with_alpha(ink(dark), 1.0), s));
+                }
+                // Towards the pile: the list folds up at the top of the screen, down at the bottom.
+                let fold = Icon::fold(self.side == Side::Top, 2.5);
+                let both = [
+                    (less, fold, Spot::Less),
+                    (Some(clear), Icon::cross(2.5), Spot::Clear),
+                ];
+                for (i, (r, icon, spot)) in both.into_iter().enumerate() {
+                    let id = self.first + i as Id;
+                    let (Some(r), Some(v)) = (r, engine.views.get(&id)) else {
+                        continue;
+                    };
+                    let color = with_alpha(ink(self.dark(id, engine)), 1.0);
+                    let (face, pad) = (&h.faces[i], laid(h.pads[i].value(now)[0]));
+                    let [w, tall] = face.size().map(laid);
+                    let at = [r.x + EDGE + pad, r.y + (r.h - tall) / 2.0];
+                    let how = Group {
+                        // (It tells where on the page things go, and the row they are in has its own way there.)
+                        matrix: Matrix::shift(0.0, -down)
+                            .then(&v.carry())
+                            .then(&Matrix::shift(0.0, down)),
+                        stands: Some([r.x, r.y]),
+                        ..Group::default()
+                    };
+                    let shut = Group {
+                        opacity: 1.0 - face.open(),
+                        clip: Some((Rect::new(at[0], at[1], w, tall), [0.0; 4])),
+                        ..Group::default()
+                    };
+                    s.within(Owner::Host(id), |s| {
+                        s.group(how, |s| {
+                            s.glass(id);
+                            face.paint(at, color, s);
+                            if shut.opacity > 0.0 {
+                                let at = [at[0], at[1] + (tall - ICON) / 2.0];
+                                s.group(shut, |s| icon.paint(at, ICON, color, s));
+                            }
+                            if self.by_key && self.focus == Some(spot) {
+                                ring(r, 16.0, s);
+                            }
+                        });
+                    });
+                }
+            });
         });
     }
 }

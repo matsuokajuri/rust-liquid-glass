@@ -462,6 +462,12 @@ struct Walk<'a> {
     page_to: Option<Matrix>,
     /// Glass goes where its lens stands, in the page's CSS px.
     glass_to: Matrix,
+    /// In a box with a transform (`Group::stands`): how far it has moved glass that is only moved, ...
+    along: [f64; 2],
+    /// ... how far its whole px lie beside where it is laid out, for glass that is scaled with it, ...
+    aside: [f64; 2],
+    /// ... and the same for what else is in such a box.
+    off: [f64; 2],
 }
 
 impl Walk<'_> {
@@ -477,6 +483,28 @@ impl Walk<'_> {
             m.width * m.scale,
             m.height * m.scale,
         )
+    }
+
+    /// Where glass is painted: on whole px, counted in the box it is in.
+    fn glass_at(&self, m: &Lens) -> Rect {
+        let r = self.stands(m);
+        if !self.page {
+            return r;
+        }
+        if m.scale == 1.0 && m.stretched == [1.0; 2] {
+            let [x, y] = self.along;
+            return beside(&snapped(&beside(&r, [-x, -y]), self.f.grid), self.along);
+        }
+        beside(&r, self.aside)
+    }
+
+    /// A box on the page, on whole px.
+    fn snap(&self, r: &Rect) -> Rect {
+        if !self.page {
+            return *r;
+        }
+        let [x, y] = self.off;
+        beside(&snapped(&beside(r, self.off), self.f.grid), [-x, -y])
     }
 }
 
@@ -763,6 +791,9 @@ impl Painter {
             skip: &[],
             page_to: None,
             glass_to: on_page,
+            along: [0.0; 2],
+            aside: [0.0; 2],
+            off: [0.0; 2],
         };
         self.sampled = sampled(&f.scene.items);
         let mut layer = Layer::new(page, [0.0; 2]);
@@ -976,6 +1007,9 @@ impl Painter {
                     skip: &skip,
                     page_to: own.map(|_| to),
                     glass_to: to,
+                    along: [0.0; 2],
+                    aside: [0.0; 2],
+                    off: [0.0; 2],
                 };
                 let place = Place {
                     matrix: if own.is_some() { fits } else { to },
@@ -1030,6 +1064,9 @@ impl Painter {
                 skip: &[],
                 page_to: Some(to),
                 glass_to: to,
+                along: [0.0; 2],
+                aside: [0.0; 2],
+                off: [0.0; 2],
             };
             let place = Place {
                 matrix: to,
@@ -1186,6 +1223,9 @@ impl Painter {
             skip: &skip,
             page_to: None,
             glass_to: to,
+            along: [0.0; 2],
+            aside: [0.0; 2],
+            off: [0.0; 2],
         };
         // Something of the page has changed around it: on the original, its observers say so.
         let blind = f.engine.views.get(&id).is_some_and(|v| v.blind);
@@ -1312,6 +1352,9 @@ impl Painter {
                     skip: &[],
                     page_to: Some(to),
                     glass_to: to,
+                    along: [0.0; 2],
+                    aside: [0.0; 2],
+                    off: [0.0; 2],
                 };
                 let place = Place {
                     matrix: to,
@@ -1363,7 +1406,7 @@ impl Painter {
         if empty(place.room) {
             return;
         }
-        let snap = |r: &Rect| if w.page { snapped(r, w.f.grid) } else { *r };
+        let snap = |r: &Rect| w.snap(r);
         let mut i = 0;
         while i < items.len() {
             let item = &items[i];
@@ -1520,10 +1563,7 @@ impl Painter {
                         self.lacks |= !empty(meet(around(&w.glass_to, &w.stands(m)), place.room));
                         continue;
                     };
-                    let mut r = w.stands(m);
-                    if w.page && m.scale == 1.0 && m.stretched == [1.0; 2] {
-                        r = snapped(&r, w.f.grid);
-                    }
+                    let r = w.glass_at(m);
                     let at = Place {
                         matrix: w.glass_to,
                         ..place
@@ -1628,6 +1668,9 @@ impl Painter {
         let walk = Walk {
             page_to: None,
             glass_to: to,
+            along: [0.0; 2],
+            aside: [0.0; 2],
+            off: [0.0; 2],
             ..*w
         };
         if smaller <= 1.0 {
@@ -1662,6 +1705,9 @@ impl Painter {
             items,
             &Walk {
                 glass_to: matrix,
+                along: [0.0; 2],
+                aside: [0.0; 2],
+                off: [0.0; 2],
                 ..walk
             },
             inner,
@@ -1676,8 +1722,29 @@ impl Painter {
             return;
         }
         let mut matrix = place.matrix.then(&g.matrix);
+        let moved;
+        let mut w = w;
+        if let Some([x, y]) = g.stands.filter(|_| w.page) {
+            let Matrix([a, b, c, d, along, down]) = g.matrix;
+            let mut inner = *w;
+            if [a, b, c, d] == [1.0, 0.0, 0.0, 1.0] {
+                // (What is only moved keeps the part of a px by which it is laid out beside whole ones.)
+                inner.along = [w.along[0] + along, w.along[1] + down];
+            } else {
+                let to = w.snap(&Rect::new(x, y, 0.0, 0.0));
+                let by = [to.x - x, to.y - y];
+                matrix = place
+                    .matrix
+                    .then(&Matrix::shift(by[0], by[1]))
+                    .then(&g.matrix);
+                inner.aside = [w.aside[0] + by[0], w.aside[1] + by[1]];
+                inner.off = [w.off[0] + by[0], w.off[1] + by[1]];
+            }
+            moved = inner;
+            w = &moved;
+        }
         if let Some(r) = g.svg.filter(|r| w.page && r.w > 0.0 && r.h > 0.0) {
-            let to = snapped(&r, w.f.grid);
+            let to = w.snap(&r);
             let [x, y] = [to.w / r.w, to.h / r.h];
             matrix = matrix.then(&Matrix([x, 0.0, 0.0, y, to.x - r.x * x, to.y - r.y * y]));
         }
@@ -1690,7 +1757,7 @@ impl Painter {
         }
         if let Some((r, corners)) = &g.clip {
             let whole = w.page && !g.loose;
-            let r = if whole { snapped(r, w.f.grid) } else { *r };
+            let r = if whole { w.snap(r) } else { *r };
             let before = clipped.clip;
             self.clip(&r, *corners, &mut clipped);
             if w.page && g.loose && clipped.clip != before {
@@ -1701,7 +1768,7 @@ impl Painter {
             self.clip_path(path, &mut clipped);
         }
         for (r, paint) in &g.mask {
-            let r = if w.page { snapped(r, w.f.grid) } else { *r };
+            let r = w.snap(r);
             self.mask(&r, paint, &mut clipped);
         }
         if empty(clipped.room) {
@@ -2044,6 +2111,9 @@ impl Painter {
             skip: &[],
             page_to: None,
             glass_to: matrix,
+            along: [0.0; 2],
+            aside: [0.0; 2],
+            off: [0.0; 2],
         };
         let place = Place {
             matrix,
@@ -2717,6 +2787,10 @@ fn rect(r: &Rect) -> [f32; 4] {
 /// A border is a whole number of px wide, and never nothing.
 fn border(width: f64, grid: f64) -> f64 {
     (width * grid).floor().max(1.0) / grid
+}
+
+fn beside(r: &Rect, [x, y]: [f64; 2]) -> Rect {
+    Rect::new(r.x + x, r.y + y, r.w, r.h)
 }
 
 /// A box of the layout on whole px: each side by itself, as browsers put it there.

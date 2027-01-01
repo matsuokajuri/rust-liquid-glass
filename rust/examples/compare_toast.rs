@@ -407,11 +407,12 @@ fn compare(
             continue;
         };
         let clear = n(&theirs["o"]);
-        let Some(Item::Backdrop { at, blur, mask, .. }) = hazes.get(i).map(|f| &f.item) else {
+        let Some((f, Item::Backdrop { at, blur, mask, .. })) = hazes.get(i).map(|f| (f, &f.item))
+        else {
             styles.same(ms, "haze", "haze fades", clear, 0.0);
             continue;
         };
-        styles.rect(ms, "haze", "haze", rect(theirs), *at);
+        styles.rect(ms, "haze", "haze", rect(theirs), f.on(at));
         styles.same(
             ms,
             "haze",

@@ -246,6 +246,7 @@ impl Pill {
         let [ground, clear, size] = self.now(now);
         let how = Group {
             matrix: Matrix::about(at.middle(), [size; 2], [0.0; 2]),
+            stands: Some([at.x, at.y]),
             opacity: clear,
             ..Group::default()
         };

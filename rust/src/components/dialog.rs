@@ -137,14 +137,6 @@ pub enum Said {
     Gone,
 }
 
-/// `data-starting-style`: from when it is made until the second frame after.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Start {
-    Made,
-    Framed,
-    Done,
-}
-
 struct Button {
     hovered: bool,
     pending: bool,
@@ -154,7 +146,8 @@ struct Button {
 
 /// It is on the page.
 struct Shown {
-    start: Start,
+    /// `data-starting-style`: there until the frame after its first.
+    starting: bool,
     closing: bool,
     /// When it has gone: `None` until the frame that begins it.
     gone: Option<f64>,
@@ -301,8 +294,8 @@ impl GlassDialog {
         (self.focus, self.by_key) = (first, by_key);
         (self.press, self.key, self.outside) = (None, None, false);
         if let Some(s) = self.shown.as_mut().filter(|s| s.closing) {
-            // On its way out it is made anew: it heads for where it begins until the second frame from now.
-            (s.closing, s.gone, s.start) = (false, None, Start::Made);
+            // On its way out it is made anew: it heads for where it begins until the next frame but one.
+            (s.closing, s.gone, s.starting) = (false, None, true);
         }
         if self.shown.is_none() {
             let soft = |a: &Answer| Button {
@@ -312,7 +305,7 @@ impl GlassDialog {
                 size: Moves::at([1.0]),
             };
             self.shown = Some(Shown {
-                start: Start::Made,
+                starting: true,
                 closing: false,
                 gone: None,
                 clear: Moves::at([0.0]),
@@ -627,7 +620,7 @@ impl GlassDialog {
         let Some(s) = &mut self.shown else {
             return false;
         };
-        let (out, starting) = (s.closing, s.start != Start::Done);
+        let (out, starting) = (s.closing, s.starting);
         let there = f64::from(u8::from(!out && !starting));
         let way = |time: f64, ease: Ease| Way::new(time, ease);
         let (fades, grows, dims) = if out {
@@ -661,7 +654,7 @@ impl GlassDialog {
             let on = Some(Spot::Answer(i));
             let pressed = !still && !a.disabled && (held == on || key == on);
             let size = if pressed { 0.97 } else { 1.0 };
-            b.size.go([size], now, Some(&quick));
+            b.size.go_seen([size], seen, now, Some(&quick));
             left = left.max(b.ground.left(now)).max(b.size.left(now));
         }
         if out && s.gone.is_none() {
@@ -696,6 +689,7 @@ impl GlassDialog {
             let places = self.places();
             let how = Group {
                 matrix: self.matrix(places.pane),
+                stands: Some([places.pane.x, places.pane.y]),
                 opacity: clear,
                 ..Group::default()
             };
@@ -790,6 +784,7 @@ impl GlassDialog {
         };
         let how = Group {
             matrix: Matrix::about(at.middle(), [b.size.value(now)[0]; 2], [0.0; 2]),
+            stands: Some([at.x, at.y]),
             opacity: match () {
                 () if b.pending => 0.6,
                 () if a.disabled => 0.4,
@@ -894,11 +889,7 @@ impl Component for GlassDialog {
             self.said.push(Said::Gone);
             return false;
         }
-        s.start = match s.start {
-            Start::Made if told => Start::Made,
-            Start::Made => Start::Framed,
-            _ => Start::Done,
-        };
+        s.starting &= told;
         if s.closing && !told {
             // (The focus goes back to the page once the first frame of the closing was there.)
             self.focus = None;
