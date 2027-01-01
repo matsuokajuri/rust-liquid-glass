@@ -37,6 +37,8 @@ const LEAD: f64 = 1.0;
 /// How a dot becomes the bar and back, and how its colour changes.
 const MORPH: (f64, Ease) = (0.4, Ease(0.645, 0.045, 0.355, 1.0));
 const TONE: (f64, Ease) = (0.15, EASE);
+/// How opaque a dot is, and with the pointer on it.
+const TONES: [f64; 2] = [0.35, 0.6];
 /// A press that moves less than this (px) is a tap: on a neighbour, it brings that slide to the middle.
 const SLOP: f64 = 6.0;
 /// How long the slides go on being read after they were last seen to move (ms).
@@ -543,6 +545,13 @@ impl Arrival {
     }
 }
 
+impl Dot {
+    /// How long it is laid out.
+    fn now(&self, now: f64) -> f64 {
+        laid(self.long.value(now))
+    }
+}
+
 /// What the pointer shows as over the carousel (`cursor`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Cursor {
@@ -595,6 +604,13 @@ pub struct GlassCarousel {
     /// Since when the play button's icon comes in: none, not shown yet, or then.
     swap: Option<f64>,
     swapped: bool,
+    /// The row of controls does not fit in at 48 px: they are 32 px.
+    tight: bool,
+    /// Something has been put into that row or taken out of it since it was last looked at, at this width.
+    unfit: bool,
+    fitted: f64,
+    /// It is to be as it comes to rest, from the first frame on.
+    settled: bool,
     arrivals: [Arrival; 2],
     /// The time events are at, in ms: what was told, or the last frame's and what has passed since.
     told: Option<f64>,
@@ -677,6 +693,10 @@ impl GlassCarousel {
             fill: Fill::default(),
             swap: None,
             swapped: options.playing,
+            tight: false,
+            unfit: false,
+            settled: false,
+            fitted: -1.0,
             arrivals: [Arrival::new(), Arrival::new()],
             told: None,
             ticked: (0.0, None),
@@ -751,6 +771,7 @@ impl GlassCarousel {
         for a in &mut self.arrivals {
             a.stage = Stage::Done;
         }
+        (self.settled, self.unfit) = (true, true);
     }
 
     /// The time of the events that follow, in the seconds of [`Tick::now`]. Left out, it is read from the clock.
@@ -1215,9 +1236,11 @@ impl GlassCarousel {
         let o = &self.options;
         let mut p = Places::default();
         let has = o.controls != Controls::None;
+        // (The room at the ends comes of the size that is asked for, not of the one that is laid out.)
+        let asked;
         if o.vertical {
             p.root = Rect::new(self.at[0], self.at[1], self.width, o.height);
-            p.small = o.height <= 420.0 || self.width <= 340.0;
+            p.small = self.small();
             let column = if p.small { 32.0 } else { 48.0 } + APART;
             let (left, right) = match &o.controls {
                 Controls::None => (0.0, 0.0),
@@ -1236,16 +1259,17 @@ impl GlassCarousel {
                 (self.width - left - right).max(0.0),
                 o.height,
             );
-            p.slide = laid((o.slide)([self.width, o.height])).max(0.0);
+            asked = (o.slide)([self.width, o.height]);
         } else {
-            p.slide = laid((o.slide)([self.width, self.screen[1]])).max(0.0);
+            asked = (o.slide)([self.width, self.screen[1]]);
+            p.slide = laid(asked).max(0.0);
             let tall = self
                 .slides
                 .iter()
                 .map(|s| (s.tall)(p.slide))
                 .fold(0.0, f64::max);
             p.window = Rect::new(self.at[0], self.at[1], self.width, tall);
-            p.small = has && self.tight();
+            p.small = self.small();
             let below = if has {
                 APART + if p.small { 32.0 } else { 48.0 }
             } else {
@@ -1253,13 +1277,14 @@ impl GlassCarousel {
             };
             p.root = Rect::new(self.at[0], self.at[1], self.width, tall + below);
         }
+        p.slide = laid(asked).max(0.0);
         let [long, _] = self.ways([p.window.w, p.window.h]);
         let [whole, _] = self.ways([p.root.w, p.root.h]);
         let resized = [p.window.w, p.window.h] != [self.places.window.w, self.places.window.h];
         let moved = [p.window.x, p.window.y] != [self.places.window.x, self.places.window.y];
         let lie = Lie {
             count: self.slides.len(),
-            room: laid((whole - p.slide) / 2.0).max(0.0),
+            room: laid((whole - asked) / 2.0).max(0.0),
             size: p.slide,
             gap: self.options.gap,
             view: long.round(),
@@ -1274,19 +1299,34 @@ impl GlassCarousel {
         }
     }
 
-    /// Whether the row of controls does not fit in at 48 px (`Fit`): with dots at the lengths they come to rest at.
-    fn tight(&self) -> bool {
+    /// Whether the row of controls fits in at 48 px (`Fit`). The page asks as the row is laid out, when the carousel's
+    /// width changes, and when anything is put into the row or taken out: the two that arrive, a dot, the icon of the
+    /// play button. It reads the row with its dots as long as they are at that moment, on their way to the length they
+    /// have at 48 px: so a row that is a little too long for 48 px may be found to fit once its dots are small.
+    fn fit(&mut self, now: f64, still: bool) {
+        (self.unfit, self.fitted) = (false, self.width.round());
+        self.tight = false;
+        if self.options.vertical || self.options.controls == Controls::None {
+            return;
+        }
+        self.size_dots(now, still);
         let short = self.short();
-        let sizes = Sizes::of(false, short, self.options.vertical);
-        let [dot, bar] = Sizes::bar(false);
-        let count = self.rail.count().max(1);
-        let mut dots = vec![dot; count];
-        dots[(self.rail.page.max(1) - 1).min(count - 1)] = bar;
+        let sizes = Sizes::of(false, short, false);
+        let dots: Vec<f64> = self.dots.iter().map(|d| d.now(now)).collect();
         let needs = self.content(&sizes, &dots);
         let slide = laid((self.options.slide)([self.width, self.screen[1]])).max(0.0);
-        needs.max(Self::least(slide, self.width, short)).round() > self.width.round() + 0.5
+        let least = Self::least(slide, self.width, short);
+        self.tight = needs.max(least).round() > self.fitted + 0.5;
     }
 
+    /// Whether the controls are 32 px.
+    fn small(&self) -> bool {
+        if self.options.vertical {
+            self.options.height <= 420.0 || self.width <= 340.0
+        } else {
+            self.tight
+        }
+    }
     /// The row is no narrower than the slide in the middle (a little more in a narrow carousel).
     fn least(slide: f64, width: f64, short: bool) -> f64 {
         if short {
@@ -1314,7 +1354,7 @@ impl GlassCarousel {
 
     /// Lays out the controls, their dots as long as they are on this frame.
     fn lay_controls(&mut self) {
-        let dots: Vec<f64> = self.dots.iter().map(|d| d.long.value(self.now)).collect();
+        let dots: Vec<f64> = self.dots.iter().map(|d| d.now(self.now)).collect();
         let vertical = self.options.vertical;
         let (root, window) = (self.places.root, self.places.window);
         let short = self.short();
@@ -1434,30 +1474,53 @@ impl GlassCarousel {
         // (The icon of the play button changes as every glass button's does.)
         if self.swapped != self.rail.playing {
             (self.swapped, self.swap) = (self.rail.playing, Some(now));
+            self.unfit = true;
         }
         let count = self.rail.count();
-        let [dot, bar] = Sizes::bar(self.places.small);
+        if count != self.dots.len() {
+            self.unfit = true;
+            self.dots.truncate(count);
+            let [dot, bar] = Sizes::bar(self.options.vertical && self.small());
+            for i in self.dots.len()..count {
+                let long = if i + 1 == self.rail.page { bar } else { dot };
+                self.dots.push(Dot {
+                    long: Transition::at(long),
+                    tone: Transition::at(TONES[0]),
+                });
+            }
+        }
+        if self.unfit || self.fitted != self.width.round() {
+            self.fit(now, still);
+            if std::mem::take(&mut self.settled) && self.tight {
+                // (As after the two that arrive have gone.)
+                let page = self.rail.page;
+                let [dot, bar] = Sizes::bar(true);
+                for (i, d) in self.dots.iter_mut().enumerate() {
+                    d.long = Transition::at(if i + 1 == page { bar } else { dot });
+                }
+                self.fit(now, still);
+            }
+        }
+        self.size_dots(now, still);
         let over = match self.over {
             Some(Part::Dot(i)) => Some(i),
             _ => None,
         };
-        let page = self.rail.page;
-        let long = |i: usize| if i + 1 == page { bar } else { dot };
-        let tone = |i: usize| if over == Some(i) { 0.6 } else { 0.35 };
-        self.dots.truncate(count);
-        for i in self.dots.len()..count {
-            self.dots.push(Dot {
-                long: Transition::at(long(i)),
-                tone: Transition::at(tone(i)),
-            });
-        }
         for (i, d) in self.dots.iter_mut().enumerate() {
-            let time = if still { 0.0 } else { MORPH.0 };
-            d.long.go(long(i), now, time, MORPH.1);
-            d.tone.go(tone(i), now, TONE.0, TONE.1);
+            let tone = TONES[usize::from(over == Some(i))];
+            d.tone.go(tone, now, TONE.0, TONE.1);
         }
     }
 
+    /// Every dot on its way to the length its style says.
+    fn size_dots(&mut self, now: f64, still: bool) {
+        let ([dot, bar], page) = (Sizes::bar(self.small()), self.rail.page);
+        for (i, d) in self.dots.iter_mut().enumerate() {
+            let time = if still { 0.0 } else { MORPH.0 };
+            let long = if i + 1 == page { bar } else { dot };
+            d.long.go(long, now, time, MORPH.1);
+        }
+    }
     /// The dots on this frame. True while one changes.
     fn step_dots(&mut self, tick: Tick, dt: f64) -> bool {
         self.restyle(tick.now, tick.still);
@@ -1980,6 +2043,9 @@ impl Component for GlassCarousel {
         }
         self.picture();
         let dots = self.step_dots(tick, since);
+        if self.places.small != self.small() {
+            self.lay_slides(now);
+        }
         self.lay_controls();
         self.stand();
         let swaps = self.swap.is_some_and(|at| tick.now - at < 0.38);
@@ -1988,7 +2054,9 @@ impl Component for GlassCarousel {
         let buds = self.written().map(|(_, buds)| buds);
         let mut glass = false;
         for (i, buds) in buds.into_iter().enumerate() {
+            let done = self.arrivals[i].stage == Stage::Done;
             glass |= self.arrivals[i].step(tick, buds);
+            self.unfit |= !done && self.arrivals[i].stage == Stage::Done;
             // (Seen on this frame: it moves from the next one on.)
             if self.arrivals[i].stage == Stage::Waiting
                 && !self.held_back
@@ -2004,6 +2072,14 @@ impl Component for GlassCarousel {
             }
         }
         self.dress(engine);
+        let mut dots = dots;
+        if self.unfit && !self.options.vertical {
+            // (Found out after the glass was drawn: on this frame it still lies where the controls were.)
+            self.restyle(tick.now, tick.still);
+            self.lay_slides(now);
+            self.lay_controls();
+            dots = true;
+        }
         let waits = self.arrivals.iter().zip(&self.places.groups);
         let unseen = waits.fold(false, |a, (b, g)| {
             a || (g.is_some() && b.stage == Stage::Waiting && self.held_back)

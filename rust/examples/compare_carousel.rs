@@ -317,7 +317,10 @@ fn hold(s: &mut Styles, ms: f64, o: &Value, c: &GlassCarousel, engine: &Engine) 
         };
         s.hold(ms, "face shift", &of, moved.copied().unwrap_or(0.0), slid);
     }
-    for (i, d) in o["dots"].as_array().into_iter().flatten().enumerate() {
+    // (Controls that nobody sees yet have not been put where they will come from.)
+    let unseen = |i: usize| o["arrive"][i][1] == "0";
+    let dots = o["dots"].as_array().filter(|_| !unseen(0));
+    for (i, d) in dots.into_iter().flatten().enumerate() {
         let (Some((bar, tone, fill)), Some(button)) = (c.bar(i), c.part(Part::Dot(i))) else {
             s.same(ms, "a dot", i, "none");
             continue;
@@ -328,14 +331,14 @@ fn hold(s: &mut Styles, ms: f64, o: &Value, c: &GlassCarousel, engine: &Engine) 
         let alpha = numbers(d[4].as_str().unwrap_or(""));
         s.hold(ms, "tone", &of, alpha.last().copied().unwrap_or(1.0), tone);
         let m = numbers(d[5].as_str().unwrap_or(""));
-        if let Some(m) = m.first() {
-            let shown = *m;
-            // (In a column a dot that is not the current one is not squeezed: it is the transform's own that says so.)
-            s.hold(ms, "fill", &of, shown, fill);
+        if let (Some(x), Some(y)) = (m.first(), m.get(3)) {
+            s.hold(ms, "fill", &of, if vertical { *y } else { *x }, fill);
         }
     }
     for (i, h) in o["hosts"].as_array().into_iter().flatten().enumerate() {
-        let Some(part) = ROLES.get(i) else { continue };
+        let Some(part) = ROLES.get(i).filter(|_| !unseen(usize::from(i > 1))) else {
+            continue;
+        };
         let id = 1 + i as u32;
         let Some(view) = engine.views.get(&id) else {
             if h["vis"] == "visible" {
@@ -737,7 +740,8 @@ fn layouts(path: &str, show: usize) {
                 blur,
             });
         }
-        c.arrived();
+        // (They were measured while the controls were still on their way.)
+        c.held_back = true;
         let mut engine = Engine::default();
         engine.dpr = 2.0;
         engine.window = [1200.0, 900.0];
