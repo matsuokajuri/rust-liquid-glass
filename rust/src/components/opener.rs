@@ -235,28 +235,28 @@ impl Opener {
 
     /// Whether `at` is on the open surface.
     pub fn on_sheet(&self, engine: &Engine, at: [f64; 2]) -> bool {
-        self.open && self.sheet(engine).is_some_and(|r| r.met(at))
+        self.open
+            && self
+                .sheet(engine)
+                .is_some_and(|r| r.meets(&Rect::under(at)))
     }
 
-    /// Where a point of the page is on the list at rest. The list rides its glass, zoomed and cut to it: what is cut
-    /// off is not under the pointer.
-    pub fn on_list(&self, engine: &Engine, at: [f64; 2]) -> Option<[f64; 2]> {
+    /// Where the pointer's px is on the list at rest. The list rides its glass, zoomed and cut to it: what is cut off
+    /// is not under the pointer.
+    pub fn on_list(&self, engine: &Engine, at: [f64; 2]) -> Option<Rect> {
         let (p, _) = engine.popups.get(&self.trigger)?;
         let list = p.panel?.list;
         let list = Rect::new(list.x, list.y + p.slip, list.w, list.h);
         let k = self.carry(engine);
         let middle = list.middle();
-        let at = [0, 1].map(|i| {
-            let zoom = k.zoom[i].max(1e-3);
-            (at[i] - middle[i] - k.ride[i]) / zoom + middle[i]
-        });
+        let zoom = k.zoom.map(|z| z.max(1e-3));
+        let [x, y] = [0, 1].map(|i| (at[i] - middle[i] - k.ride[i]) / zoom[i] + middle[i]);
+        let px = Rect::new(x, y, 1.0 / zoom[0], 1.0 / zoom[1]);
         let seen = k.clip.is_none_or(|[top, right, bottom, left, ..]| {
-            at[0] >= list.x + left
-                && at[0] < list.right() - right
-                && at[1] >= list.y + top
-                && at[1] < list.bottom() - bottom
+            let (w, h) = (list.w - left - right, list.h - top - bottom);
+            Rect::new(list.x + left, list.y + top, w, h).meets(&px)
         });
-        seen.then_some(at)
+        seen.then_some(px)
     }
 
     /// Whether `at` is on the control as it stands: swollen, pulled, with its round corners, and not under the surface.
@@ -274,11 +274,11 @@ impl Opener {
         });
         let r = stands.unwrap_or(self.at);
         let corner = self.corners.min(r.w / 2.0).min(r.h / 2.0);
-        round_has(r, corner, at)
+        r.meets_round(corner, &Rect::under(at))
     }
 
     fn on_button(&self, engine: &Engine, at: [f64; 2]) -> bool {
-        self.on_control(engine, at) && self.button.is_none_or(|b| b.has(at))
+        self.on_control(engine, at) && self.button.is_none_or(|b| b.meets(&Rect::under(at)))
     }
 
     /// The pointer is at `at` now, or gone.
@@ -431,20 +431,6 @@ impl Opener {
             });
         });
     }
-}
-
-/// Whether a box with round corners has this point: the browser lets a pointer through at the corners.
-pub fn round_has(r: Rect, corner: f64, at: [f64; 2]) -> bool {
-    if !r.has(at) {
-        return false;
-    }
-    let x = (r.x + corner - at[0])
-        .max(at[0] - (r.right() - corner))
-        .max(0.0);
-    let y = (r.y + corner - at[1])
-        .max(at[1] - (r.bottom() - corner))
-        .max(0.0);
-    x * x + y * y <= corner * corner
 }
 
 /// `data-glass-card-shadow`: the surface's drop shadow is CSS, and follows the surface as it swells out of the

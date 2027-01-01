@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
 use super::field::{Field, Write};
-use super::opener::{DISABLED, FOCUS, INK, WHITE, round_has};
+use super::opener::{DISABLED, FOCUS, INK, WHITE};
 use super::{Component, Event, Key, Tick};
 use crate::css::{EASE_OUT, Ease, QUICK_OUT, SOFT_OUT, Transition};
 use crate::engine::{Engine, Id, View};
@@ -651,30 +651,31 @@ impl GlassSearch {
             }
         }
         let host = Rect::new(self.at.x, self.at.y, self.at.w, self.height);
-        if !round_has(host, (HEIGHT / 2.0).min(self.height / 2.0), at) {
+        let px = Rect::under(at);
+        if !host.meets_round((HEIGHT / 2.0).min(self.height / 2.0), &px) {
             return None;
         }
         if self
             .chosen_box()
-            .is_some_and(|r| round_has(r, CHIP / 2.0, at))
+            .is_some_and(|r| r.meets_round(CHIP / 2.0, &px))
         {
             return Some(On::Chosen);
         }
         let [x, y] = self.under();
-        let in_body = [at[0] - x, at[1] - y];
+        let in_body = px.moved([-x, -y]);
         if self.open && at[1] < self.at.y + EDGE + self.cut {
             let body = self.body(&self.shown);
             let chip = body
                 .chips
                 .iter()
-                .position(|r| round_has(*r, CHIP / 2.0, in_body));
+                .position(|r| r.meets_round(CHIP / 2.0, &in_body));
             if let Some(i) = chip {
                 return Some(On::Chip(i));
             }
-            if body.list.has(in_body) {
-                let p = [in_body[0], in_body[1] - body.list.y + self.scroll];
+            if body.list.meets(&in_body) {
+                let p = in_body.moved([0.0, self.scroll - body.list.y]);
                 let mut rows = body.rows.iter();
-                if let Some(i) = rows.position(|r| round_has(*r, ROW_CORNERS, p)) {
+                if let Some(i) = rows.position(|r| r.meets_round(ROW_CORNERS, &p)) {
                     return Some(On::Row(i));
                 }
             }

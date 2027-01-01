@@ -43,6 +43,7 @@ impl Pictures {
         let says = told[0].as_str().unwrap_or("").trim();
         let high = told[8].as_str().and_then(|s| s.strip_suffix("px"));
         let high = high.and_then(|s| s.parse().ok()).unwrap_or(n(&told[4]));
+        let high = high * (n(&told[4]) / high).round().max(1.0);
         Words::whole(self.id(&format!("t:{says}")), [n(&told[3]), high], says)
     }
 }
@@ -128,22 +129,28 @@ impl Given<'_> {
             return self.words("host_words", says, pictures);
         };
         let (x, last) = (n(&first[1]), all[all.len() - 1]);
-        let high = 22.5;
+        let high = first[8].as_str().and_then(|s| s.strip_suffix("px"));
+        let high = high.and_then(|s| s.parse().ok()).unwrap_or(22.5);
         let mut words = Words {
             size: [n(&last[1]) + n(&last[3]) - x, high],
             letters: Vec::new(),
             says: says.to_owned(),
         };
-        let mut glyphs = all.iter().enumerate();
-        for c in says.chars() {
-            if c.is_whitespace() {
-                let at = words.letters.last().map_or(0.0, |l| l.1.x + l.1.w);
-                let blank = Rect::new(at, 0.0, 0.0, 0.0);
-                words.letters.push((pictures.id("blank"), blank));
-            } else if let Some((i, w)) = glyphs.next() {
-                let at = Rect::new(n(&w[1]) - x, (high - n(&w[4])) / 2.0, n(&w[3]), n(&w[4]));
-                words.letters.push((pictures.id(&format!("c:{i}")), at));
-            }
+        let mut glyphs = all.iter().peekable();
+        for (i, c) in says.chars().enumerate() {
+            let at = if c.is_whitespace() {
+                let at = words.letters.last().map_or(0.0, |l| l.1.right());
+                let next = glyphs.peek().map_or(at, |w| n(&w[1]) - x);
+                let like = words.letters.last().map_or(Rect::default(), |l| l.1);
+                Rect::new(at, like.y, next - at, like.h)
+            } else if let Some(w) = glyphs.next() {
+                // (A browser puts letters in their line by whole px.)
+                let y = ((high - n(&w[4])) / 2.0).floor();
+                Rect::new(n(&w[1]) - x, y, n(&w[3]), n(&w[4]))
+            } else {
+                continue;
+            };
+            words.letters.push((pictures.id(&format!("c:{i}")), at));
         }
         words
     }
@@ -154,6 +161,10 @@ pub trait Opens: Component {
     fn opener(&self) -> &Opener;
     /// The names the recording's rows have in the scene: the picture of what each says.
     fn rows(&self) -> Vec<PictureId>;
+    /// An `opacity-…` of its own on what says this, which is not in the recording.
+    fn faint(&self, _says: &str) -> f64 {
+        1.0
+    }
 }
 
 /// Something a scene paints, as it is on the page.
@@ -792,7 +803,7 @@ fn compare(
             continue;
         }
         let want = moved(*at, rest.list, rect(&list["b"]));
-        hold(parts, "text", &ours, want, clear);
+        hold(parts, "text", &ours, want, clear * part.faint(s));
     }
     // (The cut of a list: `inset(top right bottom left round …)`, in its own px.)
     if let Some(cut) = list["c"].as_str().filter(|_| clear > 0.0)

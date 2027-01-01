@@ -67,6 +67,14 @@ fn build(g: &Given, p: &mut Pictures) -> Box<dyn Opens> {
 }
 
 impl Opens for GlassPopover {
+    fn faint(&self, says: &str) -> f64 {
+        if says.starts_with("We will") {
+            0.7
+        } else {
+            1.0
+        }
+    }
+
     fn opener(&self) -> &Opener {
         &self.opener
     }

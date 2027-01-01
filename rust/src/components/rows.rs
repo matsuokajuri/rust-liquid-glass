@@ -200,12 +200,12 @@ pub fn boxes(rows: &[Row], width: f64) -> Vec<Rect> {
         .collect()
 }
 
-/// The item under `at` (from the top left of the list).
-pub fn hit(rows: &[Row], width: f64, at: [f64; 2]) -> Option<usize> {
+/// The item the pointer's px is on (from the top left of the list).
+pub fn hit(rows: &[Row], width: f64, px: Rect) -> Option<usize> {
     boxes(rows, width)
         .iter()
         .zip(rows)
-        .rposition(|(b, r)| r.is_item() && b.met(at))
+        .rposition(|(b, r)| r.is_item() && b.meets(&px))
 }
 
 /// The item `way` leads to from `here`: round and round, over the disabled ones too, as in a menu of UI SDK.

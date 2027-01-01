@@ -202,17 +202,14 @@ impl GlassMenu {
         }
         (0..self.levels.len()).rev().find_map(|level| {
             let (list, _) = self.list_at(level, engine)?;
-            list.grown(AROUND).met(at).then(|| {
+            list.grown(AROUND).meets(&Rect::under(at)).then(|| {
                 let on = match level {
                     0 => self.opener.on_list(engine, at),
-                    _ => Some(at),
+                    _ => Some(Rect::under(at)),
                 };
-                let row = on.and_then(|at| {
-                    rows::hit(
-                        self.rows_at(level),
-                        list.w,
-                        [at[0] - list.x, at[1] - list.y],
-                    )
+                let row = on.and_then(|px| {
+                    let px = px.moved([-list.x, -list.y]);
+                    rows::hit(self.rows_at(level), list.w, px)
                 });
                 (level, row)
             })

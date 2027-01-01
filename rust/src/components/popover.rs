@@ -29,9 +29,10 @@ const CLOSE_GAP: f64 = 6.0;
 const TEXT_IN: f64 = 4.0;
 const TEXT_UP: f64 = -8.0;
 const TEXT_ALPHA: f64 = 0.7;
-/// `h-10 px-5` of a button that closes it, `px-4` of one whose label stands at its start.
+/// `h-10 px-5` of a button that closes it. (`px-4` beside it, as in the docs, changes nothing: `px-5` is the later rule
+/// of the two.)
 const CLOSE: f64 = 40.0;
-const START_IN: f64 = 16.0;
+const ASIDE: f64 = 20.0;
 /// `transition-[background-color,scale] duration-150`, with Tailwind's own curve; `active:scale-[0.97]`.
 const TURNS: f64 = 0.15;
 const CURVE: Ease = Ease(0.4, 0.0, 0.2, 1.0);
@@ -46,7 +47,7 @@ pub struct Close {
     pub icon: Option<crate::scene::PictureId>,
     /// `variant="solid"`: the main action. Else a soft button in the popover's own tone.
     pub solid: bool,
-    /// Its label stands at its start (`justify-start px-4`), not in its middle.
+    /// Its label stands at its start (`justify-start`), not in its middle.
     pub start: bool,
 }
 
@@ -255,10 +256,9 @@ impl GlassPopover {
         if !self.opener.on_sheet(engine, at) {
             return None;
         }
-        let at = self.opener.on_list(engine, at)?;
+        let px = self.opener.on_list(engine, at)?;
         let all = self.close_rects(engine);
-        all.iter()
-            .position(|r| opener::round_has(*r, r.h / 2.0, at))
+        all.iter().position(|r| r.meets_round(r.h / 2.0, &px))
     }
 
     fn choose(&mut self, i: usize) {
@@ -453,7 +453,7 @@ impl GlassPopover {
                 .collect();
             let wide = opener::extent(&face, opener::GAP)[0];
             let x = if close.start {
-                r.x + START_IN
+                r.x + ASIDE
             } else {
                 r.x + (r.w - wide) / 2.0
             };

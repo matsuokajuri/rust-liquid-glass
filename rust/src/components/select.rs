@@ -352,10 +352,10 @@ impl GlassSelect {
             .filter(|_| self.opener.on_sheet(engine, at))?;
         let list = self.list(self.lines().1);
         let seen = Rect::new(sheet.x + list.x, sheet.y + list.y, list.w, list.h);
-        let at = self.opener.on_list(engine, at)?;
+        let px = self.opener.on_list(engine, at)?;
         let all = self.boxes(engine);
-        let (i, _) = all.iter().rfind(|(_, r)| r.met(at))?;
-        (seen.met(at) && !self.choices[*i].disabled).then_some(*i)
+        let (i, _) = all.iter().rfind(|(_, r)| r.meets(&px))?;
+        (seen.meets(&px) && !self.choices[*i].disabled).then_some(*i)
     }
 
     /// Enter and Space light the surface around the option they choose.
