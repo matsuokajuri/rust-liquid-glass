@@ -6,6 +6,7 @@ use std::f64::consts::TAU;
 
 use super::layer::Host;
 use super::press::Stretch;
+pub use super::scene::Rect;
 use super::spring::{
     GLOW, GLOW_SMALL, Glow, MORPH_GLOW, MORPH_GLOW_SMALL, Spring, Tune, lerp, smooth, springs,
     tune, unit,
@@ -26,9 +27,14 @@ mod card {
     pub const BEND_CURVE: f64 = 12.0;
     pub const BEND_DEPTH: f64 = 0.7;
 }
+/// `PANEL_DARK.liquid` in glass-surface.tsx: the dark tint of a surface out of a control of `liquid` glass.
+pub const PANEL_DARK_LIQUID: (Rgb, f64) = ([0.0; 3], 0.6);
+/// Under a control painted in its own colour, the surface's tint covers this much.
+const FILLED: f64 = 0.92;
 const FACE_SPREAD: f64 = 56.0;
 const TRIGGER_PAD: f64 = 16.0;
-const SEAM_ROOM: f64 = 4.0;
+/// How far the control's canvas reaches past the seam, under the surface's, so no line shows where they meet.
+const SEAM_OVERLAP: f64 = 1.0;
 const PAD: f64 = 28.0;
 const PAD_BOTTOM: f64 = 56.0;
 const LAST_STAGGERED_PLACE: f64 = 7.0;
@@ -136,26 +142,6 @@ pub enum Opening {
     Grow,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Rect {
-    pub x: f64,
-    pub y: f64,
-    pub w: f64,
-    pub h: f64,
-}
-
-impl Rect {
-    fn right(&self) -> f64 {
-        self.x + self.w
-    }
-    fn bottom(&self) -> f64 {
-        self.y + self.h
-    }
-    fn mid(&self) -> [f64; 2] {
-        [self.x + self.w / 2.0, self.y + self.h / 2.0]
-    }
-}
-
 /// The surface that is open: where it lies, its corners, where its list lies, and how many items that holds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Panel {
@@ -182,7 +168,10 @@ pub struct Popup {
     /// `from: 'bottom'`: which way a morphing surface comes into place.
     pub from_bottom: bool,
     pub quick: bool,
+    /// What the control is made of. (The surface is frosted on every one of them.)
     pub kind: Surface,
+    /// `data-glass-fill`: the control is painted in this colour, and the surface follows it.
+    pub fill: Option<Rgb>,
     pub host: Option<Host>,
     pub panel: Option<Panel>,
     /// `data-open`: it is open, or on its way.
@@ -236,6 +225,8 @@ pub struct Popup {
     out: f64,
     /// Back in the control: the surface may leave the page.
     pub gone: bool,
+    /// `data-glass-label=in`: seconds since the letters of a morphing control's label began to come back.
+    spelt: Option<f64>,
 }
 
 /// How the control's label and the surface's list move with the glass.
@@ -245,6 +236,11 @@ pub struct Carry {
     pub sway: [f64; 3],
     pub label: f64,
     pub label_blur: f64,
+    /// The light on the label, and on the list ([`lit`]).
+    pub label_lit: f64,
+    pub list_lit: f64,
+    /// Seconds since the label's letters began to come back in ([`letter`]).
+    pub spelt: Option<f64>,
     /// The list: how far it is moved, its zoom, its cut (`inset()` top, right, bottom, left, and its corners, in the list's own px), its blur and its opacity.
     pub ride: [f64; 2],
     pub zoom: [f64; 2],
@@ -263,6 +259,9 @@ impl Default for Carry {
             sway: [0.0, 1.0, 1.0],
             label: 1.0,
             label_blur: 0.0,
+            label_lit: 0.0,
+            list_lit: 0.0,
+            spelt: None,
             ride: [0.0; 2],
             zoom: [1.0; 2],
             clip: None,
@@ -276,6 +275,62 @@ impl Default for Carry {
 
 /// SOFT_MIN: the blur ends at this many device px instead of thinning to nothing.
 const SOFT_MIN: f64 = 2.0;
+
+/// `litAt`: what the light does to the content it reaches, for its strength there ([`Carry::label_lit`]):
+/// its `brightness()`, and the white bloom around it, `drop-shadow(0 0 … rgb(255 255 255 / …))`: its
+/// deviation and its alpha. `None`: too weak to show.
+pub fn lit(a: f64) -> Option<(f64, [f64; 2])> {
+    (a >= 0.02).then(|| {
+        let k = a.min(1.0);
+        (1.0 + a * 0.55, [7.0 * k, 0.65 * (a / 2.0).min(1.0)])
+    })
+}
+
+/// `glass-char`: the opacity, the blur and the brightness of the letter at this place of a label that
+/// has been coming back for `t` seconds. `delay`: its `--glass-at`.
+pub fn letter(t: f64, place: usize, delay: f64, quick: bool) -> [f64; 3] {
+    let t = t - delay;
+    let (long, curve) = if quick {
+        (0.25, [0.23, 1.0, 0.32, 1.0])
+    } else {
+        (0.4, [0.0, 0.0, 0.58, 1.0])
+    };
+    let k = ease(curve, unit((t - place as f64 * 0.01) / long));
+    [k, 10.0 * (1.0 - k), k]
+}
+
+/// How long the letters take, the last one of `count` with them.
+pub fn spelling(count: usize, delay: f64, quick: bool) -> f64 {
+    delay + count.saturating_sub(1) as f64 * 0.01 + if quick { 0.25 } else { 0.4 }
+}
+
+/// `--glass-in` of an item of a stretching list: how far it has come in, by its place in the queue
+/// and the seconds since the first one started ([`Carry::items`]). It is that opaque, and
+/// `6 × (1 − it)` px below its place.
+pub fn arrived(items: f64, place: usize) -> f64 {
+    unit((items - (place as f64).min(LAST_STAGGERED_PLACE) * gooey::ITEMS_GAP) / gooey::ITEMS_FADE)
+}
+
+/// CSS `cubic-bezier()`.
+pub fn ease([x1, y1, x2, y2]: [f64; 4], x: f64) -> f64 {
+    let at = |a: f64, b: f64, t: f64| {
+        let u = 1.0 - t;
+        3.0 * u * u * t * a + 3.0 * u * t * t * b + t * t * t
+    };
+    if x <= 0.0 || x >= 1.0 {
+        return unit(x);
+    }
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..48 {
+        let mid = f64::midpoint(lo, hi);
+        if at(x1, x2, mid) < x {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    at(y1, y2, f64::midpoint(lo, hi))
+}
 
 fn reveal_end(place: f64) -> f64 {
     place.min(LAST_STAGGERED_PLACE) * gooey::ITEMS_GAP + gooey::ITEMS_FADE
@@ -435,10 +490,19 @@ impl Popup {
             (self.glow, self.glow_spread) = Default::default();
             (self.glow_hold, self.settle) = (0.0, 0.0);
             self.not_shut = !shut;
+            self.spelt = None;
             return false;
         }
-        if shut && self.not_shut && !self.morphs() {
-            self.settle = SETTLE;
+        self.spelt = self.spelt.map(|t| t + dt);
+        if shut && self.not_shut {
+            if self.morphs() {
+                self.spelt = Some(0.0);
+            } else {
+                self.settle = SETTLE;
+            }
+        }
+        if !shut {
+            self.spelt = None;
         }
         self.not_shut = !shut;
         let greeting = self.settle > 0.0;
@@ -793,8 +857,35 @@ impl Popup {
         self.step_swell(dt, snap) || morphing
     }
 
-    fn material(&self, dark: bool) -> Material {
-        let (color, frost) = panel_color(dark);
+    /// `readColours`: what covers the control and the surface, and whether they read as dark.
+    fn colours(&self, behind: Rgb) -> Colours {
+        if let Some(fill) = self.fill {
+            return Colours {
+                dark: surface::luminance(fill) <= 0.5,
+                tint: fill,
+                cover: 1.0,
+                card: (fill, FILLED),
+            };
+        }
+        let dark = surface::luminance(behind) <= 0.5;
+        Colours {
+            dark,
+            tint: if dark { [0.0; 3] } else { [1.0; 3] },
+            cover: TINT,
+            card: match (dark, self.kind) {
+                (false, _) => ([1.0; 3], card::TINT),
+                (true, Surface::Liquid) => PANEL_DARK_LIQUID,
+                (true, _) => PANEL_DARK,
+            },
+        }
+    }
+
+    /// The glass reads as dark (`data-glass-tone`): light text on it, and the deeper shadow.
+    pub fn dark(&self) -> bool {
+        self.host.is_some_and(|h| self.colours(h.surface).dark)
+    }
+
+    fn material(&self, (color, frost): (Rgb, f64)) -> Material {
         Material {
             frost,
             blur: card::BLUR,
@@ -821,7 +912,7 @@ impl Popup {
         if a.w < 2.0 || a.h < 2.0 {
             return None;
         }
-        let dark = surface::luminance(host.surface) <= 0.5;
+        let colours = self.colours(host.surface);
         self.glow_small = smallness(a.w, a.h);
         let (morphs, grows) = (self.morphs(), self.grows());
         let sk = lerp(
@@ -888,7 +979,7 @@ impl Popup {
         };
         self.joined = false;
         if let (Some(c), Some(panel)) = (c, panel) {
-            let material = Some(self.material(dark));
+            let material = Some(self.material(colours.card));
             match self.opening {
                 Opening::Stretch => self.measure_stretch(&mut s, c, panel, b, rc, dir, material),
                 Opening::Morph => self.measure_morph(&mut s, c, panel, material),
@@ -1001,7 +1092,7 @@ impl Popup {
         let (a, body) = (s.a, &s.body);
         let apart_y = c.y >= a.bottom() - 0.5 || c.bottom() <= a.y + 0.5;
         let apart_x = c.x >= a.right() - 0.5 || c.right() <= a.x + 0.5;
-        let [mx, my] = c.mid();
+        let [mx, my] = c.middle();
         let off_x = (mx - body.cx).abs() / c.w.max(1.0);
         let off_y = (my - body.cy).abs() / c.h.max(1.0);
         let along_y = if apart_y == apart_x {
@@ -1102,16 +1193,20 @@ impl Popup {
 
     fn lens_for(&self, at: Rect, s: &Shape, card: f64) -> Lens {
         let host = self.host.expect("measured");
-        let dark = surface::luminance(host.surface) <= 0.5;
-        let tint: Rgb = if dark { [0.0; 3] } else { [1.0; 3] };
-        let (card_tint, card_cover) = panel_color(dark);
-        let face = (self.kind != Surface::Liquid && card < 1.0).then(|| {
+        let Colours {
+            dark,
+            tint,
+            cover,
+            card: (card_tint, card_cover),
+        } = self.colours(host.surface);
+        let faced = self.kind != Surface::Liquid && self.fill.is_none() && card < 1.0;
+        let face = faced.then(|| {
             let mut face = surface::face(self.kind, [s.a.w, s.a.h], dark, false, 0.5);
             face.share = (1.0 - card).min(0.9999);
             face.frost = Some(FROST);
             face.spread = lerp(FACE_SPREAD, 3.0, smooth(0.55, 0.95, s.t));
             if face.kit_light.is_some() {
-                face.kit_light = Some(TINT);
+                face.kit_light = Some(cover);
             }
             face
         });
@@ -1166,7 +1261,7 @@ impl Popup {
                 dispersion: lerp(0.12, 0.0, card),
                 blur_center: 0.35,
                 blur_edge: 2.2,
-                frost: lerp(TINT, card_cover, card),
+                frost: lerp(cover, card_cover, card),
                 blur: card::BLUR * card,
                 blur_mix: card::FROST_MIX,
                 radial: 0.0,
@@ -1234,7 +1329,8 @@ impl Popup {
             m.blob = None;
         }
         self.single(&mut m, s);
-        let cut = (s.c.is_some() && self.panel_drawn && !s.parted).then(|| self.seam(s, dpr));
+        let cut = (s.c.is_some() && self.panel_drawn && !s.parted)
+            .then(|| self.seam(s, dpr).grown(SEAM_OVERLAP));
         Some((m, cut))
     }
 
@@ -1264,29 +1360,18 @@ impl Popup {
         };
         let x = (a.x.min(c.x) - PAD).floor();
         let y = (a.y.min(c.y) - PAD - carried.max(0.0)).floor();
-        let mut at = Rect {
+        let at = Rect {
             x,
             y,
             w: (a.right().max(c.right()) + PAD - x).ceil(),
             h: (a.bottom().max(c.bottom()) + PAD_BOTTOM + (-carried).max(0.0) - y).ceil(),
         };
-        // A tall menu thrown upwards lands past the room kept for it: its canvas grows by as much.
-        if let Some((g, ..)) = &s.grown {
-            let over = at.y - (g.cy - g.hy);
-            if over > 0.0 {
-                let more = (over + SEAM_ROOM).ceil();
-                at.y -= more;
-                at.h += more;
-            }
-            at.h = at.h.max((g.cy + g.hy - at.y).ceil());
-        }
-        let first = !self.panel_drawn;
         self.panel_drawn = true;
         if s.grown.is_some() {
             let mut m = self.lens_for(at, s, s.card);
             self.single(&mut m, s);
             m.reflection = (!s.parted).then_some(a.h);
-            let cut = (!s.parted && !first).then(|| self.seam(s, dpr));
+            let cut = (!s.parted).then(|| self.seam(s, dpr));
             return Some((m, cut));
         }
         let card = if s.parted {
@@ -1324,6 +1409,7 @@ impl Popup {
             sway: s.sway,
             out: self.out,
             items: self.reveal.min(shown),
+            spelt: self.spelt,
             ..Carry::default()
         };
         if let (Some(_), Some(b)) = (s.c, &s.blob) {
@@ -1365,7 +1451,7 @@ impl Popup {
                         k.ride[0] = push(l.w);
                     }
                 }
-                let middle = [l.mid()[0] + k.ride[0], l.mid()[1] + k.ride[1]];
+                let middle = [l.middle()[0] + k.ride[0], l.middle()[1] + k.ride[1]];
                 // Cut only while the glass is still smaller than the list on some side.
                 k.clip =
                     Some(clip(g, l, middle, [z; 2])).filter(|c| c[..4].iter().any(|v| *v > 0.5));
@@ -1375,6 +1461,21 @@ impl Popup {
             }
             Opening::Morph => {
                 k.label = 1.0 - smooth(0.0, morph::LABEL_OUT, s.t);
+                // The light reaches what lies on the glass too, as strong as it is there.
+                let lit_at = |x: f64, y: f64| {
+                    s.lit.as_ref().map_or(0.0, |l| {
+                        let d = (x - l.x).hypot(y - l.y) / l.r.max(1.0);
+                        l.amount * (-d * d).exp()
+                    })
+                };
+                k.label_lit = lit_at(0.0, 0.0);
+                // (A light kept to the control never reaches the surface's content.)
+                if let Some((g, _)) = s
+                    .morph
+                    .filter(|_| s.lit.as_ref().is_some_and(|l| l.on_blob))
+                {
+                    k.list_lit = lit_at(g.cx - s.body.cx, g.cy - s.body.cy);
+                }
                 let done = (self.open.x - 1.0).abs() < 1e-3
                     && (self.cross.x - 1.0).abs() < 1e-3
                     && self.calm.x > 0.999
@@ -1385,7 +1486,7 @@ impl Popup {
                 if done {
                     return k;
                 }
-                let ([lx, ly], [mx, my]) = (l.mid(), c.mid());
+                let ([lx, ly], [mx, my]) = (l.middle(), c.middle());
                 let fit = fit_in(
                     g,
                     [(lx - mx) * zoom[0], (ly - my) * zoom[1]],
@@ -1444,11 +1545,10 @@ fn smallness(w: f64, h: f64) -> f64 {
     1.0 - smooth(2.0, 2.4, w / h.max(1.0))
 }
 
-/// The surface's tint and how much of it covers.
-fn panel_color(dark: bool) -> (Rgb, f64) {
-    if dark {
-        PANEL_DARK
-    } else {
-        ([1.0; 3], card::TINT)
-    }
+/// What [`Popup::colours`] reads.
+struct Colours {
+    dark: bool,
+    tint: Rgb,
+    cover: f64,
+    card: (Rgb, f64),
 }

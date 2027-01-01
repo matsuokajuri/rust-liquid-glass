@@ -41,6 +41,12 @@ impl Rect {
     pub fn middle(&self) -> [f64; 2] {
         [self.x + self.w / 2.0, self.y + self.h / 2.0]
     }
+    pub fn right(&self) -> f64 {
+        self.x + self.w
+    }
+    pub fn bottom(&self) -> f64 {
+        self.y + self.h
+    }
     pub fn has(&self, [x, y]: [f64; 2]) -> bool {
         x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
     }
