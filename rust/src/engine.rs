@@ -535,7 +535,7 @@ impl Engine {
             };
             (p.now, p.host, p.held) = (now, v.host, v.pulled.held());
             running |= p.step(dt, still);
-            waiting |= p.spells();
+            waiting |= p.waits();
             v.pull = p.shut();
             if !v.pull {
                 v.pulled.let_go();

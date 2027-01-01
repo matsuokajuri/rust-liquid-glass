@@ -247,6 +247,12 @@ pub struct Popup {
     out: f64,
     /// Back in the control: the surface may leave the page.
     pub gone: bool,
+    /// For how many frames a surface that shut at once has been on its way out ([`LEAVING`]), and until when something in
+    /// it still changes, for which it waits (seconds).
+    leaving: u32,
+    pub busy: f64,
+    /// The shadow under the surface as it was last drawn ([`Carry::shadow`]).
+    cast: Option<(Rect, f64, f64)>,
     /// The control's box as it is now, and the height it had on the frame before: UI SDK writes that one on the
     /// surface (`--anchor-height`) after the glass has been drawn.
     anchor: Option<Rect>,
@@ -346,6 +352,10 @@ pub fn lit(a: f64) -> Option<(f64, [f64; 2])> {
         (1.0 + a * 0.55, [7.0 * k, 0.65 * (a / 2.0).min(1.0)])
     })
 }
+
+/// A surface that shuts at once leaves the page this many frames later: UI SDK first has a look at whether anything in it
+/// still moves.
+const LEAVING: u32 = 3;
 
 /// Sixty letters have come back by then.
 const SPELLING: f64 = 1.0;
@@ -644,12 +654,13 @@ impl Popup {
             self.step_items(goal, dt, true, None);
             self.rec.clear();
             self.rewind = None;
-            self.gone = !goal;
+            self.leaving = if goal { 0 } else { self.leaving + 1 };
+            self.gone = self.leaving >= LEAVING && self.now >= self.busy;
             self.moving = false;
             return false;
         }
         if goal {
-            self.gone = false;
+            (self.gone, self.leaving) = (false, 0);
         }
         if goal && self.open.x == 0.0 && !self.pushed {
             if !self.pressed && self.glow_hold == 0.0 && self.glow.x < 0.08 {
@@ -913,9 +924,11 @@ impl Popup {
         }
     }
 
-    /// The letters of its label are on their way back, which needs frames though nothing of the glass moves any more.
-    pub fn spells(&self) -> bool {
+    /// The letters of its label are on their way back, or the surface is still to leave, which needs frames though nothing
+    /// of the glass moves any more.
+    pub fn waits(&self) -> bool {
         self.spelt.is_some_and(|since| self.now < since + SPELLING)
+            || self.panel.is_some() && !self.wanted
     }
 
     /// Whether the two glasses are to be read again on this frame ([`Told`]).
@@ -1568,6 +1581,7 @@ impl Popup {
             h: (a.bottom().max(c.bottom()) + PAD_BOTTOM + (-carried).max(0.0) - y).ceil(),
         };
         self.panel_drawn = true;
+        self.cast = under(s);
         if s.grown.is_some() {
             let mut m = self.lens_for(at, s, s.card);
             self.single(&mut m, s);
@@ -1618,16 +1632,12 @@ impl Popup {
             still: self.still,
             ..Carry::default()
         };
-        if let (Some(_), Some(b)) = (s.c, &s.blob) {
-            let (cx, cy) = (s.body.cx + b.x, s.body.cy + b.y);
-            let at = Rect {
-                x: cx - b.hx,
-                y: cy - b.hy,
-                w: 2.0 * b.hx,
-                h: 2.0 * b.hy,
-            };
-            k.shadow = Some((at, b.r, s.out));
-        }
+        // (A surface that is not drawn any more keeps the one it had until it leaves.)
+        k.shadow = match s.c {
+            Some(_) if s.t >= 0.004 || self.wanted => under(s),
+            Some(_) => self.cast,
+            None => None,
+        };
         let list = self.panel.map(|p| p.list);
         match self.opening {
             Opening::Stretch => k.ride[1] = s.ride,
@@ -1708,6 +1718,19 @@ impl Popup {
         }
         k
     }
+}
+
+/// The CSS shadow under a surface: its box, its corners, and how opaque it is.
+fn under(s: &Shape) -> Option<(Rect, f64, f64)> {
+    let b = s.c.and(s.blob.as_ref())?;
+    let (cx, cy) = (s.body.cx + b.x, s.body.cy + b.y);
+    let at = Rect {
+        x: cx - b.hx,
+        y: cy - b.hy,
+        w: 2.0 * b.hx,
+        h: 2.0 * b.hy,
+    };
+    Some((at, b.r, s.out))
 }
 
 /// The glass's box in the list's own space: `inset()` top, right, bottom, left, and the corners' two radii.

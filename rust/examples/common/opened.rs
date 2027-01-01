@@ -284,7 +284,12 @@ pub fn flat(scene: &Scene) -> Vec<Flat> {
         let (what, at, color) = match item {
             Item::Open(g) => {
                 let inner = matrix.then(&g.matrix);
-                let cut = g.clip.as_ref().map(|(r, _)| on(&inner, r)).or(clip);
+                // (A square one within another is where a layer ends, which no style says.)
+                let own = g
+                    .clip
+                    .as_ref()
+                    .filter(|(_, c)| *c != [0.0; 4] || clip.is_none());
+                let cut = own.map(|(r, _)| on(&inner, r)).or(clip);
                 let how = [how[0] * g.opacity, how[1] + g.blur, how[2] * g.brightness];
                 stack.push((inner, how, cut));
                 continue;
@@ -713,7 +718,7 @@ fn compare(
         0.0,
     );
     // The label's letters and icons.
-    let inside = o(of("label", 0)) * o(host);
+    let inside = o(of("label", 0)) * filter(of("label", 0), "opacity", 1.0) * o(host);
     let soft = filter(of("label", 0), "blur", 0.0);
     let light = filter(of("label", 0), "brightness", 1.0);
     let ink = |name: &str| {

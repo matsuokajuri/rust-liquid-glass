@@ -5,6 +5,7 @@
 use std::rc::Rc;
 
 use super::opener::{self, Opener, Piece, Turn};
+use super::parts::grey;
 use super::{Component, Event, Key, Tick};
 use crate::css::{Ease, Transition};
 use crate::engine::{Engine, Id};
@@ -66,10 +67,11 @@ pub enum Block {
     Own(f64, Own),
 }
 
-/// How a button looks now: how far its `hover:` colour has come, and its scale.
+/// How a button looks now: how far its `hover:` colour has come, the grey of one that is solid, and its scale.
 #[derive(Clone, Debug)]
 struct Touch {
     hover: Transition,
+    shade: Transition,
     scale: Transition,
 }
 
@@ -92,6 +94,8 @@ pub struct GlassPopover {
     /// The button the pointer went down on, the one it is over, and the one the keyboard has.
     pressed: Option<usize>,
     hovered: Option<usize>,
+    /// Where the pointer was on the last frame.
+    seen: Option<[f64; 2]>,
     focus: Option<usize>,
     /// Space is held on it.
     held: bool,
@@ -129,6 +133,7 @@ impl GlassPopover {
             chosen: None,
             pressed: None,
             hovered: None,
+            seen: None,
             focus: None,
             held: false,
             room: f64::MAX,
@@ -317,21 +322,21 @@ impl GlassPopover {
     }
 }
 
-/// A grey of Tailwind's, by its lightness in Oklab: that is where the two colours of a transition are mixed.
-fn grey(lightness: f64) -> Rgb {
-    let v = lightness.powi(3);
-    let c = if v <= 0.003_130_8 {
-        12.92 * v
-    } else {
-        1.055 * v.powf(1.0 / 2.4) - 0.055
-    };
-    [c; 3]
-}
-
 /// neutral-900, neutral-800, neutral-200 and white.
 const N900: f64 = 0.205;
 const N800: f64 = 0.269;
 const N200: f64 = 0.922;
+
+/// The lightness of a solid button: `bg-neutral-900 hover:bg-neutral-800`, on a dark surface `bg-white
+/// hover:bg-neutral-200`.
+fn shade(dark: bool, hovered: bool) -> f64 {
+    match (dark, hovered) {
+        (false, false) => N900,
+        (false, true) => N800,
+        (true, false) => 1.0,
+        (true, true) => N200,
+    }
+}
 
 impl Component for GlassPopover {
     fn event(&mut self, event: &Event, engine: &mut Engine) -> bool {
@@ -375,23 +380,49 @@ impl Component for GlassPopover {
         self.opener.hover(engine);
         let over = self.opener.pointer().and_then(|at| self.hit(engine, at));
         self.hovered = over;
+        // (What is under a pointer at rest, on a surface that is there at once, is found as soon as that is laid out.)
+        let rests =
+            std::mem::replace(&mut self.seen, self.opener.pointer()) == self.opener.pointer();
+        let found = if rests && tick.still { last } else { tick.now };
         let count = self.closes().count();
+        if self.opener.sheet(engine).is_none() {
+            self.touches.clear();
+        }
+        // (Every surface is made for a light page, and is told on its second frame that it is a dark one: a solid button
+        // is seen to change its colour then.)
+        let dark = self.opener.dark(engine) && !self.touches.is_empty();
         self.touches.resize_with(count, || Touch {
             hover: Transition::at(0.0),
+            shade: Transition::at(shade(false, false)),
             scale: Transition::at(1.0),
         });
         for (i, t) in self.touches.iter_mut().enumerate() {
             let on = f64::from(u8::from(over == Some(i)));
-            t.hover.turn(on, last, tick.now, TURNS, CURVE);
+            t.hover.turn(on, last, found, TURNS, CURVE);
+            let to = shade(dark, over == Some(i));
+            t.shade.turn(to, last, tick.now, TURNS, CURVE);
             let held = self.pressed == Some(i) || self.held && self.focus == Some(i);
             let to = if held && !tick.still { PRESSED } else { 1.0 };
             t.scale.turn(to, last, tick.now, TURNS, CURVE);
+        }
+        // (It leaves only once its buttons have come to rest.)
+        let ends = self
+            .touches
+            .iter()
+            .flat_map(|t| [&t.hover, &t.shade, &t.scale]);
+        let busy = ends.map(Transition::ends).fold(0.0, f64::max);
+        if let Some((p, _)) = engine.popups.get_mut(&self.opener.trigger) {
+            p.busy = busy;
         }
         false
     }
 
     fn waits(&self) -> bool {
-        let moves = |t: &Touch| t.hover.moving(self.now) || t.scale.moving(self.now);
+        let moves = |t: &Touch| {
+            [&t.hover, &t.shade, &t.scale]
+                .iter()
+                .any(|c| c.moving(self.now))
+        };
         self.touches.iter().any(moves)
     }
 
@@ -404,48 +435,74 @@ impl Component for GlassPopover {
         });
         let (_, list) = self.panel();
         self.opener.paint_sheet(engine, scene, list, |scene, at| {
-            let mut closes = self.close_boxes().into_iter().enumerate();
-            for (block, b) in self.blocks.iter().zip(self.boxes()) {
-                let b = Rect::new(at[0] + b.x, at[1] + b.y, b.w, b.h);
-                let to = [b.x + TEXT_IN, b.y];
-                match block {
-                    Block::Title(words) => words.paint(to, with_alpha(ink, 1.0), scene),
-                    Block::Text(words) => {
-                        let faint = Group {
-                            opacity: TEXT_ALPHA,
-                            ..Group::default()
-                        };
-                        scene.group(faint, |scene| words.paint(to, with_alpha(ink, 1.0), scene));
-                    }
-                    Block::Own(_, paint) => paint(scene, b, ink),
-                    Block::Closes(all) => {
-                        for (close, (i, r)) in all.iter().zip(closes.by_ref()) {
-                            let r = Rect::new(at[0] + r.x, at[1] + r.y, r.w, r.h);
-                            self.paint_close(scene, close, i, r, dark);
+            let layer = Group {
+                clip: self.layer(at, [list.w, list.h]),
+                ..Group::default()
+            };
+            scene.group(layer, |scene| {
+                let mut closes = self.close_boxes().into_iter().enumerate();
+                for (block, b) in self.blocks.iter().zip(self.boxes()) {
+                    let b = Rect::new(at[0] + b.x, at[1] + b.y, b.w, b.h);
+                    let to = [b.x + TEXT_IN, b.y];
+                    match block {
+                        Block::Title(words) => words.paint(to, with_alpha(ink, 1.0), scene),
+                        Block::Text(words) => {
+                            let faint = Group {
+                                opacity: TEXT_ALPHA,
+                                ..Group::default()
+                            };
+                            scene
+                                .group(faint, |scene| words.paint(to, with_alpha(ink, 1.0), scene));
+                        }
+                        Block::Own(_, paint) => paint(scene, b, ink),
+                        Block::Closes(all) => {
+                            for (close, (i, r)) in all.iter().zip(closes.by_ref()) {
+                                let r = Rect::new(at[0] + r.x, at[1] + r.y, r.w, r.h);
+                                self.paint_close(scene, close, i, r, dark);
+                            }
                         }
                     }
                 }
-            }
+            });
         });
     }
 }
 
 impl GlassPopover {
+    /// The button with the ring of the keyboard.
+    fn ring(&self) -> Option<usize> {
+        self.focus.filter(|_| self.opener.by_key())
+    }
+
+    /// The layer a browser keeps for what is in the popover ends with the last of its buttons: where that is between
+    /// two px, as on a surface centred over its control, their outermost px are smoothed twice. `at`: where its blocks begin.
+    fn layer(&self, at: [f64; 2], size: [f64; 2]) -> Option<(Rect, [f64; 4])> {
+        let own = self.blocks.iter().any(|b| matches!(b, Block::Own(..)));
+        let ends = matches!(self.blocks.last(), Some(Block::Closes(all)) if !all.is_empty());
+        (ends && !own && self.ring().is_none())
+            .then(|| (Rect::new(at[0], at[1], size[0], size[1]), [0.0; 4]))
+    }
+
     fn paint_close(&self, scene: &mut Scene, close: &Close, i: usize, r: Rect, dark: bool) {
-        let (hover, scale) = self.touches.get(i).map_or((0.0, 1.0), |t| {
-            (t.hover.value(self.now), t.scale.value(self.now))
-        });
-        let mix = |a: f64, b: f64| a + (b - a) * hover;
-        let (fill, ink) = match (close.solid, dark) {
-            (true, false) => (with_alpha(grey(mix(N900, N800)), 1.0), opener::WHITE),
-            (true, true) => (with_alpha(grey(mix(1.0, N200)), 1.0), opener::INK),
-            (false, _) => {
-                let ink = opener::ink(dark);
-                (with_alpha(ink, mix(0.1, 0.15)), ink)
-            }
+        let now = self.now;
+        let (hover, shade, scale) = self
+            .touches
+            .get(i)
+            .map_or((0.0, shade(dark, false), 1.0), |t| {
+                (t.hover.value(now), t.shade.value(now), t.scale.value(now))
+            });
+        let (fill, ink) = if close.solid {
+            (with_alpha(grey(shade), 1.0), opener::ink(!dark))
+        } else {
+            let ink = opener::ink(dark);
+            (with_alpha(ink, 0.1 + 0.05 * hover), ink)
         };
+        // (One that is pressed has a layer to itself, whose outermost px are smoothed twice.)
+        let own =
+            self.pressed == Some(i) || self.touches.get(i).is_some_and(|t| t.scale.moving(now));
         let pressed = Group {
             matrix: Matrix::about(r.middle(), [scale; 2], [0.0; 2]),
+            clip: (own && self.ring() != Some(i)).then_some((r, [0.0; 4])),
             ..Group::default()
         };
         scene.group(pressed, |scene| {
@@ -462,7 +519,7 @@ impl GlassPopover {
                 r.x + (r.w - wide) / 2.0
             };
             opener::row(scene, &face, [x, r.y + r.h / 2.0], ink);
-            if self.focus == Some(i) && self.opener.by_key() {
+            if self.ring() == Some(i) {
                 scene.line(r.grown(4.0), CLOSE / 2.0 + 4.0, 2.0, opener::FOCUS);
             }
         });

@@ -88,6 +88,11 @@ impl Transition {
         self.from != self.to && now < self.since + self.time - 1e-7
     }
 
+    /// When it comes to rest, or did.
+    pub fn ends(&self) -> f64 {
+        self.since + self.time
+    }
+
     pub fn value(&self, now: f64) -> f64 {
         if !self.moving(now) {
             return self.to;
