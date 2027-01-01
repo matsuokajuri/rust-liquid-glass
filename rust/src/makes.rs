@@ -3,7 +3,7 @@
 //!
 //! A caller's own `optics` are laid over these: change the fields of the [`Make`] that comes back.
 
-use super::layer::{Bend, Make, Optics};
+use super::layer::{Bend, Make, Optics, Painted};
 use super::surface::{PANEL_DARK, Surface, panel_dark};
 use super::view::{Rgb, Tuning};
 
@@ -17,13 +17,16 @@ pub struct CardLook {
     pub amount: f64,
     /// `frosted` and `clear`: coloured glass. Its opacity is how strongly it colours.
     pub color: Option<(Rgb, f64)>,
+    /// `frosted` and `clear`: the glass answers what is behind it (busy, bright or flat), so what sits on it stays
+    /// readable: see [`Layer::read`](super::layer::Layer::read).
+    pub adaptive: bool,
     /// `liquid`: how much tint covers the backdrop (0–1). `None`: 0.85 of white on a light page, 0.62 of
     /// a dark grey on a dark one; yours applies to both.
     pub tint: Option<f64>,
     /// `liquid`: how much the backdrop is frosted, in px like CSS `blur()`.
     pub blur: f64,
-    /// `material="tinted"`: painted in this colour, the card's own background.
-    pub paint: Option<Rgb>,
+    /// `material="tinted"`: painted in this colour, the card's own background, and its border.
+    pub painted: Option<Painted>,
 }
 
 impl Default for CardLook {
@@ -32,30 +35,31 @@ impl Default for CardLook {
             surface: Surface::Frosted,
             amount: 0.5,
             color: None,
+            adaptive: true,
             tint: None,
             blur: 3.0,
-            paint: None,
+            painted: None,
         }
     }
 }
 
 impl CardLook {
+    /// Its glass on a dark page, or a light one.
     pub fn make(&self, dark: bool) -> Make {
         let plain = liquid(dark);
-        // On a dark page a `hybrid` card is the kit's own card.
-        let surface = match (self.surface, dark) {
-            (Surface::Hybrid, true) => Surface::Liquid,
-            (surface, _) => surface,
-        };
-        let looked = matches!(surface, Surface::Frosted | Surface::Clear);
+        let surface = self.surface;
+        let looked = self.painted.is_none() && matches!(surface, Surface::Frosted | Surface::Clear);
         Make {
             surface,
+            // A `hybrid` card is the kit's own card on a dark page.
+            dark_surface: (surface == Surface::Hybrid).then_some(Surface::Liquid),
             looked,
+            adaptive: looked && self.adaptive,
             amount: if looked { self.amount } else { 0.5 },
             dye: self.color.filter(|_| looked),
-            paint: self.paint,
+            painted: self.painted,
             tint: self.tint.unwrap_or(plain.tint),
-            blur: self.blur,
+            blur: self.blur.max(0.0),
             ..plain
         }
     }
@@ -63,7 +67,7 @@ impl CardLook {
     /// Whether the card lays its two soft CSS shadows under it. (The `frosted` and `clear` faces cast their own;
     /// a `hybrid` card has that face on a light page only.)
     pub fn casts(&self, dark: bool) -> bool {
-        self.paint.is_some()
+        self.painted.is_some()
             || match self.surface {
                 Surface::Frosted | Surface::Clear => false,
                 Surface::Hybrid => dark,
@@ -162,6 +166,35 @@ pub fn beside(mut m: Make, around: Surface, dark: bool) -> Make {
     m
 }
 
+/// The glass of a text field (OPTICS of glass-input.tsx, the same as those of glass-search.tsx, so that a field and a
+/// search field side by side are one material): a button's glass with a frosted face that takes a quarter of the kit's
+/// light, a hairline of dark on its very edge, vivid colour through it and a card's shadow.
+pub fn field() -> Make {
+    Make {
+        tint: 0.74,
+        blur: 3.5,
+        swell: false,
+        optics: Optics {
+            tune: Tuning {
+                inner: 0.25,
+                reflection: 0.25,
+                caustic: 0.25,
+                rim: 0.75,
+                mirror: 0.25,
+                saturation: 2.0,
+                ..Tuning::default()
+            },
+            outline: Some(([0.0; 3], 0.13, 0.85)),
+            shadow: 1.74,
+            shadow_softness: 4.17,
+            shadow_offset: 1.82,
+            shadow_flush: true,
+            ..Optics::default()
+        },
+        ..Make::default()
+    }
+}
+
 /// A button of glass painted in a colour of its own (`material="tinted"`).
 pub fn tinted(paint: Rgb) -> Make {
     Make {
@@ -180,10 +213,9 @@ mod tests {
             surface: Surface::Hybrid,
             ..CardLook::default()
         };
-        assert_eq!(card.make(true), liquid(true));
+        let make = card.make(true);
+        assert!(make.dark_surface == Some(Surface::Liquid) && !make.looked);
         assert!(card.casts(true) && !card.casts(false));
-        let light = card.make(false);
-        assert!(light.surface == Surface::Hybrid && !light.looked);
     }
 
     #[test]
