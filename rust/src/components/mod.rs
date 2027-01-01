@@ -6,10 +6,17 @@
 //! neighbours are worked out over all glass, and the caller asks for [`Component::paint`].
 
 pub mod action_button;
+pub mod badge;
 pub mod button;
 pub mod button_group;
 pub mod carousel;
 pub mod counter;
+pub mod menu;
+pub mod opener;
+pub mod rows;
+pub mod tab_bar;
+pub mod tab_bar_motion;
+pub mod tabs;
 
 use crate::engine::Engine;
 use crate::scene::Scene;
@@ -67,8 +74,8 @@ pub trait Component {
     fn event(&mut self, event: &Event, engine: &mut Engine) -> bool;
     /// Moves on by one frame; true while anything still moves.
     fn step(&mut self, tick: Tick, engine: &mut Engine) -> bool;
-    /// Whether something of it still moves that is no glass (a scroll, a CSS transition): frames are wanted, while the
-    /// glass's own clock may stop.
+    /// Something of it still moves that is no business of the engine: what the original leaves to CSS runs while the
+    /// engine sleeps, and a frame is wanted all the same.
     fn waits(&self) -> bool {
         false
     }

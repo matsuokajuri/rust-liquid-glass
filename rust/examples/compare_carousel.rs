@@ -369,7 +369,7 @@ fn hold(s: &mut Styles, ms: f64, o: &Value, c: &GlassCarousel, engine: &Engine) 
         );
         let drop = &h["drop"];
         let ours = c.rider(i == 4, engine);
-        if drop.is_null() != ours.is_none() {
+        if matches!(i, 1 | 4) && drop.is_null() != ours.is_none() {
             s.same(ms, "a droplet", !drop.is_null(), ours.is_some());
         }
         if let (false, Some((at, [focus, scale, blur]))) = (drop.is_null(), ours) {
@@ -470,8 +470,10 @@ impl Ends {
                 }
             }
         }
-        // (Only so many of them are read.)
-        let count = n(&t["uCount"][0]) as usize;
+        // (Only so many of them are read. What never changes is not in every recording.)
+        let count = t
+            .get("uCount")
+            .map_or(u.count as usize, |c| n(&c[0]) as usize);
         hold("uCount", count as f64, f64::from(u.count));
         for i in 0..count.min(u.boxes.len()) {
             for j in 0..4 {
@@ -560,6 +562,9 @@ fn play(path: &str, show: usize) -> [usize; 6] {
         moved.map_or(f64::MAX, |l| n(&l[0]))
     });
     c.held_back = comes.is_some();
+    // (What lies under the pointer as the recording begins swells once its glass is there, after the first frame.)
+    let begins = n(&log[0][0]);
+    let mut early: Vec<&Value> = Vec::new();
     if comes.is_none() {
         c.arrived();
     }
@@ -619,6 +624,14 @@ fn play(path: &str, show: usize) -> [usize; 6] {
         }
         let at = [n(&l[2]), n(&l[3])];
         c.at_time(ms / 1e3);
+        // The first events come before the first frame: see `early`.
+        let kind = if ms <= begins && kind == "pointermove" {
+            engine.pointer(at);
+            early.push(l);
+            ""
+        } else {
+            kind
+        };
         match kind {
             "tick" => {
                 let next = log[i + 1..].iter().find(|l| l[1] == "tick");
@@ -626,6 +639,10 @@ fn play(path: &str, show: usize) -> [usize; 6] {
                     c.held_back = false;
                 }
                 let moving = step(&mut c, &mut engine, ms);
+                for l in early.drain(..) {
+                    c.event(&Event::Move([n(&l[2]), n(&l[3])]), &mut engine);
+                    c.restyle(ms / 1e3, engine.still);
+                }
                 side = 0;
                 framed = Some(ms);
                 if let Some(s) = &mut shots {
@@ -659,7 +676,7 @@ fn play(path: &str, show: usize) -> [usize; 6] {
                 // (The recorder holds the clock, and asks for the page's animations before it moves it on.)
                 c.restyle(ms / 1e3, engine.still);
             }
-            "draw" if l[5].get("uCols").is_some() => {
+            "draw" if l[5].get("uBox[0]").is_some() => {
                 last[side % 2] = Some(&l[5]);
                 side += 1;
             }

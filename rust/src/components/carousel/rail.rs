@@ -64,12 +64,14 @@ impl Lie {
     fn step(&self) -> f64 {
         self.size + self.gap
     }
-    /// `scrollWidth - clientWidth`, both whole.
-    fn most(&self) -> f64 {
+    /// `scrollWidth - clientWidth`, both whole. `past`: how far the last slide's face is shown past the slide's own end,
+    /// which makes the row longer where that is more than the room behind it.
+    fn most(&self, past: f64) -> f64 {
         if self.count == 0 {
             return 0.0;
         }
         let all = 2.0 * self.room + self.count as f64 * self.step() - self.gap;
+        let all = all.max(all - self.room + past);
         (all.round() - self.view).max(0.0)
     }
     /// How far a slide in the middle stands from the window's start.
@@ -349,6 +351,8 @@ pub struct Rail {
     by_touch: bool,
     rolling: bool,
     rested: bool,
+    /// How far the last slide's face is shown past the slide's own end, as it was last drawn.
+    pub past: f64,
 }
 
 impl Rail {
@@ -385,6 +389,7 @@ impl Rail {
             by_touch: false,
             rolling: false,
             rested: false,
+            past: 0.0,
         }
     }
 
@@ -416,7 +421,7 @@ impl Rail {
         }
         let fresh = self.pages.is_empty();
         self.lie = lie;
-        self.measure(now, false);
+        self.measure();
         let count = self.pages.len();
         if count > 0 && self.page > count {
             if fresh {
@@ -429,6 +434,7 @@ impl Rail {
             self.aim(false, None, now);
             self.note();
         }
+        self.recentre();
     }
 
     fn starts_from(&self, first: usize) -> Vec<f64> {
@@ -440,9 +446,9 @@ impl Rail {
         all
     }
 
-    fn measure(&mut self, now: f64, turned: bool) {
+    fn measure(&mut self) {
         let n = self.lie.count;
-        self.most = self.lie.most();
+        self.most = self.lie.most(self.past);
         let wants = self.rules.loops && n > 1 && !self.round.blocked;
         // (A row goes round only where two whole steps fit in what there is to scroll.)
         self.round.on = wants && self.most >= 2.0 * self.lie.step() - 1.0;
@@ -466,9 +472,6 @@ impl Rail {
             {
                 self.pages.push(Page { at, slide: i });
             }
-        }
-        if !turned {
-            self.recentre(now);
         }
     }
 
@@ -536,7 +539,7 @@ impl Rail {
         best.map(|(s, by, _)| (s, by))
     }
 
-    fn rotate(&mut self, to: Option<(usize, f64)>, lazy: bool, now: f64) {
+    fn rotate(&mut self, to: Option<(usize, f64)>, lazy: bool) {
         if !self.round.on || self.is_held() {
             return;
         }
@@ -545,7 +548,7 @@ impl Rail {
         };
         let (at, was) = (self.scroll, self.seen());
         self.round.first = Some(first);
-        self.measure(now, true);
+        self.measure();
         let is = self.seen();
         let moved = |i: usize| {
             was.get(i)
@@ -569,7 +572,7 @@ impl Rail {
         }
     }
 
-    fn rotate_toward(&mut self, page: usize, heading: Option<f64>, now: f64) {
+    fn rotate_toward(&mut self, page: usize, heading: Option<f64>) {
         if !self.round.on || self.pages.is_empty() {
             return;
         }
@@ -586,12 +589,12 @@ impl Rail {
                 -1.0
             })
         };
-        self.rotate(Some((page, if way < 0.0 { -1.0 } else { 1.0 })), true, now);
+        self.rotate(Some((page, if way < 0.0 { -1.0 } else { 1.0 })), true);
     }
 
-    fn recentre(&mut self, now: f64) {
+    fn recentre(&mut self) {
         if self.round.on && !self.is_moving() {
-            self.rotate(None, false, now);
+            self.rotate(None, false);
         }
     }
 
@@ -805,7 +808,7 @@ impl Rail {
         if !self.rules.drag_free {
             self.aim(true, None, now);
         }
-        self.recentre(now);
+        self.recentre();
     }
 
     /// Brings the page that is chosen to the middle, if it is not there.
@@ -818,7 +821,7 @@ impl Rail {
             return;
         }
         if animate {
-            self.rotate_toward(page, heading, now);
+            self.rotate_toward(page, heading);
         }
         let to = self.pages[page].at.clamp(0.0, self.most);
         if (self.scroll - to).abs() < SAME_PLACE && self.snapping {
@@ -1132,7 +1135,7 @@ impl Rail {
             self.aim(true, None, now);
         }
         if !self.is_moving() {
-            self.recentre(now);
+            self.recentre();
         }
     }
 
@@ -1157,7 +1160,7 @@ impl Rail {
 
     /// The most it scrolls.
     pub fn most(&self) -> f64 {
-        self.most
+        self.lie.most(self.past)
     }
 }
 

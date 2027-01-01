@@ -125,7 +125,7 @@ impl GlassCarousel {
     }
 
     pub(super) fn paint_slides(&self, scene: &mut Scene) {
-        let (w, upright) = (self.places.window, self.options.vertical);
+        let w = self.places.window;
         let [long, _] = self.ways([w.w, w.h]);
         if self.shown.is_empty() || long <= 0.0 {
             return;

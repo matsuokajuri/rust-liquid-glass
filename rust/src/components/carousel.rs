@@ -17,7 +17,7 @@ use super::{Component, Event, Key, Tick};
 use crate::css::{EASE, Ease, Transition, played};
 use crate::engine::{Engine, Id, View};
 use crate::layer::{Bud, Drops, Host, Make, Side, fixed};
-use crate::scene::{Group, Rect, Rgba, Scene, Sheet, Words, hex};
+use crate::scene::{Group, Matrix, Rect, Rgba, Scene, Sheet, Words, hex};
 use crate::spring::{Spring, Tune, springs, tune, unit};
 use crate::surface::Surface;
 use crate::swap::piece;
@@ -264,16 +264,19 @@ struct Sizes {
 }
 
 impl Sizes {
-    fn of(small: bool, short: bool) -> Self {
+    /// `small`: at 32 px. `short`: little room. (Where a row is both, the styles of the small size stand later in the
+    /// sheet and win; in a column those of the little room do.)
+    fn of(small: bool, short: bool, vertical: bool) -> Self {
+        let close = short && (vertical || !small);
         Self {
             disc: if small { 32.0 } else { 48.0 },
             gap: if short { 4.0 } else { 8.0 },
-            pill: match (short, small) {
+            pill: match (close, small) {
                 (true, _) => 6.0,
                 (_, true) => 8.0,
                 _ => 12.0,
             },
-            dot: match (short, small) {
+            dot: match (close, small) {
                 (true, _) => 4.0,
                 (_, true) => 6.0,
                 _ => 8.0,
@@ -590,7 +593,7 @@ pub struct GlassCarousel {
     dots: Vec<Dot>,
     fill: Fill,
     /// Since when the play button's icon comes in: none, not shown yet, or then.
-    swap: Option<Option<f64>>,
+    swap: Option<f64>,
     swapped: bool,
     arrivals: [Arrival; 2],
     /// The time events are at, in ms: what was told, or the last frame's and what has passed since.
@@ -867,7 +870,7 @@ impl GlassCarousel {
     /// How the play button's icon is changing (GlassSwap).
     pub fn swapping(&self, engine: &Engine) -> Group {
         let tempo = engine.tempo_of(None);
-        self.swap.flatten().map_or(Group::default(), |since| {
+        self.swap.map_or(Group::default(), |since| {
             piece(self.now - since, tempo, engine.still).group()
         })
     }
@@ -998,6 +1001,7 @@ impl GlassCarousel {
             now,
         );
         let step = size + self.options.gap;
+        let last = (self.rail.first() + count - 1) % count;
         self.shown = offs
             .iter()
             .enumerate()
@@ -1021,6 +1025,8 @@ impl GlassCarousel {
                 }
             })
             .collect();
+        let face = self.shown[last];
+        self.rail.past = face.slid - size * (1.0 - face.scale) / 2.0;
         // Under a finger the browser scrolls first, and what is read here is a frame old when the glass shows it: the
         // glass draws the slides where they will be by then. (Not a jump: a loop's slides taking turns.)
         let at = self.rail.scroll;
@@ -1095,6 +1101,7 @@ impl GlassCarousel {
     /// The room the frame keeps above and below the window for the glass and the blur (beside it in a column).
     fn room(&self, cut: Option<&Cut>) -> f64 {
         let pad = match (self.options.bend, cut) {
+            (None, _) if self.options.fade.is_none() => return 0.0,
             (Some(_), Some(c)) => c.tall,
             _ => 16.0,
         };
@@ -1270,7 +1277,7 @@ impl GlassCarousel {
     /// Whether the row of controls does not fit in at 48 px (`Fit`): with dots at the lengths they come to rest at.
     fn tight(&self) -> bool {
         let short = self.short();
-        let sizes = Sizes::of(false, short);
+        let sizes = Sizes::of(false, short, self.options.vertical);
         let [dot, bar] = Sizes::bar(false);
         let count = self.rail.count().max(1);
         let mut dots = vec![dot; count];
@@ -1311,7 +1318,7 @@ impl GlassCarousel {
         let vertical = self.options.vertical;
         let (root, window) = (self.places.root, self.places.window);
         let short = self.short();
-        let sizes = Sizes::of(self.places.small, short);
+        let sizes = Sizes::of(self.places.small, short, vertical);
         let groups = self.written().map(|(parts, _)| parts);
         let whole = |parts: &[Part]| {
             parts
@@ -1424,6 +1431,10 @@ impl GlassCarousel {
     /// reads them between two frames has it done at once, and a transition then begins there: a recorder does that.
     #[doc(hidden)]
     pub fn restyle(&mut self, now: f64, still: bool) {
+        // (The icon of the play button changes as every glass button's does.)
+        if self.swapped != self.rail.playing {
+            (self.swapped, self.swap) = (self.rail.playing, Some(now));
+        }
         let count = self.rail.count();
         let [dot, bar] = Sizes::bar(self.places.small);
         let over = match self.over {
@@ -1537,6 +1548,7 @@ impl GlassCarousel {
             view.pull = make.swell;
             view.make = make;
             view.visible = true;
+            view.through = k == TWIN;
             view.disabled = match k {
                 PREVIOUS => !self.rail.can(-1.0),
                 NEXT => !self.rail.can(1.0),
@@ -1602,7 +1614,7 @@ impl GlassCarousel {
     /// The boxes as the controls are first laid out: at 48 px, as a row only then is measured for a smaller size (`Fit`).
     fn stand(&mut self) {
         let vertical = self.options.vertical;
-        let sizes = Sizes::of(vertical && self.places.small, self.short());
+        let sizes = Sizes::of(vertical && self.places.small, self.short(), vertical);
         let (d, next) = (sizes.disc, sizes.disc + sizes.gap);
         let to = |k: f64| if vertical { [0.0, k] } else { [k, 0.0] };
         for a in self.arrivals.iter_mut().filter(|a| a.stand.is_none()) {
@@ -1638,17 +1650,21 @@ impl GlassCarousel {
             let view = engine.views.get(&(self.id + k))?;
             view.hit(at).then_some(part)
         };
-        let dots = (0..self.places.dots.len())
-            .map(Part::Dot)
-            .find(|d| self.part(*d).is_some_and(|r| round_has(r, PILL, at)));
+        let dots = (0..self.places.dots.len()).map(Part::Dot).find(|d| {
+            self.part(*d)
+                .is_some_and(|r| r.hit(&[PILL; 4], &Matrix::default(), at))
+        });
         on(Part::Play, PLAY)
             .or_else(|| on(Part::Previous, PREVIOUS))
             .or_else(|| on(Part::Next, NEXT))
             .or(dots)
             .or_else(|| on(Part::Pill, DOTS))
-            .or_else(|| {
-                round_has(self.places.window, self.options.corners, at).then_some(Part::Row)
-            })
+            .or_else(|| self.in_window(at).then_some(Part::Row))
+    }
+
+    fn in_window(&self, at: [f64; 2]) -> bool {
+        let corners = [self.options.corners; 4];
+        self.places.window.hit(&corners, &Matrix::default(), at)
     }
 
     fn view_of(&self, part: Part) -> Option<Id> {
@@ -1830,17 +1846,6 @@ impl GlassCarousel {
     }
 }
 
-/// Whether a box with corners this round has a point.
-fn round_has(r: Rect, corners: f64, [x, y]: [f64; 2]) -> bool {
-    if !r.has([x, y]) {
-        return false;
-    }
-    let c = corners.min(r.w / 2.0).min(r.h / 2.0);
-    let dx = (r.x + c - x).max(x - (r.x + r.w - c)).max(0.0);
-    let dy = (r.y + c - y).max(y - (r.y + r.h - c)).max(0.0);
-    dx == 0.0 || dy == 0.0 || dx.hypot(dy) <= c
-}
-
 /// How long a wheel has to stand still before the row comes to rest at a slide (ms).
 const WHEEL_REST: f64 = 100.0;
 
@@ -1886,7 +1891,7 @@ impl Component for GlassCarousel {
                             engine.down(id, at, size);
                         }
                     }
-                    None => {}
+                    None => engine.miss(at),
                 }
                 // (A press puts the focus where it lands, without its ring.)
                 let on = on.filter(|p| *p != Part::Pill);
@@ -1915,7 +1920,7 @@ impl Component for GlassCarousel {
                 true
             }
             Event::Wheel(at, by) => {
-                let on = round_has(self.places.window, self.options.corners, at);
+                let on = self.in_window(at);
                 on && self.wheeled(by, now)
             }
             Event::Key { key, down, shift } => self.keyed(key, down, shift, engine, now),
@@ -1977,14 +1982,7 @@ impl Component for GlassCarousel {
         let dots = self.step_dots(tick, since);
         self.lay_controls();
         self.stand();
-        // The icon of the play button changes as every glass button's does.
-        if self.swapped != self.rail.playing {
-            (self.swapped, self.swap) = (self.rail.playing, Some(None));
-        }
-        let swaps = match &mut self.swap {
-            Some(at) => tick.now - *at.get_or_insert(tick.now) < 0.38,
-            None => false,
-        };
+        let swaps = self.swap.is_some_and(|at| tick.now - at < 0.38);
         // Who is there to be seen for the first time.
         let (screen, still) = (self.screen, tick.still);
         let buds = self.written().map(|(_, buds)| buds);
