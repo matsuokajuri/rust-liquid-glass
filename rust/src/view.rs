@@ -214,6 +214,9 @@ pub struct Lens {
     pub pointer_light: bool,
     pub screen: [f64; 2],
     pub scale: f64,
+    /// Stretched on the page each way besides `scale` (a canvas inside a host under CSS `scale: sx sy`): a point `q` of the
+    /// canvas is at `screen + scale * stretched * (q - [cx, cy])`. 1 and 1 for everything but the Tab Bar's lens.
+    pub stretched: [f64; 2],
 }
 
 pub const DESIGN_HEIGHT: f64 = 120.0;

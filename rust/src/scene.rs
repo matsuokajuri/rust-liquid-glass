@@ -185,13 +185,20 @@ pub enum Item {
     /// Everything up to the matching `Close` is put on the page as a [`Group`].
     Open(Box<Group>),
     Close,
-    /// `backdrop-filter: blur() saturate()` on a box.
+    /// `backdrop-filter: blur() saturate()` on a box, over what has been painted in the nearest group
+    /// that stands by itself (one with an opacity, a filter, a clip path or a mask), or on the page.
+    /// Nothing past the box is read: its edge is mirrored, as Chrome does.
     Backdrop {
         at: Rect,
         corners: Corners,
         blur: f64,
         saturate: f64,
+        /// `mask-image` over the box: only its alpha counts.
+        mask: Option<Paint>,
     },
+    /// In [`Scene::backs`]: the page as this glass would take its picture (its own host and what is skipped
+    /// left out), over the whole canvas. Taken this many times smaller, and enlarged again smoothly.
+    Page(f64),
     /// A component that has shaders of its own draws by itself.
     Own(Rc<dyn Own>),
     /// Small glass with a renderer of its own (the thumb of a slider, a switch, a checkbox).
@@ -227,10 +234,25 @@ pub struct Small {
     pub front: Vec<Item>,
 }
 
+/// A picture the painter draws for an [`Own`]: `items` on clear ground, `scale` texels for each CSS px,
+/// premultiplied, with all its mip levels. Kept, and drawn again when `version` changes.
+pub struct Sheet {
+    pub size: [u32; 2],
+    pub scale: f64,
+    pub version: u64,
+    pub items: Vec<Item>,
+}
+
 /// See [`Item::Own`].
 pub trait Own {
+    /// The pictures it reads. They are told apart by the `Rc`: keep the same one for as long as it is the same picture.
+    fn pictures(&self) -> Vec<Rc<Sheet>> {
+        Vec::new()
+    }
     /// `page`: what has been painted so far, at the page's size in device px (`RENDER_ATTACHMENT | TEXTURE_BINDING | COPY_SRC`);
-    /// `behind`: a copy of it, to read while `page` is drawn to. `matrix`: from CSS px to device px.
+    /// `behind`: a copy of it, to read while `page` is drawn to. `matrix`: from CSS px to their texels. In a group that
+    /// stands by itself both are that group's. `pictures`: what [`Own::pictures`] asked for, in its order.
+    #[allow(clippy::too_many_arguments)]
     fn draw(
         &self,
         gpu: &wgpu::Device,
@@ -240,6 +262,7 @@ pub trait Own {
         behind: &wgpu::TextureView,
         matrix: Matrix,
         size: [u32; 2],
+        pictures: &[wgpu::TextureView],
     );
 }
 
@@ -250,6 +273,10 @@ pub struct Scene {
     /// `refraction.paint`'s front layer: what rides in the glass of a view and is bent by it, in the
     /// canvas's own CSS px (its origin is the canvas's top left).
     pub fronts: std::collections::BTreeMap<Id, Vec<Item>>,
+    /// `refraction.paint`'s back layer, for glass that paints its own in place of the page's picture: what it
+    /// bends, in the canvas's own CSS px. [`Item::Page`] puts the page in, and [`Item::Glass`] another view's
+    /// glass where it is on the page.
+    pub backs: std::collections::BTreeMap<Id, Vec<Item>>,
 }
 
 impl Scene {
