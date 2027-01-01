@@ -202,14 +202,15 @@ impl GlassMenu {
         }
         (0..self.levels.len()).rev().find_map(|level| {
             let (list, _) = self.list_at(level, engine)?;
-            list.grown(AROUND).meets(&Rect::under(at)).then(|| {
-                let on = match level {
+            let sheet = list.grown(AROUND);
+            sheet.hit(&[0.0; 4], &Matrix::ONE, at).then(|| {
+                let how = match level {
                     0 => self.opener.on_list(engine, at),
-                    _ => Some(Rect::under(at)),
+                    _ => Some(Matrix::ONE),
                 };
-                let row = on.and_then(|px| {
-                    let px = px.moved([-list.x, -list.y]);
-                    rows::hit(self.rows_at(level), list.w, px)
+                let row = how.and_then(|m| {
+                    let m = m.then(&Matrix::shift(list.x, list.y));
+                    rows::hit(self.rows_at(level), list.w, &m, at)
                 });
                 (level, row)
             })
@@ -319,9 +320,6 @@ impl GlassMenu {
         let was = self.pointer;
         self.pointer = at;
         self.opener.moved(engine, at);
-        if was == at {
-            return;
-        }
         let now = at.and_then(|p| self.hit(engine, p));
         let before = was.and_then(|p| self.hit(engine, p));
         // It leaves a row: on its way to the submenu that is open there, or too soon for one to open.
@@ -517,7 +515,7 @@ impl GlassMenu {
     }
 
     /// Their way in and out; the glass of each is on the page as long as it is.
-    fn step_subs(&mut self, engine: &mut Engine) -> bool {
+    fn step_subs(&mut self, last: f64, engine: &mut Engine) -> bool {
         let (now, still, dark) = (self.now, self.still, self.dark);
         let mut moving = false;
         self.subs.retain(|id, sub| {
@@ -529,10 +527,10 @@ impl GlassMenu {
             if std::mem::take(&mut sub.fresh) {
                 moving = true;
             } else {
-                sub.opacity.go(to, now, time, QUICK_OUT);
+                sub.opacity.turn(to, last, now, time, QUICK_OUT);
                 let small = if still { 1.0 } else { SUB_SCALE };
                 let to = if sub.open { 1.0 } else { small };
-                sub.scale.go(to, now, time, QUICK_OUT);
+                sub.scale.turn(to, last, now, time, QUICK_OUT);
             }
             let goes = sub.opacity.moving(now) || sub.scale.moving(now);
             moving |= goes;
@@ -689,7 +687,8 @@ impl Component for GlassMenu {
     }
 
     fn step(&mut self, tick: Tick, engine: &mut Engine) -> bool {
-        (self.now, self.still) = (tick.now, tick.still);
+        let last = std::mem::replace(&mut self.now, tick.now);
+        self.still = tick.still;
         for level in 0..self.levels.len() {
             let l = &mut self.levels[level];
             if let Some((row, _)) = l.soon.filter(|s| tick.now >= s.1) {
@@ -713,7 +712,7 @@ impl Component for GlassMenu {
         self.opener.hover(engine);
         self.place_subs(engine);
         let waits = |l: &Level| l.soon.is_some() || l.heading.is_some_and(|h| h.until.is_finite());
-        self.step_subs(engine) || self.levels.iter().any(waits)
+        self.step_subs(last, engine) || self.levels.iter().any(waits)
     }
 
     fn shape(&mut self, engine: &mut Engine) {

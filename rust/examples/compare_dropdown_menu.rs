@@ -68,8 +68,9 @@ impl Opens for GlassDropdownMenu {
         &self.menu.opener
     }
     fn rows(&self) -> Vec<PictureId> {
-        let items = self.menu.rows.iter().filter(|r| r.is_item());
-        items.map(|r| r.label.letters[0].0).collect()
+        // (The line between them is a `data-glass-item` too.)
+        let says = |r: &Row| r.label.letters.first().map_or(PictureId::MAX, |l| l.0);
+        self.menu.rows.iter().map(says).collect()
     }
 }
 

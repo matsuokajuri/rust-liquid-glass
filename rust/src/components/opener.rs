@@ -238,25 +238,22 @@ impl Opener {
         self.open
             && self
                 .sheet(engine)
-                .is_some_and(|r| r.meets(&Rect::under(at)))
+                .is_some_and(|r| r.hit(&[0.0; 4], &Matrix::ONE, at))
     }
 
-    /// Where the pointer's px is on the list at rest. The list rides its glass, zoomed and cut to it: what is cut off
-    /// is not under the pointer.
-    pub fn on_list(&self, engine: &Engine, at: [f64; 2]) -> Option<Rect> {
+    /// How the list stands, by which the boxes it has at rest are found under the pointer: it rides its glass, zoomed
+    /// and cut to it. None where `at` is on what is cut off.
+    pub fn on_list(&self, engine: &Engine, at: [f64; 2]) -> Option<Matrix> {
         let (p, _) = engine.popups.get(&self.trigger)?;
         let list = p.panel?.list;
         let list = Rect::new(list.x, list.y + p.slip, list.w, list.h);
         let k = self.carry(engine);
-        let middle = list.middle();
-        let zoom = k.zoom.map(|z| z.max(1e-3));
-        let [x, y] = [0, 1].map(|i| (at[i] - middle[i] - k.ride[i]) / zoom[i] + middle[i]);
-        let px = Rect::new(x, y, 1.0 / zoom[0], 1.0 / zoom[1]);
+        let how = Matrix::about(list.middle(), k.zoom, k.ride);
         let seen = k.clip.is_none_or(|[top, right, bottom, left, ..]| {
             let (w, h) = (list.w - left - right, list.h - top - bottom);
-            Rect::new(list.x + left, list.y + top, w, h).meets(&px)
+            Rect::new(list.x + left, list.y + top, w, h).hit(&[0.0; 4], &how, at)
         });
-        seen.then_some(px)
+        seen.then_some(how)
     }
 
     /// Whether `at` is on the control as it stands: swollen, pulled, with its round corners, and not under the surface.
@@ -274,11 +271,14 @@ impl Opener {
         });
         let r = stands.unwrap_or(self.at);
         let corner = self.corners.min(r.w / 2.0).min(r.h / 2.0);
-        r.meets_round(corner, &Rect::under(at))
+        r.hit(&[corner; 4], &Matrix::ONE, at)
     }
 
     fn on_button(&self, engine: &Engine, at: [f64; 2]) -> bool {
-        self.on_control(engine, at) && self.button.is_none_or(|b| b.meets(&Rect::under(at)))
+        self.on_control(engine, at)
+            && self
+                .button
+                .is_none_or(|b| b.hit(&[0.0; 4], &Matrix::ONE, at))
     }
 
     /// The pointer is at `at` now, or gone.
@@ -420,14 +420,30 @@ impl Opener {
         };
         let k = self.carry(engine);
         let shown = p.panel.map_or(sheet, |p| p.at);
+        // (A surface over its control is laid out on whole px and then moved there by a `transform`, by any part of a
+        // px: what is in it stands on the grid from there.)
+        let over = p
+            .panel
+            .and_then(|p| p.spot)
+            .is_some_and(|s| s.over.is_some());
+        let part = if over { sheet.y - sheet.y.floor() } else { 0.0 };
+        let moved = Group {
+            matrix: Matrix::shift(0.0, part),
+            ..Group::default()
+        };
+        let sheet = Rect::new(sheet.x, sheet.y - part, sheet.w, sheet.h);
         scene.within(Owner::Skip, |scene| {
             scene.within(Owner::Host(self.panel), |scene| {
-                if let Some((at, r, out)) = k.shadow {
-                    cast(scene, sheet, shown, at, r, out, p.dark());
-                }
-                scene.glass(self.panel);
-                let at = Rect::new(sheet.x + list.x, sheet.y + list.y, list.w, list.h);
-                ride(scene, &k, at, |scene| inside(scene, [at.x, at.y]));
+                scene.group(moved, |scene| {
+                    if let Some((mut at, r, out)) = k.shadow {
+                        at.y -= part;
+                        let shown = Rect::new(shown.x, shown.y - part, shown.w, shown.h);
+                        cast(scene, sheet, shown, at, r, out, p.dark());
+                    }
+                    scene.glass(self.panel);
+                    let at = Rect::new(sheet.x + list.x, sheet.y + list.y, list.w, list.h);
+                    ride(scene, &k, at, |scene| inside(scene, [at.x, at.y]));
+                });
             });
         });
     }

@@ -256,9 +256,9 @@ impl GlassPopover {
         if !self.opener.on_sheet(engine, at) {
             return None;
         }
-        let px = self.opener.on_list(engine, at)?;
+        let m = self.opener.on_list(engine, at)?;
         let all = self.close_rects(engine);
-        all.iter().position(|r| r.meets_round(r.h / 2.0, &px))
+        all.iter().position(|r| r.hit(&[r.h / 2.0; 4], &m, at))
     }
 
     fn choose(&mut self, i: usize) {
@@ -366,7 +366,8 @@ impl Component for GlassPopover {
     }
 
     fn step(&mut self, tick: Tick, engine: &mut Engine) -> bool {
-        (self.now, self.still) = (tick.now, tick.still);
+        let last = std::mem::replace(&mut self.now, tick.now);
+        self.still = tick.still;
         self.room = engine.window[0];
         self.opener.mount(engine);
         let (panel, _) = self.panel();
@@ -382,10 +383,10 @@ impl Component for GlassPopover {
         let mut moving = false;
         for (i, t) in self.touches.iter_mut().enumerate() {
             let on = f64::from(u8::from(over == Some(i)));
-            t.hover.go(on, tick.now, TURNS, CURVE);
+            t.hover.turn(on, last, tick.now, TURNS, CURVE);
             let held = self.pressed == Some(i) || self.held && self.focus == Some(i);
             let to = if held && !tick.still { PRESSED } else { 1.0 };
-            t.scale.go(to, tick.now, TURNS, CURVE);
+            t.scale.turn(to, last, tick.now, TURNS, CURVE);
             moving |= t.hover.moving(tick.now) || t.scale.moving(tick.now);
         }
         moving

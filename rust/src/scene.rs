@@ -50,30 +50,6 @@ impl Rect {
     pub fn has(&self, [x, y]: [f64; 2]) -> bool {
         x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
     }
-    pub fn moved(&self, [x, y]: [f64; 2]) -> Self {
-        Self::new(self.x + x, self.y + y, self.w, self.h)
-    }
-    /// The px a browser looks for things in when the pointer is at `at`: it begins there. So a box is met up to a px
-    /// early, and of two that touch each other the later one is.
-    pub fn under([x, y]: [f64; 2]) -> Self {
-        Self::new(x, y, 1.0, 1.0)
-    }
-    pub fn meets(&self, other: &Self) -> bool {
-        let [near, far] = [other.x - self.right(), other.right() - self.x];
-        let [above, below] = [other.y - self.bottom(), other.bottom() - self.y];
-        near < 0.0 && far > 0.0 && above < 0.0 && below > 0.0
-    }
-    /// As `meets`, with this box's corners round: the browser lets a pointer through at the corners.
-    pub fn meets_round(&self, corner: f64, other: &Self) -> bool {
-        // (How far into a corner the nearest of the other box still is.)
-        let near = |from: f64, to: f64, a: f64, b: f64| {
-            let (a, b) = (from + corner - b, a - (to - corner));
-            a.max(b).max(0.0)
-        };
-        let x = near(self.x, self.right(), other.x, other.right());
-        let y = near(self.y, self.bottom(), other.y, other.bottom());
-        self.meets(other) && x * x + y * y <= corner * corner
-    }
     /// Whether the pointer at `at` is on this box, its corners cut, under `matrix` (which may move and scale it).
     /// As in Chrome, the pointer is a CSS px that begins where it points, and it is enough that the two touch. A box
     /// with round corners is moreover where it is drawn, on whole px.

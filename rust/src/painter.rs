@@ -1393,7 +1393,15 @@ impl Painter {
                     };
                     let mut r = w.stands(m);
                     if w.page && m.scale == 1.0 && m.stretched == [1.0; 2] {
-                        r = snapped(&r, w.f.grid);
+                        // (A canvas in something that was moved stands on the grid from there.)
+                        let [part, page] = [place.matrix.0, w.glass_to.0];
+                        let by = if part[..4] == page[..4] && page[0] > 0.0 && page[3] > 0.0 {
+                            [(part[4] - page[4]) / page[0], (part[5] - page[5]) / page[3]]
+                        } else {
+                            [0.0; 2]
+                        };
+                        r = snapped(&Rect::new(r.x - by[0], r.y - by[1], r.w, r.h), w.f.grid);
+                        (r.x, r.y) = (r.x + by[0], r.y + by[1]);
                     }
                     let at = Place {
                         matrix: w.glass_to,

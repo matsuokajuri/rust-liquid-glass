@@ -684,7 +684,8 @@ fn compare(
     // The shadow: its opacity is on the element, ours in its colour.
     let t = of("shadow", 0);
     if !t.is_null() {
-        let ours = scene.iter().find(|f| f.what == What::Shadow);
+        // (The one a list of shadows names first lies on top.)
+        let ours = scene.iter().rfind(|f| f.what == What::Shadow);
         let full = t["h"]
             .as_str()
             .and_then(|h| alpha(&Value::from(h.split(')').next().unwrap_or(""))));

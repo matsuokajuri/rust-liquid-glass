@@ -651,31 +651,31 @@ impl GlassSearch {
             }
         }
         let host = Rect::new(self.at.x, self.at.y, self.at.w, self.height);
-        let px = Rect::under(at);
-        if !host.meets_round((HEIGHT / 2.0).min(self.height / 2.0), &px) {
+        let corner = (HEIGHT / 2.0).min(self.height / 2.0);
+        if !host.hit(&[corner; 4], &Matrix::ONE, at) {
             return None;
         }
         if self
             .chosen_box()
-            .is_some_and(|r| r.meets_round(CHIP / 2.0, &px))
+            .is_some_and(|r| r.hit(&[CHIP / 2.0; 4], &Matrix::ONE, at))
         {
             return Some(On::Chosen);
         }
         let [x, y] = self.under();
-        let in_body = px.moved([-x, -y]);
+        let here = Matrix::shift(x, y);
         if self.open && at[1] < self.at.y + EDGE + self.cut {
             let body = self.body(&self.shown);
             let chip = body
                 .chips
                 .iter()
-                .position(|r| r.meets_round(CHIP / 2.0, &in_body));
+                .position(|r| r.hit(&[CHIP / 2.0; 4], &here, at));
             if let Some(i) = chip {
                 return Some(On::Chip(i));
             }
-            if body.list.meets(&in_body) {
-                let p = in_body.moved([0.0, self.scroll - body.list.y]);
+            if body.list.hit(&[0.0; 4], &here, at) {
+                let list = Matrix::shift(x, y + body.list.y - self.scroll);
                 let mut rows = body.rows.iter();
-                if let Some(i) = rows.position(|r| r.meets_round(ROW_CORNERS, &p)) {
+                if let Some(i) = rows.position(|r| r.hit(&[ROW_CORNERS; 4], &list, at)) {
                     return Some(On::Row(i));
                 }
             }
@@ -1081,7 +1081,8 @@ impl Component for GlassSearch {
     }
 
     fn step(&mut self, tick: Tick, engine: &mut Engine) -> bool {
-        (self.now, self.still, self.window) = (tick.now, tick.still, engine.window);
+        let last = std::mem::replace(&mut self.now, tick.now);
+        (self.still, self.window) = (tick.still, engine.window);
         self.born.get_or_insert(tick.now);
         let quick = engine.tempo_of(self.tempo) == Tempo::Quick;
         self.grow(tick.dt, quick);
@@ -1093,13 +1094,13 @@ impl Component for GlassSearch {
             (false, true) => (END, quick::ROW_BACK),
         };
         let time = if tick.still { 0.0 } else { time };
-        self.pad.go(pad, tick.now, time, SOFT_OUT);
+        self.pad.turn(pad, last, tick.now, time, SOFT_OUT);
         // (It is there at once with the results, and fades with the last letter.)
         if self.open && self.line.target() == 0.0 && !self.line.moving(tick.now) {
             self.line.set(1.0);
         } else if self.open || self.leaving {
             let to = f64::from(u8::from(self.open));
-            self.line.go(to, tick.now, LINE_FADE, QUICK_OUT);
+            self.line.turn(to, last, tick.now, LINE_FADE, QUICK_OUT);
         } else {
             self.line.set(0.0);
         }
