@@ -321,6 +321,9 @@ pub struct Scene {
     pub backs: std::collections::BTreeMap<Id, Vec<Item>>,
     /// `live`: glass over something that moves by itself reads the page behind it on every frame.
     pub live: std::collections::BTreeSet<Id>,
+    /// `except`: the hosts that a glass leaves out of its pictures of the page beside its own, as they lie next to it
+    /// and not behind it (the tiles of an Accordion).
+    pub excepts: std::collections::BTreeMap<Id, Vec<Id>>,
 }
 
 impl Scene {

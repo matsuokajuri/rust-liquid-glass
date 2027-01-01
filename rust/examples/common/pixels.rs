@@ -26,6 +26,8 @@ pub struct Shots {
     pub bare: bool,
     /// The whole page is held against theirs, not only what is around the glass.
     pub everywhere: bool,
+    /// Where else the two are held against each other than around glass, in CSS px: what has none.
+    pub around: Vec<Rect>,
     found: Vec<Found>,
     last: Vec<u8>,
 }
@@ -57,9 +59,15 @@ impl Shots {
             dpr,
             bare: true,
             everywhere: false,
+            around: Vec::new(),
             found: Vec::new(),
             last: Vec::new(),
         })
+    }
+
+    /// A picture of one colour, for a scene to paint with.
+    pub fn plain(&mut self, rgba: [u8; 4]) -> PictureId {
+        self.painter.picture([1, 1], &rgba)
     }
 
     /// Paints a frame at `now` (seconds); with the name of a shot it is held against it.
@@ -161,12 +169,12 @@ impl Shots {
 
     /// Around the glass, in device px: that is where the two are held against each other.
     fn near(&self, scene: &Scene, engine: &Engine) -> Vec<[u32; 4]> {
+        let to = |v: f64, most: u32| ((v * self.dpr).max(0.0) as u32).min(most);
+        let [w, h] = self.size;
         let of = |id: &u32| {
             let m = engine.views.get(id)?.lens.as_ref()?;
             let half = [m.width * m.scale / 2.0, m.height * m.scale / 2.0];
-            let to = |v: f64, most: u32| ((v * self.dpr).max(0.0) as u32).min(most);
             let [x, y] = m.screen;
-            let [w, h] = self.size;
             Some([
                 to(x - half[0], w),
                 to(y - half[1], h),
@@ -174,6 +182,10 @@ impl Shots {
                 to(y + half[1], h),
             ])
         };
+        let given = self
+            .around
+            .iter()
+            .map(|r| [to(r.x, w), to(r.y, h), to(r.x + r.w, w), to(r.y + r.h, h)]);
         scene
             .items
             .iter()
@@ -191,6 +203,7 @@ impl Shots {
                 }
                 _ => None,
             })
+            .chain(given)
             .collect()
     }
 
