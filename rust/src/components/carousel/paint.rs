@@ -141,7 +141,10 @@ impl GlassCarousel {
         let fade = self.options.fade.as_ref();
         let edge = fade.map_or(0.0, |f| (f.edge)(self.root_size()));
         let faded = Group {
-            mask: fade.map(|_| (frame, self.ends_out(long, 0.0, edge))),
+            mask: fade
+                .map(|_| (frame, self.ends_out(long, 0.0, edge)))
+                .into_iter()
+                .collect(),
             ..Group::default()
         };
         scene.group(faded, |s| {
@@ -159,7 +162,10 @@ impl GlassCarousel {
         let corners = self.options.corners;
         let window = Group {
             clip: Some((w, [corners; 4])),
-            mask: cut.map(|c| (w, self.ends_out(long, c.hand, c.now))),
+            mask: cut
+                .map(|c| (w, self.ends_out(long, c.hand, c.now)))
+                .into_iter()
+                .collect(),
             ..Group::default()
         };
         let size = self.face();
@@ -229,10 +235,10 @@ impl GlassCarousel {
                     corners: [0.0; 4],
                     blur: blur / f64::from(1 << (LAYERS - 1 - i)),
                     saturate: 1.0,
-                    mask: Some(Paint::Linear(
+                    mask: vec![Paint::Linear(
                         angle,
                         vec![(band(i), CLEAR), (band(i + 1), BLACK)],
-                    )),
+                    )],
                 });
             }
         }

@@ -1458,13 +1458,8 @@ impl GlassCarousel {
     /// What is at this point of the page, the upper first.
     fn part_at(&self, at: [f64; 2], engine: &Engine) -> Option<Part> {
         let on = |part: Part, k: Id| {
-            let rest = self.part(part)?;
-            // (A host's own swell carries its edge along.)
-            let c = engine.views.get(&(self.id + k))?.carried();
-            let [x, y] = rest.middle();
-            let (w, h) = (rest.w * c.sx, rest.h * c.sy);
-            let now = Rect::new(x + c.x - w / 2.0, y + c.y - h / 2.0, w, h);
-            round_has(now, PILL, at).then_some(part)
+            let view = engine.views.get(&(self.id + k))?;
+            view.hit(at).then_some(part)
         };
         let dots = (0..self.places.dots.len())
             .map(Part::Dot)
