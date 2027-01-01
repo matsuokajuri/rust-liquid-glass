@@ -525,9 +525,7 @@ fn drawn(spot: vec2<f32>) -> vec4<f32> {
     let px = fc;
     let local = px / g.uUnit - g.uCenter;
     let dist = shape(local);
-    // (At the canvas's own edge the pixel beside this one is not drawn, and some software renderers make up what it
-    // would be: no edge is 8 px soft.)
-    let wide_ = min(fwidth(dist), 8.0 * g.uDevicePx);
+    let wide_ = fwidth(dist);
     let faced = FACE && g.uFaceBend.x > 0.0;
     // Laid over the lens's own glass: that one is drawn too, and has the frost's own pass to itself.
     let blends = faced && g.uFaceMore.x < 1.0;
