@@ -203,8 +203,18 @@ impl GlassMenu {
         (0..self.levels.len()).rev().find_map(|level| {
             let (list, _) = self.list_at(level, engine)?;
             list.grown(AROUND).has(at).then(|| {
-                let p = [at[0] - list.x, at[1] - list.y];
-                (level, rows::hit(self.rows_at(level), list.w, p))
+                let on = match level {
+                    0 => self.opener.on_list(engine, at),
+                    _ => Some(at),
+                };
+                let row = on.and_then(|at| {
+                    rows::hit(
+                        self.rows_at(level),
+                        list.w,
+                        [at[0] - list.x, at[1] - list.y],
+                    )
+                });
+                (level, row)
             })
         })
     }

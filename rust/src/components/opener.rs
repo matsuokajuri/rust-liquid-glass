@@ -209,6 +209,10 @@ impl Opener {
         };
         if !self.open && (p.gone || p.panel.is_none()) {
             p.panel = None;
+            // (The next one is a new surface: it starts without this one's light.)
+            if let Some(v) = engine.views.get_mut(&self.panel) {
+                (v.light, v.flash) = Default::default();
+            }
             return;
         }
         let was = p.panel.map(|p| p.at);
@@ -232,6 +236,27 @@ impl Opener {
     /// Whether `at` is on the open surface.
     pub fn on_sheet(&self, engine: &Engine, at: [f64; 2]) -> bool {
         self.open && self.sheet(engine).is_some_and(|r| r.has(at))
+    }
+
+    /// Where a point of the page is on the list at rest. The list rides its glass, zoomed and cut to it: what is cut
+    /// off is not under the pointer.
+    pub fn on_list(&self, engine: &Engine, at: [f64; 2]) -> Option<[f64; 2]> {
+        let (p, _) = engine.popups.get(&self.trigger)?;
+        let list = p.panel?.list;
+        let list = Rect::new(list.x, list.y + p.slip, list.w, list.h);
+        let k = self.carry(engine);
+        let middle = list.middle();
+        let at = [0, 1].map(|i| {
+            let zoom = k.zoom[i].max(1e-3);
+            (at[i] - middle[i] - k.ride[i]) / zoom + middle[i]
+        });
+        let seen = k.clip.is_none_or(|[top, right, bottom, left, ..]| {
+            at[0] >= list.x + left
+                && at[0] < list.right() - right
+                && at[1] >= list.y + top
+                && at[1] < list.bottom() - bottom
+        });
+        seen.then_some(at)
     }
 
     /// Whether `at` is on the control as it stands: swollen, pulled, with its round corners, and not under the surface.

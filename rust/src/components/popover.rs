@@ -255,6 +255,7 @@ impl GlassPopover {
         if !self.opener.on_sheet(engine, at) {
             return None;
         }
+        let at = self.opener.on_list(engine, at)?;
         let all = self.close_rects(engine);
         all.iter()
             .position(|r| opener::round_has(*r, r.h / 2.0, at))
