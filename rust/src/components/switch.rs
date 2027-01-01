@@ -229,7 +229,7 @@ impl Switch {
                 trail: vec![(x, now)],
             });
             (self.focused, self.ring) = (true, false);
-        } else if places.text.is_some_and(|r| r.has(at)) {
+        } else if places.text.is_some_and(|r| inside(&r, 0.0, at)) {
             self.armed_label = true;
             (self.focused, self.ring) = (true, false);
         } else if self.focused {
@@ -256,7 +256,7 @@ impl Switch {
     fn up(&mut self, at: [f64; 2], now: f64) {
         let places = self.places();
         if std::mem::take(&mut self.armed_label)
-            && places.text.is_some_and(|r| r.has(at))
+            && places.text.is_some_and(|r| inside(&r, 0.0, at))
             && !self.disabled
         {
             self.turn(!self.on);

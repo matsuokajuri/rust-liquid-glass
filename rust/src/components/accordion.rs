@@ -441,6 +441,8 @@ struct State {
     content: Transition,
     /// The panel has just come in: its content sets out on the frame after (UI SDK's `data-starting-style`).
     starting: bool,
+    /// Its own motion has changed it, and its glass is to be told though it may end up in the same place.
+    stirred: bool,
 }
 
 impl State {
@@ -463,6 +465,7 @@ impl State {
             }),
             content: Transition::at(on),
             starting: false,
+            stirred: false,
         }
     }
 }
@@ -993,20 +996,30 @@ impl Accordion {
     }
 
     /// The glass follows its host: where it is, its whole px, its corners.
-    fn follow(&self, engine: &mut Engine) {
+    fn follow(&mut self, engine: &mut Engine) {
         let surface = self.setup.behind;
+        let near = |v: f64| (v * 100.0).round();
         for (i, (at, corners)) in self.places().into_iter().enumerate() {
+            let stirred = std::mem::take(&mut self.states[i].stirred);
             if let Some(v) = engine.views.get_mut(&self.entries[i].id) {
+                // (Glass whose host has changed or has been pushed along reads its surroundings again, and no other does.)
+                let same = v.host.is_some_and(|h| {
+                    [(h.x, at.x), (h.y, at.y), (h.w, at.w), (h.h, at.h)]
+                        .iter()
+                        .all(|(a, b)| near(*a) == near(*b))
+                });
+                v.read = v.read.wrapping_add(u32::from(stirred || !same));
                 v.host = Some(Host::of(at, corners, surface));
-                (v.wide, v.disabled) = (Some(at.w), self.off(i));
+                (v.wide, v.tall) = (Some(at.w), Some(at.h));
+                v.disabled = self.off(i);
             }
         }
         for k in &self.knobs {
             if let Some(v) = engine.views.get_mut(&k.id) {
                 v.host = Some(Host::of(k.place(), [DISC; 4], surface));
-                // (Its glass is drawn for the size it is laid out at, and scaled with what holds it.)
-                v.wide = Some(DISC * self.control_look(k.what).map_or(1.0, |[_, scale]| scale));
-                v.disabled = !self.usable(k.what);
+                let off = !self.usable(k.what);
+                v.read = v.read.wrapping_add(u32::from(v.disabled != off));
+                v.disabled = off;
             }
         }
     }
@@ -1020,6 +1033,7 @@ impl Accordion {
             let (id, open) = (self.entries[i].id, self.open.contains(&self.entries[i].id));
             let was = self.states[i];
             if open != was.open {
+                self.states[i].stirred = true;
                 *if open { &mut came } else { &mut went } = Some(id);
                 self.show(i, open, still);
                 // What opens is lit softly, all of it, at the size it has before the first frame (`lightGlass`).
@@ -1387,10 +1401,11 @@ impl Component for Accordion {
                     if s.moving {
                         // (Both sides are stepped.)
                         let (wide, tall) = (s.width.walk(dt), s.tall.walk(dt));
-                        s.moving = wide || tall;
+                        (s.moving, s.stirred) = (wide || tall, true);
                     }
                     self.running |= s.moving;
                 } else {
+                    s.stirred = !s.height.rests() || !s.edges.iter().all(Spring::rests);
                     let height = s.height.step(feel, dt);
                     let mut edges = false;
                     for e in &mut s.edges {

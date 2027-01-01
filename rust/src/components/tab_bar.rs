@@ -3,7 +3,7 @@
 //! The bar swells under the press, and stretches after a pointer that leaves it. The motion is [`super::tab_bar_motion`].
 
 use super::tab_bar_motion::{MAGNIFY, TabBarFrame, TabBarMotion, TabBarSize, TabSlot};
-use super::tabs::{Asked, resolved, rgb};
+use super::tabs::{Asked, OFF, resolved, rgb};
 use super::{Component, Event, Key, Tick};
 use crate::engine::{Engine, Id, View};
 use crate::layer::{Host, Make, Optics, fixed};
@@ -287,15 +287,13 @@ impl GlassTabBar {
         self.focus
     }
 
-    fn tab_under(&self, at: [f64; 2]) -> Option<usize> {
-        let at = [at[0] - self.at[0], at[1] - self.at[1]];
-        (0..self.items.len()).find(|i| {
+    /// The tab the pointer is on, as the browser finds it ([`Rect::hit`]): at the edge of two, the upper one.
+    fn tab_under(&self, at: [f64; 2], engine: &Engine) -> Option<usize> {
+        let carry = engine.views.get(&self.bar)?.carry();
+        (0..self.items.len()).rfind(|i| {
             let t = self.tab(*i);
-            let r = t.w.min(t.h) / 2.0;
-            let [x, y] = t.middle();
-            let dx = ((at[0] - x).abs() - t.w / 2.0 + r).max(0.0);
-            let dy = ((at[1] - y).abs() - t.h / 2.0 + r).max(0.0);
-            dx.hypot(dy) <= r
+            let on = Rect::new(self.at[0] + t.x, self.at[1] + t.y, t.w, t.h);
+            on.hit(&[t.w.min(t.h) / 2.0; 4], &carry, at)
         })
     }
 
@@ -404,6 +402,10 @@ impl GlassTabBar {
                 engine.enter(self.lens);
             } else {
                 engine.leave(self.lens);
+                // (A glass layer is read again when the pointer leaves it, also one that holds still.)
+                if let Some(v) = engine.views.get_mut(&self.bar) {
+                    v.read = v.read.wrapping_add(1);
+                }
             }
         }
     }
@@ -443,7 +445,7 @@ impl Component for GlassTabBar {
                 engine.down(self.lens, at, None);
                 self.over = true;
                 self.pointed = true;
-                let on = self.tab_under(at);
+                let on = self.tab_under(at, engine);
                 self.focus = on.filter(|i| !self.items[*i].disabled);
                 if still {
                     self.clicked = on;
@@ -461,9 +463,13 @@ impl Component for GlassTabBar {
                 engine.up();
                 if self.finger.take().is_some() {
                     let i = self.motion.release(true);
+                    // (That tab is clicked: it has the focus then, whether its owner lets it be chosen or not.)
+                    if self.value != Some(i) && !self.items[i].disabled {
+                        self.focus = Some(i);
+                    }
                     self.refused |= !self.choose(i, still);
                 } else if let Some(i) = self.clicked.take()
-                    && self.tab_under(at) == Some(i)
+                    && self.tab_under(at, engine) == Some(i)
                 {
                     self.choose(i, still);
                 }
@@ -592,7 +598,7 @@ impl Component for GlassTabBar {
         let accent = self.accent();
         let faint = |[r, g, b, a]: Rgba, i: usize| {
             let off = self.items[i].disabled;
-            [r, g, b, if off { a * 0.4 } else { a }]
+            [r, g, b, if off { a * OFF } else { a }]
         };
         scene.within(Owner::Host(self.bar), |s| {
             s.glass(self.bar);
@@ -730,6 +736,31 @@ mod tests {
         assert_eq!(b.value(), Some(0));
     }
 
+    /// Nothing to choose from, or nothing that may be chosen.
+    #[test]
+    fn with_no_tabs_nothing_happens() {
+        let bare = GlassTabBar::new(1, 2, Vec::new(), Some(3));
+        let (full, _) = bar(&[0, 1, 2, 3]);
+        for mut b in [bare, full] {
+            let mut e = Engine::default();
+            let was = b.value();
+            run(&mut b, &mut e, 0.0, 3);
+            b.focus(true);
+            for k in [Key::Right, Key::Left, Key::Home, Key::End, Key::Space] {
+                key(&mut b, &mut e, k);
+            }
+            let r = b.rect();
+            b.event(&Event::Down([r.x + 20.0, r.y + 20.0]), &mut e);
+            run(&mut b, &mut e, 0.1, 30);
+            b.event(&Event::Move([r.x + 400.0, r.y]), &mut e);
+            run(&mut b, &mut e, 0.7, 30);
+            b.event(&Event::Up([r.x + 400.0, r.y]), &mut e);
+            run(&mut b, &mut e, 1.3, 30);
+            b.paint(&e, &mut Scene::default());
+            assert_eq!((b.value(), b.chosen()), (was, None));
+        }
+    }
+
     /// The lens takes the page's colour with its first picture of it, which is made after the lens itself.
     #[test]
     fn the_first_lens_is_white() {
@@ -757,6 +788,21 @@ mod tests {
         run(&mut b, &mut e, 1.4, 300);
         assert!(b.frame().is_none());
         assert_eq!(b.motion.selected(), 0);
+    }
+
+    /// Dragged past the end, the last tab is chosen, and the focus goes there with it.
+    #[test]
+    fn the_focus_goes_with_what_is_dragged() {
+        let (mut b, mut e) = bar(&[]);
+        b.event(&Event::Down(middle(&b, 0)), &mut e);
+        assert_eq!(b.focused(), Some(0));
+        let past = [b.at[0] + b.rect().w + 60.0, middle(&b, 3)[1]];
+        for i in 0..30 {
+            b.event(&Event::Move(past), &mut e);
+            run(&mut b, &mut e, 1.0 + f64::from(i) / 60.0, 1);
+        }
+        b.event(&Event::Up(past), &mut e);
+        assert_eq!((b.value(), b.focused()), (Some(3), Some(3)));
     }
 
     /// The bar's canvas is stretched with its host, and its glass is drawn as long as at rest.

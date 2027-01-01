@@ -52,30 +52,42 @@ impl Rect {
         x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
     }
     /// Whether the pointer at `at` is on this box, its corners cut, under `matrix` (which may move and scale it).
-    /// As in Chrome, the pointer is the whole CSS px it is in, and it is enough that the two touch.
+    /// As in Chrome, the pointer is a CSS px that begins where it points, and it is enough that the two touch. A box
+    /// with round corners is moreover where it is drawn, on whole px.
     pub fn hit(&self, corners: &Corners, matrix: &Matrix, at: [f64; 2]) -> bool {
         let Matrix([sx, _, _, sy, x, y]) = *matrix;
-        let (middle, half) = (self.middle(), [self.w / 2.0, self.h / 2.0]);
-        let back = |v: f64, i: usize| (v - [x, y][i]) / [sx, sy][i].max(1e-6) - middle[i];
-        let ends = [0, 1].map(|i| [back(at[i].floor(), i), back(at[i].floor() + 1.0, i)]);
-        let near = ends.map(|[a, b]| {
-            if a <= 0.0 && b >= 0.0 {
-                0.0
-            } else {
-                a.abs().min(b.abs())
-            }
-        });
-        if near[0] >= half[0] || near[1] >= half[1] {
+        let back = |v: f64, i: usize| (v - [x, y][i]) / [sx, sy][i].max(1e-6);
+        let px = [0, 1].map(|i| [back(at[i], i), back(at[i] + 1.0, i)]);
+        let from = [[self.x, self.right()], [self.y, self.bottom()]];
+        if (0..2).any(|i| px[i][1] <= from[i][0] || px[i][0] >= from[i][1]) {
             return false;
         }
-        let corner = match (ends[0][0] > 0.0, ends[1][0] > 0.0) {
-            (false, false) => 0,
-            (true, false) => 1,
-            (true, true) => 2,
-            (false, true) => 3,
+        if *corners == [0.0; 4] {
+            return true;
+        }
+        let drawn = from.map(|ends| ends.map(|v| (v + 0.5).floor()));
+        if (0..2).any(|i| px[i][1] < drawn[i][0] || px[i][0] > drawn[i][1]) {
+            return false;
+        }
+        let far = [0, 1].map(|i| px[i][0] > (drawn[i][0] + drawn[i][1]) / 2.0);
+        let corner = match far {
+            [false, false] => 0,
+            [true, false] => 1,
+            [true, true] => 2,
+            [false, true] => 3,
         };
-        let r = corners[corner].min(half[0]).min(half[1]);
-        let into = [0, 1].map(|i| (near[i] - half[i] + r).max(0.0));
+        let r = drawn
+            .iter()
+            .fold(corners[corner], |r, [a, b]| r.min((b - a) / 2.0));
+        let into = [0, 1].map(|i| {
+            let [a, b] = drawn[i];
+            let out = if far[i] {
+                px[i][0] - (b - r)
+            } else {
+                a + r - px[i][1]
+            };
+            out.max(0.0)
+        });
         into[0].hypot(into[1]) <= r
     }
     /// Larger by this much on every side.
@@ -283,6 +295,9 @@ pub enum Owner {
     Host(Id),
     /// `data-glass-skip`: in no glass's picture of the page.
     Skip,
+    /// The other way round: only the pictures that are taken on this frame find it. What the page shows no more, once
+    /// something has been drawn that took its picture just before (the flat highlight under a lens that opens).
+    Gone,
     /// An element that some glass pictures by itself ([`Item::Part`]): the card a badge hangs on, badge and all.
     Part(Id),
 }
@@ -413,6 +428,25 @@ impl Words {
                 Rect::new(x + r.x, y + r.y, r.w, r.h),
                 color,
             ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Where Chrome says that the pointer comes onto two buttons and leaves them, one with round ends.
+    #[test]
+    fn the_pointer_is_a_px_wide() {
+        let on = |left: f64, round: f64, x: f64| {
+            Rect::new(left, 50.390625, 40.0, 32.296875).hit(&[round; 4], &Matrix::ONE, [x, 66.4])
+        };
+        for (left, round, from, to) in
+            [(20.171875, 0.0, 19.2, 60.1), (80.71875, 999.0, 80.0, 120.7)]
+        {
+            assert!(on(left, round, from) && on(left, round, to));
+            assert!(!on(left, round, from - 0.1) && !on(left, round, to + 0.1));
         }
     }
 }

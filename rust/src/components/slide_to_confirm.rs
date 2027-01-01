@@ -9,7 +9,7 @@
 use std::fmt::Write as _;
 use std::rc::Rc;
 
-use super::range_slider::ring;
+use super::range_slider::{inside, ring};
 use super::{Component, Event, Key, Tick};
 use crate::css::{self, Ease, Transition, played};
 use crate::engine::{Alight, Engine, Id, View};
@@ -712,7 +712,7 @@ impl SlideToConfirm {
             x: p.thumb.x + self.look.thumb,
             ..p.thumb
         };
-        p.root.has(at) || thumb.has(at)
+        inside(&p.root, 0.0, at) || inside(&thumb, 0.0, at)
     }
 
     /// The pointer has come onto the slide, or left it.
