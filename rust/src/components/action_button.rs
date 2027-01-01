@@ -2,9 +2,14 @@
 //! into the button while the action runs; done, the glass swells once; and it splits off again on a reset.
 //!
 //! The action is the caller's: [`GlassActionButton::started`] says when to run it, [`GlassActionButton::finish`] says
-//! how it went. With [`GlassActionButton::sweep`] the caller turns the page (`sweepPage`) and finishes inside the turn.
+//! how it went. With [`GlassActionButton::sweep`] the success is the turn of a page: on a press the caller plays
+//! [`GlassActionButton::turning`] with a [`Sweep`](super::sweep::Sweep), tells it when the action is done, and finishes
+//! the button where the sweep asks for the new page (so that it lands behind the band and not ahead of it). After a
+//! failure the sweep lets the page go by itself, and the button is told here as always. Where no sweep can play
+//! (reduced motion) the button goes as it does without one.
 
 use super::button::{DISABLED, Glass, PILL, Placed, Pressing, ring};
+use super::sweep::{Call, Control, Place, Side, sweep_from};
 use super::{Component, Event, Tick};
 use crate::css::{Ease, LINEAR, SOFT_OUT, Transition, played};
 use crate::engine::{Engine, Id};
@@ -104,7 +109,7 @@ pub struct GlassActionButton {
     pub icon: Option<Words>,
     /// Seconds after a success before the drop splits off again; 0 stays merged.
     pub reset_after: f64,
-    /// The success is the turn of a page: see `sweepPage`. Nothing of it is drawn here; the caller reads it.
+    /// The success is the turn of a page: see [`turning`](Self::turning). The caller reads it, and plays the sweep.
     pub sweep: bool,
     state: ActionState,
     failed: bool,
@@ -216,6 +221,32 @@ impl GlassActionButton {
         self.run += 1;
         self.turn(ActionState::Idle);
         self.failed = false;
+    }
+
+    /// What the page is turned with, as the button stands on the press (`sweepFrom`). `above` is the bottom of what runs by
+    /// itself at the top of the page (0: nothing does). Clear glass shows the page, so the ring crosses it as it crosses the
+    /// page: kept clear of the ring, as a filled button is, it would be a hole of the page's colour in the band.
+    pub fn turning(&self, from: Side, above: f64, engine: &Engine) -> Call {
+        let rest = self.rect();
+        let at = engine.views.get(&self.id).map_or(rest, |view| {
+            let to = view.carry();
+            let [x, y] = to.map([rest.x, rest.y]);
+            let [right, bottom] = to.map([rest.right(), rest.bottom()]);
+            Rect::new(x, y, right - x, bottom - y)
+        });
+        let place = Place {
+            at,
+            radius: at.h / 2.0,
+        };
+        let control = Control {
+            place,
+            ..Control::default()
+        };
+        let mut call = sweep_from(&control, from, engine.window, above);
+        if self.glass.colors.is_none() {
+            call.under = None;
+        }
+        call
     }
 
     pub fn focus(&mut self, on: bool, ring: bool, engine: &mut Engine) {
@@ -656,5 +687,28 @@ mod tests {
         assert_eq!(s.button.state(), ActionState::Pending);
         s.button.finish_run(s.button.run(), true, &mut s.engine);
         assert_eq!(s.button.state(), ActionState::Success);
+    }
+
+    #[test]
+    fn the_page_turns_around_the_button_as_it_stands() {
+        let mut s = Stage::new();
+        s.press();
+        s.run(0.1);
+        let rest = s.button.rect();
+        let call = s.button.turning(Side::Center, 0.0, &s.engine);
+        let keep = call.keep.unwrap();
+        assert!(
+            keep.at.w > rest.w && keep.at.h > rest.h,
+            "it is still swollen"
+        );
+        assert!((call.at[0] - (rest.x + rest.w / 2.0)).abs() < 1.0);
+        // Only what the page does not show through is left in front of the ring.
+        assert!(call.under.is_none());
+        s.button.glass = Glass::tinted(crate::components::button::Colors::new(
+            [0.0, 0.0, 0.0, 1.0],
+            [1.0; 4],
+        ));
+        let call = s.button.turning(Side::Center, 0.0, &s.engine);
+        assert_eq!(call.under, call.keep);
     }
 }
