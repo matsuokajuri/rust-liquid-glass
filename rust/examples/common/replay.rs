@@ -230,7 +230,11 @@ type Shown = BTreeMap<(Id, String), Leaf>;
 
 /// Everything a scene paints that has a name, as it is on the page, by its host and name.
 pub fn flat(scene: &Scene, pictures: &Pictures) -> Shown {
-    use liquid_glass::scene::Owner;
+    use liquid_glass::scene::{Owner, Paint};
+    let fainter = |(m, mut how): (Matrix, [f64; 4]), a: f64| {
+        how[0] *= a;
+        (m, how)
+    };
     let mut out = BTreeMap::new();
     let mut stack = vec![(Matrix::ONE, [1.0, 0.0, 1.0, 0.0])];
     let mut host = Vec::new();
@@ -297,10 +301,19 @@ pub fn flat(scene: &Scene, pictures: &Pictures) -> Shown {
             Item::Leave => {
                 host.pop();
             }
-            Item::Ink(id, at, _) | Item::Picture(id, at) => {
-                put(&host, &pictures.names[*id as usize], *at, top);
+            Item::Picture(id, at) => put(&host, &pictures.names[*id as usize], *at, top),
+            // (What is fainter than its host's text by its colour here is so by its `opacity` there.)
+            Item::Ink(id, at, color) => {
+                let name = &pictures.names[*id as usize];
+                put(&host, name, *at, fainter(top, color[3]));
             }
-            Item::Fill(at, ..) => put(&host, "sep", *at, top),
+            Item::Fill(at, _, paint) => {
+                let a = match paint {
+                    Paint::Flat(c) => c[3],
+                    _ => 1.0,
+                };
+                put(&host, "sep", *at, fainter(top, a));
+            }
             Item::Stroke { points, width, .. } => {
                 // (The marks of the Action Button: known by their lines.)
                 let (a, b) = (points[0], points[points.len() - 1]);

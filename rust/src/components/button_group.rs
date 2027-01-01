@@ -447,11 +447,20 @@ impl Body {
         }
     }
 
-    fn put(&self, at: Rect, now: f64, page: Rgb, over: &BTreeMap<Id, bool>, engine: &mut Engine) {
+    fn put(
+        &self,
+        at: Rect,
+        now: f64,
+        off: bool,
+        page: Rgb,
+        over: &BTreeMap<Id, bool>,
+        engine: &mut Engine,
+    ) {
+        let off = off || self.disabled;
         if self.spaces() {
             for (part, at) in self.parts.iter().zip(self.places(at, now)) {
                 if let Part::Group(b) = part {
-                    b.put(at, now, page, over, engine);
+                    b.put(at, now, off, page, over, engine);
                 }
             }
             return;
@@ -471,6 +480,9 @@ impl Body {
             late: true,
         }
         .put(self.id, engine);
+        if let Some(view) = engine.views.get_mut(&self.id) {
+            view.dull = off;
+        }
     }
 
     /// `ring`: which item has the focus ring, counted from this body's first. Returns how many items it holds.
@@ -631,7 +643,7 @@ impl GlassButtonGroup {
 
     /// The focus comes to the group (the Tab key), or leaves it. `ring`: it came by the keyboard.
     pub fn focus(&mut self, on: bool, ring: bool, engine: &mut Engine) {
-        let seats = self.seats();
+        let seats = self.items();
         // The stop: what had the focus last, else the first item that can be used, else the first.
         let free = || seats.iter().position(|(_, _, off)| !off).unwrap_or(0);
         let to = self.stop.filter(|i| *i < seats.len()).unwrap_or_else(free);
@@ -659,8 +671,9 @@ impl GlassButtonGroup {
         }
     }
 
-    /// Each item's box, the glass it lies in (what is loose in a group of groups: none), and whether it is disabled.
-    fn seats(&self) -> Vec<(Rect, Option<Id>, bool)> {
+    /// Each item's box at rest, the glass it lies in (what is loose in a group of groups: none), and whether it is
+    /// disabled, in the order the arrow keys go through them.
+    pub fn items(&self) -> Vec<(Rect, Option<Id>, bool)> {
         let mut all = Vec::new();
         self.body.items(self.rect(), self.now, false, &mut all);
         let id = |b: &Body| (!b.spaces()).then_some(b.id);
@@ -669,7 +682,7 @@ impl GlassButtonGroup {
 
     /// The item at a point of the page. (A disabled one lets the pointer through.)
     fn hit(&self, at: [f64; 2], engine: &Engine) -> Option<usize> {
-        self.seats().iter().position(|(r, id, off)| {
+        self.items().iter().position(|(r, id, off)| {
             let carry = match id {
                 Some(id) => engine.views.get(id).map(View::carry),
                 None => Some(Matrix::ONE),
@@ -790,7 +803,7 @@ impl Component for GlassButtonGroup {
                 engine.up();
             }
             Event::Key { key, down, .. } => {
-                let (Some(at), seats) = (self.focused, self.seats()) else {
+                let (Some(at), seats) = (self.focused, self.items()) else {
                     return false;
                 };
                 if let Some(to) = self.travel(key, seats.len()).filter(|_| down) {
@@ -829,7 +842,7 @@ impl Component for GlassButtonGroup {
             self.follow.get_or_insert_default();
         }
         self.body
-            .put(self.rect(), self.now, self.page, &self.over, engine);
+            .put(self.rect(), self.now, false, self.page, &self.over, engine);
         moving | self.follow(tick.dt, engine)
     }
 

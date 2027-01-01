@@ -56,6 +56,9 @@ pub struct View {
     pub light_of: Option<Id>,
     /// Its host takes no presses (`:disabled`): it neither swells nor lights up, and is not pulled.
     pub disabled: bool,
+    /// Its host is disabled in words of its own (`data-disabled`: a whole toolbar), not as a button is: it swells under
+    /// the pointer and a press as ever, but it is neither lit nor pulled.
+    pub dull: bool,
     /// How much of a press's flash it takes. `None`: all of it, or [`Make::flash`] for a surface that works out its own lens.
     pub share: Option<f64>,
     /// A choice pressed in it (a row of a list) lights it up around the choice. False: its owner brings that light itself.
@@ -119,6 +122,7 @@ impl View {
             cut: None,
             light_of: None,
             disabled: false,
+            dull: false,
             share: None,
             choices: true,
             stretched: None,
@@ -392,6 +396,9 @@ impl Engine {
         if v.make.swell {
             v.layer.pressed = true;
         }
+        if v.dull {
+            return;
+        }
         if v.pull && !still && choice.is_none() {
             v.pulled.hold(at, v.home(&host), [host.w, host.h]);
             v.layer.held = true;
@@ -507,10 +514,11 @@ impl Engine {
             v.light.at = [v.lens.as_ref().map_or(0.0, |m| m.body_x), 0.0];
         }
         v.light.key = down;
-        if down && v.make.swell && !v.disabled {
+        let flashes = down && !v.disabled && !v.dull;
+        if flashes && v.make.swell {
             v.strike(None, None, false, false);
         }
-        v.flash.key = down && !v.disabled;
+        v.flash.key = flashes;
     }
 
     /// Goes on by one frame, at `now` seconds; true while anything still moves.
@@ -627,6 +635,7 @@ impl Engine {
                 && (v.through || over == Some(*id))
                 && v.light_of.is_none()
                 && !v.disabled
+                && !v.dull
             {
                 running |= v.light.press_at(at, m);
             }

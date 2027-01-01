@@ -1118,7 +1118,8 @@ impl Painter {
                 let (was, next, pic) = (a.was.view.clone(), a.next.view.clone(), a.pic.clone());
                 let to = level(&pic, 0);
                 self.step(Tool::Mixed, FORMAT, to, [&was, &next], told);
-                self.levels(&pic, levels);
+                // (The glass may have another size by now than when these were taken.)
+                self.levels(&pic, pic.texture.mip_level_count());
             }
         }
         (stale, waits)

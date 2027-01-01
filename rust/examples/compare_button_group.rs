@@ -17,7 +17,7 @@ use liquid_glass::components::button_group::{
 };
 use liquid_glass::components::{Component, Event, Tick};
 use liquid_glass::engine::{Engine, Id};
-use liquid_glass::scene::{Item, Scene};
+use liquid_glass::scene::{Group, Item, Owner, PictureId, Scene};
 use liquid_glass::spring::Tempo;
 use liquid_glass::swap::Shown;
 use replay::{Given, Part, Pictures};
@@ -29,6 +29,8 @@ struct One {
     items: Vec<(Id, usize)>,
     /// The labels the first item may take, for the scene where it changes.
     texts: Vec<Shown>,
+    /// What stands for an item's box.
+    mark: PictureId,
 }
 
 struct Builder<'a, 'b> {
@@ -132,11 +134,13 @@ fn build(given: &Given, pictures: &mut Pictures) -> (Box<dyn Part>, usize) {
     group.wraps = t["loop"] != false;
     group.tempo = (t["tempo"] == "quick").then_some(Tempo::Quick);
     let (items, texts, hosts) = (b.items, b.texts, b.hosts);
+    let mark = pictures.id("item");
     (
         Box::new(One {
             group,
             items,
             texts,
+            mark,
         }),
         hosts,
     )
@@ -151,6 +155,20 @@ impl Component for One {
     }
     fn paint(&self, engine: &Engine, scene: &mut Scene) {
         self.group.paint(engine, scene);
+        // (Where each item is, its padding included: the browser says so too.)
+        for (at, id, off) in self.group.items() {
+            let Some(view) = id.and_then(|id| engine.views.get(&id)) else {
+                continue;
+            };
+            let carried = Group {
+                matrix: view.carry(),
+                opacity: if off { 0.4 } else { 1.0 },
+                ..Group::default()
+            };
+            scene.within(Owner::Host(id.unwrap_or(0)), |s| {
+                s.group(carried, |s| s.items.push(Item::Picture(self.mark, at)));
+            });
+        }
     }
 }
 
