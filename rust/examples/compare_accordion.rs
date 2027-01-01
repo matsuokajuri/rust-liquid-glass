@@ -286,7 +286,9 @@ fn replay(trace: &Trace, path: &str, show: bool) {
     // The pointer has been on the page for a while, in its corner.
     it.event(&Event::Move([5.0; 2]), &mut engine);
     for i in (1..200).rev() {
-        let now = (start - f64::from(i) * 11.0) / 1000.0;
+        // (The page had been there for longer than AROUND_WAIT, which a picture of the surroundings waits at most.)
+        let before = if i < 20 { 0.0 } else { 2000.0 };
+        let now = (start - before - f64::from(i) * 11.0) / 1000.0;
         let moving = engine.frame_with(now, &mut [&mut it]);
         // (As long as a picture of the surroundings takes to come and to fade in.)
         if let Some(shots) = shots.as_mut().filter(|_| i < 120) {

@@ -155,6 +155,12 @@ impl Shots {
                 }
             }
         } else if self.bare {
+            // (The stage shows its icons with an opacity of 0: no picture of the page waits for them.)
+            for i in &mut scene.items {
+                if let Item::Open(g) = i {
+                    g.svg = None;
+                }
+            }
             scene.items.retain(|i| {
                 !matches!(
                     i,
