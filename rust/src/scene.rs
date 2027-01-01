@@ -41,6 +41,12 @@ impl Rect {
     pub fn middle(&self) -> [f64; 2] {
         [self.x + self.w / 2.0, self.y + self.h / 2.0]
     }
+    pub fn right(&self) -> f64 {
+        self.x + self.w
+    }
+    pub fn bottom(&self) -> f64 {
+        self.y + self.h
+    }
     pub fn has(&self, [x, y]: [f64; 2]) -> bool {
         x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
     }
@@ -157,6 +163,9 @@ pub struct Group {
     pub blur: f64,
     pub brightness: f64,
     pub saturate: f64,
+    /// `drop-shadow(0 0 … rgb(255 255 255 / …))`: a white bloom under what is in the group, blurred by this deviation
+    /// (the group's own px), this opaque.
+    pub bloom: Option<[f64; 2]>,
     /// Nothing shows outside it. In the group's own px.
     pub clip: Option<(Rect, Corners)>,
     /// `clip-path: path()`, in the group's own px.
@@ -173,6 +182,7 @@ impl Default for Group {
             blur: 0.0,
             brightness: 1.0,
             saturate: 1.0,
+            bloom: None,
             clip: None,
             path: None,
             mask: Vec::new(),

@@ -511,6 +511,7 @@ impl Engine {
             return;
         };
         p.host = v.host;
+        p.settle(v.stretch, self.window, self.dpr);
         let shape = p.measure(v.stretch);
         if let Some(s) = &shape {
             self.carries.insert(id, p.carry(s, self.dpr));

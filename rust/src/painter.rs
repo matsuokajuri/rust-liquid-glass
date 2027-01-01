@@ -456,7 +456,12 @@ fn fitted(r: &Rect, corners: [f64; 4]) -> [f64; 4] {
 /// A group that is painted by itself first, and then put on the page.
 fn stands_alone(g: &Group, page: bool) -> bool {
     !g.mask.is_empty()
-        || page && (g.opacity < 1.0 || g.blur > 0.0 || g.brightness != 1.0 || g.saturate != 1.0)
+        || page
+            && (g.opacity < 1.0
+                || g.blur > 0.0
+                || g.brightness != 1.0
+                || g.saturate != 1.0
+                || g.bloom.is_some())
 }
 
 /// Where a glass's canvas is on the page, in the page's CSS px.
@@ -1439,7 +1444,9 @@ impl Painter {
         }
         // Painted by itself, as large as what is in it shows.
         let sigma = if w.page { g.blur * grown(&matrix) } else { 0.0 };
-        let spill = (3.0 * sigma).ceil() + 1.0;
+        let bloom = g.bloom.filter(|b| w.page && b[0] > 0.0 && b[1] > 0.0);
+        let glow = bloom.map_or(0.0, |b| b[0] * grown(&matrix));
+        let spill = (3.0 * (sigma + glow)).ceil() + 1.0;
         let wide = clipped.room;
         let wide = [
             wide[0] - spill,
@@ -1474,6 +1481,22 @@ impl Painter {
         };
         self.walk(inside, w, at, &mut inner);
         self.flush(&mut inner, true);
+        if let Some([_, alpha]) = bloom {
+            let middle = [
+                (room[0] + room[2]) / 2.0 - origin[0],
+                (room[1] + room[3]) / 2.0 - origin[1],
+            ];
+            let glow = (glow * glow + sigma * sigma).sqrt();
+            let (soft, at) = self.soften(tex.clone(), origin, middle, glow, false);
+            let r = Rect::new(at[0], at[1], at[2] - at[0], at[3] - at[1]);
+            let at = Place {
+                matrix: Matrix::ONE,
+                ..clipped
+            };
+            let color = premultiplied([1.0, 1.0, 1.0, alpha * g.opacity], place.opacity);
+            let it = self.shape(4, &r, [0.0; 4], color, [0.0, 1.0, 0.0, 0.0], [0.0; 2]);
+            self.put(it, &around(&at.matrix, &r), &at, layer, Some(&soft.view));
+        }
         let (mut tex, mut covers) = (tex, inner.room());
         if sigma > 0.0 {
             let middle = [
@@ -1781,7 +1804,7 @@ impl Painter {
                     i = end + 1;
                     let Some(mut r) = found else { continue };
                     let spill = if w.page {
-                        3.0 * g.blur * grown(&inner)
+                        3.0 * (g.blur + g.bloom.map_or(0.0, |b| b[0])) * grown(&inner)
                     } else {
                         0.0
                     };
