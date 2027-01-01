@@ -84,7 +84,8 @@ impl Transition {
     }
 
     pub fn moving(&self, now: f64) -> bool {
-        self.from != self.to && now < self.since + self.time
+        // (Less a hair: a sum of times in seconds carries noise that the browser's ms do not.)
+        self.from != self.to && now < self.since + self.time - 1e-7
     }
 
     pub fn value(&self, now: f64) -> f64 {

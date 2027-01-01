@@ -66,8 +66,9 @@ pub struct Setup {
     pub blur: f64,
     /// Glass of your own in place of the accordion's ([`glass`]); `tint` and `blur` are then yours to set in it.
     pub glass: Option<Make>,
-    /// The glass of the controls around it, which are the kit's buttons (GlassSurfaceProvider).
-    pub surface: Surface,
+    /// Which glass it is all made of (GlassSurfaceProvider). `None`, nobody says: the items are clear glass of their own,
+    /// and the controls the buttons' [`Surface::Hybrid`].
+    pub surface: Option<Surface>,
     pub dark: bool,
     /// The colour of the page under it.
     pub behind: Rgb,
@@ -86,7 +87,7 @@ impl Default for Setup {
             tint: None,
             blur: BLUR,
             glass: None,
-            surface: Surface::Hybrid,
+            surface: None,
             dark: false,
             behind: [1.0; 3],
             icons: Icons::default(),
@@ -157,6 +158,8 @@ const HAZE: f64 = 2.0;
 /// A control: its size, and how far past it a press still counts.
 const DISC: f64 = 36.0;
 const REACH: f64 = 4.0;
+/// What is disabled is this clear.
+const OFF: f64 = 0.4;
 const ICON: f64 = 20.0;
 
 const RING: Rgba = hex(0x3291ff, 1.0);
@@ -220,11 +223,18 @@ const fn control_way(shown: bool) -> [Way; 2] {
 }
 
 /// The accordion's own glass: that of everything that opens over the page (Dialog's pane), with a hairline.
-/// `liquid`: the controls around it are clear glass, and its dark tint is theirs.
-pub fn glass(variant: Variant, dark: bool, liquid: bool, tint: Option<f64>, blur: f64) -> Make {
+/// `around`: see [`Setup::surface`]. Clear controls lend it their dark tint, and a face is drawn in place of its own.
+pub fn glass(
+    variant: Variant,
+    dark: bool,
+    around: Option<Surface>,
+    tint: Option<f64>,
+    blur: f64,
+) -> Make {
+    let liquid = around == Some(Surface::Liquid);
     let (grey, full) = if liquid { ([0.0; 3], TINT) } else { PANEL_DARK };
     Make {
-        surface: Surface::Liquid,
+        surface: around.unwrap_or(Surface::Liquid),
         tint: tint.unwrap_or(if dark { full } else { TINT }),
         blur,
         swell: false,
@@ -587,11 +597,7 @@ impl Accordion {
         self.knobs.push(knob);
         self.knobs
             .sort_by_key(|k| CONTROLS.iter().position(|c| *c == k.what));
-        let mut view = View::new(Make {
-            surface: self.setup.surface,
-            covers: self.setup.surface == Surface::Liquid,
-            ..Make::default()
-        });
+        let mut view = View::new(self.knob_make());
         view.pull = false;
         view.visible = true;
         engine.views.insert(id, view);
@@ -599,17 +605,21 @@ impl Accordion {
         self
     }
 
+    /// The glass of a control: a button's.
+    fn knob_make(&self) -> Make {
+        let surface = self.setup.surface.unwrap_or(Surface::Hybrid);
+        Make {
+            surface,
+            covers: surface == Surface::Liquid,
+            ..Make::default()
+        }
+    }
+
     fn make(&self) -> Make {
         let s = &self.setup;
-        s.glass.clone().unwrap_or_else(|| {
-            glass(
-                s.variant,
-                s.dark,
-                s.surface == Surface::Liquid,
-                s.tint,
-                s.blur.max(0.0),
-            )
-        })
+        s.glass
+            .clone()
+            .unwrap_or_else(|| glass(s.variant, s.dark, s.surface, s.tint, s.blur.max(0.0)))
     }
 
     /// The items, in order. One that was there before goes on as it is; a new one is where it rests.
@@ -646,8 +656,7 @@ impl Accordion {
         self.settle(engine);
         for knob in &self.knobs {
             if let Some(v) = engine.views.get_mut(&knob.id) {
-                v.make.surface = self.setup.surface;
-                v.make.covers = self.setup.surface == Surface::Liquid;
+                v.make = self.knob_make();
             }
         }
     }
@@ -909,7 +918,12 @@ impl Accordion {
                         at,
                         corners,
                         label: Rect::new(at.x, at.y, self.label_width(i), PILL),
-                        label_opacity: label,
+                        // (Disabled, it is not faded but only hidden, once it would have been.)
+                        label_opacity: match self.off(i) {
+                            true if s.open && !s.label.moving(self.now) => 0.0,
+                            true => OFF,
+                            false => label,
+                        },
                         label_scale: if self.calm { 1.0 } else { 0.9 + 0.1 * label },
                         panel: Rect::new(at.x, at.y, w, h),
                         there: s.there,
@@ -927,7 +941,7 @@ impl Accordion {
                     at,
                     corners,
                     label: inside,
-                    label_opacity: 1.0,
+                    label_opacity: if self.off(i) { OFF } else { 1.0 },
                     label_scale: 1.0,
                     turned: 180.0 * label,
                     panel: Rect::new(inside.x, inside.y + inside.h, w, self.panel_height(i)[0]),
@@ -992,6 +1006,7 @@ impl Accordion {
                 v.host = Some(Host::of(k.place(), [DISC; 4], surface));
                 // (Its glass is drawn for the size it is laid out at, and scaled with what holds it.)
                 v.wide = Some(DISC * self.control_look(k.what).map_or(1.0, |[_, scale]| scale));
+                v.disabled = !self.usable(k.what);
             }
         }
     }
@@ -1475,10 +1490,6 @@ impl Accordion {
         self.ring && self.focus == Some(what)
     }
 
-    fn dim(&self, i: usize) -> f64 {
-        if self.off(i) { 0.4 } else { 1.0 }
-    }
-
     /// What a pill shows is cut to its shape while it grows: its label, and the card's content.
     fn paint_pill(&self, i: usize, look: &Look, scene: &mut Scene) {
         let (e, s) = (&self.entries[i], &self.states[i]);
@@ -1492,7 +1503,7 @@ impl Accordion {
             if look.label_opacity > 0.0 {
                 let how = Group {
                     matrix: Matrix::about([l.x, l.y + l.h / 2.0], [look.label_scale; 2], [0.0; 2]),
-                    opacity: look.label_opacity * self.dim(i),
+                    opacity: look.label_opacity,
                     ..Group::default()
                 };
                 scene.group(how, |scene| {
@@ -1534,7 +1545,7 @@ impl Accordion {
             .pointer
             .is_some_and(|at| self.hit(at) == Some(Focus::Label(e.id)));
         let how = Group {
-            opacity: self.dim(i),
+            opacity: look.label_opacity,
             ..Group::default()
         };
         scene.group(how, |scene| {
@@ -1588,7 +1599,7 @@ impl Accordion {
         let on = self.usable(k.what);
         let how = Group {
             matrix: Matrix::about(at.middle(), [scale; 2], [0.0; 2]),
-            opacity: fade * if on { 1.0 } else { 0.4 },
+            opacity: fade * if on { 1.0 } else { OFF },
             ..Group::default()
         };
         scene.group(how, |scene| {

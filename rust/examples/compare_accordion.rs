@@ -87,6 +87,11 @@ fn number(v: &Value) -> f64 {
     s[..to].parse().unwrap_or(0.0)
 }
 
+/// A `scale`: none is 1.
+fn part(v: &Value) -> f64 {
+    if v == "none" { 1.0 } else { number(v) }
+}
+
 fn key(name: &str) -> Option<Key> {
     Some(match name {
         "Enter" => Key::Enter,
@@ -195,7 +200,8 @@ fn replay(trace: &Trace, path: &str, show: bool) {
                 label: words(if tiles {
                     [200.0, at.h - 20.0]
                 } else {
-                    [at.w - 86.0, 24.0]
+                    // (An open one's label is hidden, and smaller.)
+                    [at.w / part(&labels[i]["scale"]) - 86.0, 24.0]
                 }),
                 content: words(if tiles {
                     [w, h - 10.0]
@@ -214,7 +220,7 @@ fn replay(trace: &Trace, path: &str, show: bool) {
     let behind = log
         .iter()
         .zip(&trace.owner)
-        .find(|(l, o)| l[1] == "draw" && o.is_some_and(|o| ids.contains(&o)))
+        .find(|(l, o)| l[1] == "draw" && o.is_some())
         .map_or([0.0; 3], |(l, _)| {
             [0, 1, 2].map(|i| n(&l[5]["uSurface"][i]))
         });
@@ -241,9 +247,10 @@ fn replay(trace: &Trace, path: &str, show: bool) {
         tint: opts["tint"].as_f64(),
         blur: opts["blur"].as_f64().unwrap_or(Setup::default().blur),
         surface: match opts["surface"].as_str() {
-            Some("liquid") => Surface::Liquid,
-            Some("frosted") => Surface::Frosted,
-            _ => Surface::Hybrid,
+            Some("liquid") => Some(Surface::Liquid),
+            Some("frosted") => Some(Surface::Frosted),
+            Some("hybrid") => Some(Surface::Hybrid),
+            _ => None,
         },
         ..Setup::default()
     };
@@ -293,6 +300,7 @@ fn replay(trace: &Trace, path: &str, show: bool) {
         ..Styles::default()
     };
     let (mut theirs, mut frame, mut lost) = (Said::new(), -1.0, 0);
+    let mut pointer = [5.0; 2];
     for (at, (l, owner)) in log.iter().zip(&trace.owner).enumerate() {
         let (ms, kind) = (n(&l[0]), l[1].as_str().unwrap_or(""));
         if matches!(kind, "tick" | "draw" | "copy" | "shown") && ms != frame {
@@ -321,7 +329,14 @@ fn replay(trace: &Trace, path: &str, show: bool) {
             _ => None,
         };
         if let Some(event) = event {
+            if let Event::Move(at) | Event::Down(at) | Event::Up(at) = event {
+                pointer = at;
+            }
             it.event(&event, &mut engine);
+        }
+        if kind == "pointerleave" && at == pointer {
+            // What lay under a pointer at rest has gone: the browser looks again when it likes.
+            it.event(&Event::Move(at), &mut engine);
         }
         match kind {
             "draw" => {
@@ -431,7 +446,12 @@ fn compare(it: &Accordion, theirs: &Said, tiles: bool, ms: f64, styles: &mut Sty
                     ms,
                     &format!("label {i}"),
                     "label fades",
-                    number(&v["opacity"]),
+                    // (Out of sight it may be as opaque as it likes.)
+                    if v["visibility"] == "hidden" {
+                        0.0
+                    } else {
+                        number(&v["opacity"])
+                    },
                     look.label_opacity,
                 );
             }
@@ -483,12 +503,7 @@ fn compare(it: &Accordion, theirs: &Said, tiles: bool, ms: f64, styles: &mut Sty
         {
             let what = format!("control {i}");
             styles.same(ms, &what, "control fades", number(&v["opacity"]), fade);
-            let theirs = if v["scale"] == "none" {
-                1.0
-            } else {
-                number(&v["scale"])
-            };
-            styles.same(ms, &what, "control grows", theirs, scale);
+            styles.same(ms, &what, "control grows", part(&v["scale"]), scale);
         }
     }
 }
