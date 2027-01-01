@@ -1,5 +1,6 @@
-//! 按下去的那些事：一团光亮起来又散开（GLOW），玻璃里透出的光（LIGHT），按住往外拖时像果冻一样跟着（PULL）。
-//! 逐行照搬 liquid-glass 的 engine.ts。
+//! What a press does: a light that comes up where it lands and spreads (GLOW), the light from
+//! within while it is held (LIGHT), and the glass coming after the pointer like gel (PULL).
+//! Line by line from engine.ts of the original.
 
 use std::f64::consts::TAU;
 
@@ -9,7 +10,7 @@ use super::spring::{
 use super::surface::luminance;
 use super::view::{Glowing, Halo, Lens};
 
-/// 按钮被按的一下：光从按的地方亮起，铺开，松手慢慢散。
+/// The flash of a press: it comes up where the press landed, spreads, and fades once let go.
 #[derive(Clone, Debug, Default)]
 pub struct Flash {
     pub glow: Spring,
@@ -19,26 +20,27 @@ pub struct Flash {
     level: f64,
     small: f64,
     height: f64,
-    /// 按着没松。
+    /// A pointer holds it, or a key.
     pub held: bool,
+    pub key: bool,
     choice: bool,
     halo: bool,
     brief: bool,
 }
 
-/// 怎么亮。
+/// How to light it.
 #[derive(Clone, Copy, Debug)]
 pub struct Strike {
-    /// 按在哪：离玻璃正中多远。
+    /// Where the press landed, from the middle of the glass.
     pub at: [f64; 2],
-    /// 玻璃现在看上去多大。
+    /// The size of the glass as it shows now.
     pub shown: [f64; 2],
-    /// 按的那个东西多大（菜单里是那一行）。
+    /// The size of what is pressed (in a menu: the row).
     pub on: [f64; 2],
     pub choice: bool,
     pub halo: bool,
     pub brief: bool,
-    /// 亮到几成。
+    /// How much of a press it is worth (`flash` of a view).
     pub share: f64,
 }
 
@@ -75,7 +77,7 @@ impl Flash {
             return changed;
         }
         let holding = self.hold > 0.0;
-        let lit = self.held || holding;
+        let lit = self.held || self.key || holding;
         self.hold = (self.hold - dt).max(0.0);
         let t = self.tune();
         let speed = if lit { t.rise_speed } else { t.fade_speed };
@@ -86,7 +88,7 @@ impl Flash {
         holding || a || (b && self.glow.x > 0.004)
     }
 
-    /// 画出来的光；玻璃自己放大了 `grow` 倍。
+    /// The light as the lens takes it. The canvas is scaled with the host by `grow`: divided back out.
     pub fn shown(&self, grow: f64) -> Option<Glowing> {
         if self.glow.x <= 0.004 {
             return None;
@@ -110,22 +112,23 @@ impl Flash {
     }
 }
 
-/// 按住时玻璃里透出的光。
+/// The light from within while the glass is held.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Lit {
     pub glow: Spring,
-    /// 光在哪：离玻璃正中多远。
+    /// Where the light is, from the middle of the lens.
     pub at: [f64; 2],
     pub press: bool,
     pub key: bool,
-    /// 按在融出去的那一团上。
+    /// The press landed on the second body (`Blob`): the light takes its size from it.
     pub on_blob: bool,
-    /// 上一帧画的时候玻璃的正中在窗口里的哪儿。
+    /// Where the middle of the lens was in the window when it was last drawn.
     pub home: [f64; 2],
 }
 
 impl Lit {
-    /// 鼠标按在玻璃上（或者玻璃来到按着的鼠标底下）：光从那儿亮起，不跟着鼠标走。
+    /// The press is on the glass (or the glass has come under a held pointer): the light comes up
+    /// there and does not follow the pointer.
     pub fn press_at(&mut self, at: [f64; 2], m: &Lens) -> bool {
         let off = [at[0] - m.screen[0], at[1] - m.screen[1]];
         let on_body = (off[0] - m.body_x).abs() <= m.hx && off[1].abs() <= m.hy;
@@ -155,7 +158,7 @@ impl Lit {
         self.glow.step(target, t, dt)
     }
 
-    /// 在哪、多大、多亮。
+    /// Where, how large and how white it is.
     pub fn shown(&self, m: &Lens) -> Option<[f64; 4]> {
         let shine = if m.pointer_light {
             unit(self.glow.x)
@@ -176,7 +179,7 @@ impl Lit {
     }
 }
 
-/// 按住拖出去：玻璃跟着挪一点，顺着走的方向拉长。
+/// Held and dragged away, the glass comes a little way and stretches along the pull.
 #[derive(Clone, Debug, Default)]
 pub struct Pulled {
     pub x: Spring,
@@ -194,7 +197,7 @@ struct By {
     size: f64,
 }
 
-/// 拉成了什么样：挪多少、横竖各放大多少。
+/// What the pull makes of the glass: how far it is from its rest and how it is stretched each way.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stretch {
     pub x: f64,
@@ -219,7 +222,7 @@ impl Pulled {
         self.by.is_some()
     }
 
-    /// 在 `at` 按住；`home` 是玻璃不动时的正中，`size` 是它的宽高。
+    /// Held at `at`; `home` is the middle of the glass at rest, `size` its width and height.
     pub fn hold(&mut self, at: [f64; 2], home: [f64; 2], size: [f64; 2]) {
         self.by = Some(By {
             from: at,
