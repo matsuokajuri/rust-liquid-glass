@@ -2,6 +2,10 @@
 //! from a font of the system, with `swash`. It sets one plain line, without kerning: an application has its own text.
 #![allow(dead_code)]
 
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use liquid_glass::components::field::Write;
 use liquid_glass::painter::Painter;
 use liquid_glass::scene::{PictureId, Rect, Words};
 use swash::scale::{Render, ScaleContext, Source};
@@ -128,6 +132,62 @@ impl Letters {
         }
     }
 
+    /// Draws whatever is typed: a picture a character, blanks too, each beginning where the caret stands before it.
+    pub fn write(&mut self, painter: &mut Painter, px: f32, bold: bool) -> Write {
+        let (file, offset, key) = &self.fonts[usize::from(bold)];
+        let font = FontRef {
+            data: file,
+            offset: *offset,
+            key: *key,
+        };
+        let size = px * self.dpr;
+        let metrics = font.metrics(&[]).scale(size);
+        let advances = font.glyph_metrics(&[]).scale(size);
+        let charmap = font.charmap();
+        let mut scaler = self.context.builder(font).size(size).hint(false).build();
+        let all: BTreeMap<char, (PictureId, [f32; 3], f32)> = (' '..='~')
+            .chain('\u{a0}'..='ÿ')
+            .chain(['–', '—', '…'])
+            .map(|c| {
+                let glyph = charmap.map(c);
+                let drawn = Render::new(&[Source::Outline])
+                    .format(Format::Alpha)
+                    .render(&mut scaler, glyph);
+                let at = drawn.as_ref().map(|i| i.placement).unwrap_or_default();
+                let before = at.left.max(0) as u32;
+                let [wide, tall] = [(before + at.width).max(1), at.height.max(1)];
+                let mut ink = [255, 255, 255, 0].repeat((wide * tall) as usize);
+                for (i, a) in drawn.iter().flat_map(|i| &i.data).enumerate() {
+                    let i = i as u32;
+                    let to = i / at.width * wide + before + i % at.width;
+                    ink[to as usize * 4 + 3] = *a;
+                }
+                let top = metrics.ascent.round() - at.top as f32;
+                let picture = painter.picture([wide, tall], &ink);
+                let seen = [top, wide as f32, tall as f32];
+                (c, (picture, seen, advances.advance_width(glyph)))
+            })
+            .collect();
+        let (dpr, tall) = (
+            self.dpr,
+            (metrics.ascent + metrics.descent).round() / self.dpr,
+        );
+        Rc::new(move |text| {
+            let (mut x, mut letters) = (0.0_f32, Vec::new());
+            for c in text.chars() {
+                let (picture, seen, wide) = all[if all.contains_key(&c) { &c } else { &'?' }];
+                let [y, w, h] = seen.map(|v| f64::from(v / dpr));
+                letters.push((picture, Rect::new(f64::from(x.round() / dpr), y, w, h)));
+                x += wide;
+            }
+            Words {
+                size: [f64::from(x / dpr), f64::from(tall)],
+                letters,
+                says: text.to_owned(),
+            }
+        })
+    }
+
     /// An icon of lines in a box of 24 by 24, `size` CSS px large, 1.5 wide as icons usually are.
     pub fn icon(
         &self,
@@ -228,6 +288,63 @@ pub mod icons {
             [16.0, 15.0],
             [18.5, 16.8],
             [19.5, 20.0],
+        ],
+    ];
+    pub const FILE: Lines = &[
+        &[
+            [14.0, 3.5],
+            [6.0, 3.5],
+            [6.0, 20.5],
+            [18.5, 20.5],
+            [18.5, 8.0],
+            [14.0, 3.5],
+        ],
+        &[[14.0, 3.5], [14.0, 8.0], [18.5, 8.0]],
+    ];
+    pub const COPY: Lines = &[
+        &[
+            [8.5, 8.5],
+            [20.0, 8.5],
+            [20.0, 20.0],
+            [8.5, 20.0],
+            [8.5, 8.5],
+        ],
+        &[
+            [15.5, 8.5],
+            [15.5, 4.0],
+            [4.0, 4.0],
+            [4.0, 15.5],
+            [8.5, 15.5],
+        ],
+    ];
+    pub const APPS: Lines = &[
+        &[
+            [4.0, 4.0],
+            [10.0, 4.0],
+            [10.0, 10.0],
+            [4.0, 10.0],
+            [4.0, 4.0],
+        ],
+        &[
+            [14.0, 4.0],
+            [20.0, 4.0],
+            [20.0, 10.0],
+            [14.0, 10.0],
+            [14.0, 4.0],
+        ],
+        &[
+            [4.0, 14.0],
+            [10.0, 14.0],
+            [10.0, 20.0],
+            [4.0, 20.0],
+            [4.0, 14.0],
+        ],
+        &[
+            [14.0, 14.0],
+            [20.0, 14.0],
+            [20.0, 20.0],
+            [14.0, 20.0],
+            [14.0, 14.0],
         ],
     ];
 }

@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use letters::{Letters, icons};
+use liquid_glass::components::field::Write;
 use liquid_glass::components::tabs::{GlassTabs, TabOption, TabsSize};
 use liquid_glass::components::{Component, Event, Key};
 use liquid_glass::engine::{Engine, Id};
@@ -127,6 +128,10 @@ impl Kit<'_> {
         [0.25, 0.5, 0.75]
             .map(|from| self.letters.words_from(self.painter, text, px, bold, from))
             .to_vec()
+    }
+    /// Draws whatever is typed, in the same faces.
+    pub fn write(&mut self, px: f32, bold: bool) -> Write {
+        self.letters.write(self.painter, px, bold)
     }
     /// An icon of [`icons`] as something that is shown like text, and as a picture.
     pub fn icon(&mut self, says: &str, size: f64, lines: icons::Lines) -> Words {

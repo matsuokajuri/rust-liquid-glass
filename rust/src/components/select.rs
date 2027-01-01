@@ -651,6 +651,11 @@ impl Component for GlassSelect {
         false
     }
 
+    fn waits(&self) -> bool {
+        // (The caret blinks.)
+        self.find.is_some() && self.is_open()
+    }
+
     fn paint(&self, engine: &Engine, scene: &mut Scene) {
         let k = self.opener.carry(engine);
         let ink = self.opener.ink(engine);

@@ -429,13 +429,8 @@ impl Opener {
         };
         let k = self.carry(engine);
         let shown = p.panel.map_or(sheet, |p| p.at);
-        // (A surface over its control is laid out on whole px and then moved there by a `transform`, by any part of a
-        // px: what is in it stands on the grid from there.)
-        let over = p
-            .panel
-            .and_then(|p| p.spot)
-            .is_some_and(|s| s.over.is_some());
-        let part = if over { sheet.y - sheet.y.floor() } else { 0.0 };
+        // (What is in a surface over its control stands on the grid from where that is laid out.)
+        let part = p.transform(&sheet);
         let moved = Group {
             matrix: Matrix::shift(0.0, part),
             ..Group::default()
@@ -451,7 +446,7 @@ impl Opener {
                     }
                     scene.glass(self.panel);
                     let at = Rect::new(sheet.x + list.x, sheet.y + list.y, list.w, list.h);
-                    ride(scene, &k, at, |scene| inside(scene, [at.x, at.y]));
+                    ride(scene, &k, at, inside);
                 });
             });
         });
@@ -509,12 +504,20 @@ fn cast(
 }
 
 /// The list rides its glass: moved, zoomed about its middle, cut to the glass, out of focus and lit.
-fn ride(scene: &mut Scene, k: &Carry, at: Rect, inside: impl FnOnce(&mut Scene)) {
+fn ride(scene: &mut Scene, k: &Carry, mut at: Rect, inside: impl FnOnce(&mut Scene, [f64; 2])) {
     let out = fixed(k.out, 3);
     if out <= 0.0 {
         return;
     }
     let [zx, zy] = k.zoom.map(|z| fixed(z, 4));
+    // (What is scaled is so from a whole px: the browser drops the rest.)
+    let whole = |v: f64| (v + 0.5 + 1e-6).floor();
+    if zx != 1.0 {
+        at.x = whole(at.x);
+    }
+    if zy != 1.0 {
+        at.y = whole(at.y);
+    }
     let [x, y] = k.ride.map(|v| fixed(v, 2));
     let matrix = Matrix::about(at.middle(), [zx, zy], [x, y]);
     let clip = k.clip.map(|c| {
@@ -538,7 +541,9 @@ fn ride(scene: &mut Scene, k: &Carry, at: Rect, inside: impl FnOnce(&mut Scene))
         bloom: light.map(|(_, b)| b),
         ..Group::default()
     };
-    scene.group(shown, |scene| scene.group(moved, inside));
+    scene.group(shown, |scene| {
+        scene.group(moved, |scene| inside(scene, [at.x, at.y]));
+    });
 }
 
 /// The label of a control: its pieces in a row in the middle of `at`. It sways with the glass, is lit by the press,

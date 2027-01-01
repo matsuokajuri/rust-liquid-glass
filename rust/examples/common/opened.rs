@@ -192,6 +192,7 @@ pub enum What {
 
 /// The list as it was at rest: its box, its rows, and what is written in it.
 struct AtRest {
+    sheet: Rect,
     list: Rect,
     rows: Vec<Rect>,
     /// What the recording calls a row.
@@ -217,6 +218,7 @@ impl AtRest {
         }
         let all = extra[rects].as_array().into_iter().flatten();
         let inner = |r: &&Value| r[0] == "DIV" && (r[1] == "" || r[1] == "listbox");
+        let sheet = all.clone().next().map(tagged).unwrap_or_default();
         let list = all.clone().find(inner).map(tagged).unwrap_or_default();
         let icons = all.filter(|r| r[0] == "svg").map(tagged).collect();
         let words = extra[words].as_array().into_iter().flatten();
@@ -234,6 +236,7 @@ impl AtRest {
         });
         let words = words.collect();
         Self {
+            sheet,
             list,
             row,
             words,
@@ -779,6 +782,19 @@ fn compare(
         filter(list, "blur", 0.0),
         filter(list, "brightness", 1.0),
     );
+    // (A list that is scaled is painted from a whole px, which is not in its box: `opener::ride`.)
+    let scaled = list["s"]
+        .as_str()
+        .is_some_and(|s| s.split(' ').next_back() != Some("1"));
+    let over = engine.popups.get(&opener.trigger);
+    let over = over.map_or(0.0, |(p, _)| p.transform(&stands));
+    let laid = stands.y - over + rest.list.y - rest.sheet.y;
+    let drop = if scaled {
+        (laid + 0.5 + 1e-6).floor() - laid
+    } else {
+        0.0
+    };
+    let dropped = |r: Rect| Rect::new(r.x, r.y + drop, r.w, r.h);
     let rows = part.rows();
     let name = |id: PictureId| pictures.names.get(id as usize).map_or("", |s| s.as_str());
     // (What is written in bold is the recording's too, by its first letter; a label of letters is as long as them all.)
@@ -843,6 +859,7 @@ fn compare(
             continue;
         }
         let now = rect(&t["b"]);
+        let now = if kind == "subitem" { now } else { dropped(now) };
         let row_clear = clear * o(t);
         let lit = scene.iter().find(|f| {
             f.what == What::Fill
@@ -901,7 +918,7 @@ fn compare(
         if list["b"].is_null() || rest.list.w == 0.0 {
             continue;
         }
-        let want = moved(*at, rest.list, rect(&list["b"]));
+        let want = moved(*at, rest.list, dropped(rect(&list["b"])));
         hold(parts, "text", &ours, want, clear * part.faint(s));
     }
     // (The cut of a list: `inset(top right bottom left round …)`, in its own px.)
@@ -923,7 +940,7 @@ fn compare(
                 .copied()
                 .unwrap_or(0.0)
         };
-        let now = rect(&list["b"]);
+        let now = dropped(rect(&list["b"]));
         let k: Vec<f64> = list["s"]
             .as_str()
             .unwrap_or("1")

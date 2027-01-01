@@ -514,8 +514,9 @@ impl Engine {
             let Some(v) = self.views.get_mut(id) else {
                 continue;
             };
-            (p.host, p.held) = (v.host, v.pulled.held());
+            (p.now, p.host, p.held) = (now, v.host, v.pulled.held());
             running |= p.step(dt, still);
+            waiting |= p.spells();
             v.pull = p.shut();
             if !v.pull {
                 v.pulled.let_go();

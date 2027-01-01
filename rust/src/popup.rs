@@ -256,8 +256,9 @@ pub struct Popup {
     pub slip: [f64; 2],
     /// `--glass-sway-…` as they were last written ([`nod_styles`]).
     nodded: Option<[f64; 3]>,
-    /// `data-glass-label=in`: seconds since the letters of a morphing control's label began to come back.
+    /// `data-glass-label=in`: when the letters of a morphing control's label began to come back, and what time it is.
     spelt: Option<f64>,
+    pub now: f64,
     still: bool,
     /// How many choices were made in the list.
     picks: u32,
@@ -337,6 +338,9 @@ pub fn lit(a: f64) -> Option<(f64, [f64; 2])> {
     })
 }
 
+/// Sixty letters have come back by then.
+const SPELLING: f64 = 1.0;
+
 /// `glass-char`: the opacity, the blur and the brightness of the letter at this place of a label that
 /// has been coming back for `t` seconds. `delay`: its `--glass-at`.
 pub fn letter(t: f64, place: usize, delay: f64, quick: bool) -> [f64; 3] {
@@ -348,11 +352,6 @@ pub fn letter(t: f64, place: usize, delay: f64, quick: bool) -> [f64; 3] {
     };
     let k = curve.at((t - place as f64 * 0.01) / long);
     [k, 10.0 * (1.0 - k), k]
-}
-
-/// How long the letters take, the last one of `count` with them.
-pub fn spelling(count: usize, delay: f64, quick: bool) -> f64 {
-    delay + count.saturating_sub(1) as f64 * 0.01 + if quick { 0.25 } else { 0.4 }
 }
 
 /// `--glass-in` of an item of a stretching list: how far it has come in, by its place in the queue
@@ -528,10 +527,9 @@ impl Popup {
             self.spelt = None;
             return false;
         }
-        self.spelt = self.spelt.map(|t| t + dt);
         if shut && self.not_shut {
             if self.morphs() {
-                self.spelt = Some(0.0);
+                self.spelt = Some(self.now);
             } else {
                 self.settle = SETTLE;
             }
@@ -892,6 +890,22 @@ impl Popup {
         }
         let morphing = self.advance(dt, snap);
         self.step_swell(dt, snap) || morphing
+    }
+
+    /// How far down a surface over its control is moved by a `transform`, by any part of a px. It is laid out at the
+    /// control's edge, on a whole one.
+    pub fn transform(&self, sheet: &Rect) -> f64 {
+        let over = self.panel.and_then(|p| p.spot).and_then(|s| s.over);
+        match (self.anchor, over) {
+            (Some(at), Some(_)) if self.side == Side::Top => sheet.bottom() - at.y.round(),
+            (Some(at), Some(_)) => sheet.y - at.bottom().round(),
+            _ => 0.0,
+        }
+    }
+
+    /// The letters of its label are on their way back, which needs frames though nothing of the glass moves any more.
+    pub fn spells(&self) -> bool {
+        self.spelt.is_some_and(|since| self.now < since + SPELLING)
     }
 
     /// Whether the two glasses are to be read again on this frame ([`Told`]).
@@ -1565,7 +1579,7 @@ impl Popup {
                 && self.panel.is_some()
                 && (self.wanted || self.rewind.is_some())
                 && self.reveal < shown,
-            spelt: self.spelt,
+            spelt: self.spelt.map(|since| self.now - since),
             still: self.still,
             ..Carry::default()
         };
