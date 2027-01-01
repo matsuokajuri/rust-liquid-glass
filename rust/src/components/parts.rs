@@ -60,6 +60,10 @@ pub(crate) fn scaled(v: &mut View, r: Rect, middle: [f64; 2], size: f64, corners
         corners: [corners; 4],
         surface: page,
     });
+    if (v.wide, v.tall) != (Some(r.w), Some(r.h)) {
+        // (A host that is resized is read again.)
+        v.read = v.read.wrapping_add(1);
+    }
     (v.wide, v.tall, v.size) = (Some(r.w), Some(r.h), size);
     v.visible = true;
 }

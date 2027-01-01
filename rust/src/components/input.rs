@@ -738,11 +738,15 @@ impl Component for GlassInput {
             view.make = make;
         }
         (view.pull, view.visible, view.disabled) = (false, true, self.disabled);
-        view.layer.drops = match (self.clearable, out) {
+        let drops = match (self.clearable, out) {
             (false, _) => Drops::None,
             (_, true) => Drops::Apart,
             _ => Drops::Merged,
         };
+        if std::mem::replace(&mut view.layer.drops, drops) != drops {
+            // (Its glass is read again as the droplet is told to go or to come back.)
+            view.read = view.read.wrapping_add(1);
+        }
         view.host = Some(Host::of(at, [super::button::PILL; 4], self.page));
         (view.wide, view.tall) = (Some(at.w), Some(at.h));
         moving
