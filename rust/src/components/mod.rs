@@ -6,6 +6,7 @@
 //! neighbours are worked out over all glass, and the caller asks for [`Component::paint`].
 
 pub mod gather;
+pub mod sweep;
 
 use crate::engine::Engine;
 use crate::scene::Scene;
