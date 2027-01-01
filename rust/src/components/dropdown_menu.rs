@@ -73,6 +73,9 @@ impl Component for GlassDropdownMenu {
     fn step(&mut self, tick: Tick, engine: &mut Engine) -> bool {
         self.menu.step(tick, engine)
     }
+    fn waits(&self) -> bool {
+        self.menu.waits()
+    }
     fn shape(&mut self, engine: &mut Engine) {
         self.menu.shape(engine);
     }

@@ -294,6 +294,12 @@ impl Opener {
         self.hover(engine);
     }
 
+    /// A press or its end is here. (The light goes by where the pointer moves alone.)
+    fn touched(&mut self, engine: &mut Engine, at: [f64; 2]) {
+        self.pointer = Some(at);
+        self.hover(engine);
+    }
+
     /// Whether the pointer is over the control, which also changes when something opens over it.
     pub fn hover(&mut self, engine: &mut Engine) {
         let over = self.pointer.is_some_and(|at| self.on_control(engine, at));
@@ -310,7 +316,7 @@ impl Opener {
     /// A press on the open surface, or on one that came out of it: the pointer has the say again.
     pub fn pointed(&mut self, engine: &mut Engine, at: [f64; 2]) {
         self.by_key = false;
-        self.moved(engine, Some(at));
+        self.touched(engine, at);
         if let Some((p, _)) = engine.popups.get_mut(&self.trigger) {
             p.by_key = false;
         }
@@ -335,7 +341,7 @@ impl Opener {
     /// The pointer is let go.
     pub fn up(&mut self, engine: &mut Engine, at: [f64; 2]) -> Turn {
         engine.up();
-        self.moved(engine, Some(at));
+        self.touched(engine, at);
         if std::mem::take(&mut self.waiting) && self.on_button(engine, at) {
             Turn::Open
         } else {

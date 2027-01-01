@@ -380,16 +380,19 @@ impl Component for GlassPopover {
             hover: Transition::at(0.0),
             scale: Transition::at(1.0),
         });
-        let mut moving = false;
         for (i, t) in self.touches.iter_mut().enumerate() {
             let on = f64::from(u8::from(over == Some(i)));
             t.hover.turn(on, last, tick.now, TURNS, CURVE);
             let held = self.pressed == Some(i) || self.held && self.focus == Some(i);
             let to = if held && !tick.still { PRESSED } else { 1.0 };
             t.scale.turn(to, last, tick.now, TURNS, CURVE);
-            moving |= t.hover.moving(tick.now) || t.scale.moving(tick.now);
         }
-        moving
+        false
+    }
+
+    fn waits(&self) -> bool {
+        let moves = |t: &Touch| t.hover.moving(self.now) || t.scale.moving(self.now);
+        self.touches.iter().any(moves)
     }
 
     fn paint(&self, engine: &Engine, scene: &mut Scene) {

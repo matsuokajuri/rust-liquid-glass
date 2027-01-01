@@ -505,6 +505,7 @@ pub fn run(
     let mut due: Option<f64> = None;
     let mut let_go = None;
     let mut undrawn = 0usize;
+    let mut glide = (f64::INFINITY, [0.0; 2], [0.0; 2]);
     for (i, l) in log.iter().enumerate() {
         let (ms, kind) = (n(&l[0]), l[1].as_str().unwrap_or(""));
         if !matches!(
@@ -527,6 +528,15 @@ pub fn run(
         }
         match kind {
             "tick" => {
+                // (That the pointer leaves the window is not written down: its next step, 22 ms on, lies outside.)
+                let (since, at, by) = glide;
+                let inside = |k: usize| (0.0..=engine.window[k]).contains(&(at[k] + by[k]));
+                if ms - since > 32.5 {
+                    glide.0 = f64::INFINITY;
+                    if !(inside(0) && inside(1)) {
+                        part.event(&Event::Gone, &mut engine);
+                    }
+                }
                 let moving = engine.frame_with(ms / 1000.0, &mut [part.as_mut()]);
                 let_go = None;
                 due = Some(ms);
@@ -544,6 +554,9 @@ pub fn run(
             }
             "pointermove" | "pointerdown" | "pointerup" => {
                 let at = [n(&l[2]), n(&l[3])];
+                if kind == "pointermove" {
+                    glide = (ms, at, [0, 1].map(|k| at[k] - glide.1[k]));
+                }
                 let event = match kind {
                     "pointermove" => Event::Move(at),
                     // (The press that is handed on once the real one is let go: glass-popup.tsx's own doing.)
@@ -612,7 +625,6 @@ pub fn run(
             }
             "count" => {
                 let (name, count) = (l[2].as_str().unwrap_or("").to_owned(), n(&l[3]) as usize);
-                theirs.retain(|k, _| k.0 != name || k.1 < count);
                 counts.insert(name, count);
             }
             _ => {}
@@ -650,7 +662,12 @@ fn compare(
     [rest, sub_rest]: &[AtRest; 2],
     pictures: &Pictures,
 ) {
-    let of = |name: &str, i: usize| theirs.get(&(name.to_owned(), i)).unwrap_or(&Value::Null);
+    // (A part that goes and comes back as it was is not written down again.)
+    let of = |name: &str, i: usize| {
+        let there = counts.get(name).is_none_or(|n| i < *n);
+        let t = theirs.get(&(name.to_owned(), i)).filter(|_| there);
+        t.unwrap_or(&Value::Null)
+    };
     let o = |v: &Value| v["o"].as_f64().unwrap_or(1.0);
     let opener = part.opener();
     let host = of("host", 0);
@@ -725,7 +742,17 @@ fn compare(
     let t = of("shadow", 0);
     if !t.is_null() {
         // (The one a list of shadows names first lies on top.)
-        let ours = scene.iter().rfind(|f| f.what == What::Shadow);
+        // (A submenu lies on its own.)
+        let cards = engine
+            .views
+            .range(SUBS..)
+            .filter_map(|(_, v)| v.host.as_ref());
+        let cards: Vec<Rect> = cards
+            .map(|h| Rect::new(h.x + 1.0, h.y + 1.0, h.w - 2.0, h.h - 2.0))
+            .collect();
+        let ours = scene
+            .iter()
+            .rfind(|f| f.what == What::Shadow && !cards.contains(&f.at));
         let full = t["h"]
             .as_str()
             .and_then(|h| alpha(&Value::from(h.split(')').next().unwrap_or(""))));
@@ -786,7 +813,10 @@ fn compare(
     // (The rows of a submenu count as rows of its menu too.)
     let count = |name: &str| counts.get(name).copied().unwrap_or(0);
     let inner = part.inner();
-    let own = count(rest.row) - count("subitem");
+    let inside: Vec<Rect> = (0..count("subitem"))
+        .map(|i| rect(&of("subitem", i)["b"]))
+        .collect();
+    let own = (0..count(rest.row)).filter(|i| !inside.contains(&rect(&of(rest.row, *i)["b"])));
     let sub = engine.views.get(&SUBS).and_then(|v| v.host.as_ref());
     let there = f64::from(u8::from(sub.is_some()));
     parts.hold(ms, "submenu there", count("sub") as f64, there, 0.0);
@@ -799,10 +829,12 @@ fn compare(
             BOX,
         );
     }
-    let all = (0..own).map(|i| (rest, rest.row, i, &rows, clear));
-    let all = all.chain((0..count("subitem")).map(|i| (sub_rest, "subitem", i, &inner, 1.0)));
-    for (rest, kind, i, rows, clear) in all {
-        let t = of(kind, i);
+    let all = own
+        .enumerate()
+        .map(|(i, at)| (rest, rest.row, [i, at], &rows, clear));
+    let all = all.chain((0..inside.len()).map(|i| (sub_rest, "subitem", [i; 2], &inner, 1.0)));
+    for (rest, kind, [i, at], rows, clear) in all {
+        let t = of(kind, at);
         if t.is_null() || n(&t["b"][2]) == 0.0 {
             continue;
         }

@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use super::card;
 use super::opener::{self, Opener, Piece, Turn};
 use super::rows::{self, AROUND, CORNERS, Kind, Look, Marks, Row};
 use super::{Component, Event, Key, Tick};
@@ -14,7 +15,7 @@ use crate::place::{Align, Over, Side, Spot};
 use crate::popup::{Carry, Opening, Panel};
 use crate::scene::{Matrix, Owner, Rect, Scene};
 use crate::spring::Tempo;
-use crate::surface::luminance;
+use crate::surface::{Surface, luminance};
 use crate::text::TypeAhead;
 
 /// `h-12 px-5` of the button, `w-12` of one that shows an icon alone.
@@ -24,6 +25,8 @@ const IN: f64 = 20.0;
 const OFF: f64 = 8.0;
 const SUB_OFF: f64 = 14.0;
 const SUB_ALONG: f64 = -6.0;
+/// What a submenu has around its rows: it is a card, and has a card's border.
+const SUB_AROUND: f64 = AROUND + 1.0;
 /// How long the pointer rests on a row before its submenu opens (`delay`).
 const REST: f64 = 0.1;
 /// How long it may rest on its way to the open submenu, and how far that way spreads past the submenu's ends.
@@ -65,8 +68,6 @@ struct Sub {
     path: Chosen,
     at: Rect,
     open: bool,
-    /// It was there for the last time.
-    gone: bool,
 }
 
 pub struct GlassMenu {
@@ -89,6 +90,8 @@ pub struct GlassMenu {
     pub spells: bool,
     /// The page's theme (`dark:`).
     pub dark: bool,
+    /// What the controls around it are made of: a submenu is tinted to go with them.
+    pub around: Surface,
     levels: Vec<Level>,
     /// The list the keys go to.
     level: usize,
@@ -128,6 +131,7 @@ impl GlassMenu {
             wide: 0.0,
             spells: false,
             dark: false,
+            around: Surface::Hybrid,
             levels: vec![Level::default()],
             level: 0,
             subs: BTreeMap::new(),
@@ -179,7 +183,7 @@ impl GlassMenu {
             return Some((r.grown(-AROUND), self.opener.panel));
         }
         let id = find(&self.rows, &self.path(level))?.0?;
-        Some((self.subs.get(&id)?.at.grown(-AROUND), id))
+        Some((self.subs.get(&id)?.at.grown(-SUB_AROUND), id))
     }
 
     /// The open list under this point, the innermost first, and the row there.
@@ -189,7 +193,7 @@ impl GlassMenu {
         }
         (0..self.levels.len()).rev().find_map(|level| {
             let (list, _) = self.list_at(level, engine)?;
-            let sheet = list.grown(AROUND);
+            let sheet = list.grown(around(level));
             sheet.hit(&[0.0; 4], &Matrix::ONE, at).then(|| {
                 let how = match level {
                     0 => self.opener.on_list(engine, at),
@@ -278,7 +282,7 @@ impl GlassMenu {
         let Some((list, _)) = self.list_at(level + 1, engine) else {
             return false;
         };
-        let (to, now) = (list.grown(AROUND), self.now);
+        let (to, now) = (list.grown(around(level + 1)), self.now);
         let Some(h) = &mut self.levels[level].heading else {
             return false;
         };
@@ -456,7 +460,7 @@ impl GlassMenu {
             let Some((Some(id), inner)) = find(&self.rows, &path) else {
                 continue;
             };
-            let size = rows::size(inner);
+            let size = rows::size_within(inner, SUB_AROUND);
             let Some((list, _)) = self.list_at(level - 1, engine) else {
                 continue;
             };
@@ -475,38 +479,33 @@ impl GlassMenu {
             };
             let (at, _) = spot.place(row, row.h, size, engine.window, engine.dpr);
             let at = Rect::new(at.x, at.y, size[0], size[1]);
-            let (open, gone) = (true, false);
             let sub = Sub {
                 path,
                 at,
-                open,
-                gone,
+                open: true,
             };
             self.subs.insert(id, sub);
         }
     }
 
-    /// The glass of each is on the page as long as it is: a frame longer than it is open.
-    fn step_subs(&mut self, engine: &mut Engine) -> bool {
-        let page = if self.dark { [0.0; 3] } else { [1.0; 3] };
-        let mut closing = false;
+    /// The glass of each is on the page as long as it is open.
+    fn step_subs(&mut self, engine: &mut Engine) {
+        let (dark, page) = (self.dark, self.opener.behind);
+        let make = makes::beside(makes::sheet(dark), self.around, dark);
         self.subs.retain(|id, sub| {
-            if sub.gone {
+            if !sub.open {
                 engine.views.remove(id);
                 return false;
             }
-            sub.gone = !sub.open;
-            closing |= sub.gone;
             let v = engine
                 .views
                 .entry(*id)
-                .or_insert_with(|| View::new(makes::sheet(self.dark)));
+                .or_insert_with(|| View::new(make.clone()));
             v.host = Some(Host::of(sub.at, [CORNERS; 4], page));
             v.wide = Some(sub.at.w);
             v.visible = true;
             true
         });
-        closing
     }
 
     /// The box of every row of the open lists on the page, by level.
@@ -586,6 +585,11 @@ fn turn(rows: &mut [Row], at: usize) {
     }
 }
 
+/// What a list has around its rows.
+fn around(level: usize) -> f64 {
+    if level == 0 { AROUND } else { SUB_AROUND }
+}
+
 impl Component for GlassMenu {
     fn event(&mut self, event: &Event, engine: &mut Engine) -> bool {
         match event {
@@ -647,6 +651,13 @@ impl Component for GlassMenu {
     fn step(&mut self, tick: Tick, engine: &mut Engine) -> bool {
         self.now = tick.now;
         self.still = tick.still;
+        self.opener.mount(engine);
+        let (panel, _) = self.panel();
+        self.opener.show(engine, panel);
+        self.opener.hover(engine);
+        self.place_subs(engine);
+        self.step_subs(engine);
+        // (What a timer does on this frame is on the page by the next.)
         for level in 0..self.levels.len() {
             let l = &mut self.levels[level];
             if let Some((row, _)) = l.soon.filter(|s| tick.now >= s.1) {
@@ -664,13 +675,12 @@ impl Component for GlassMenu {
                 break;
             }
         }
-        self.opener.mount(engine);
-        let (panel, _) = self.panel();
-        self.opener.show(engine, panel);
-        self.opener.hover(engine);
-        self.place_subs(engine);
-        let waits = |l: &Level| l.soon.is_some() || l.heading.is_some_and(|h| h.until.is_finite());
-        self.step_subs(engine) || self.levels.iter().any(waits)
+        false
+    }
+
+    fn waits(&self) -> bool {
+        let timed = |l: &Level| l.soon.is_some() || l.heading.is_some_and(|h| h.until.is_finite());
+        self.levels.iter().any(timed)
     }
 
     fn paint(&self, engine: &Engine, scene: &mut Scene) {
@@ -711,9 +721,10 @@ impl Component for GlassMenu {
             };
             scene.within(Owner::Skip, |scene| {
                 scene.within(Owner::Host(*id), |scene| {
+                    card::shadow(sub.at.grown(-1.0), CORNERS, scene);
                     scene.glass(*id);
-                    let at = [sub.at.x + AROUND, sub.at.y + AROUND];
-                    let wide = sub.at.w - 2.0 * AROUND;
+                    let list = sub.at.grown(-SUB_AROUND);
+                    let (at, wide) = ([list.x, list.y], list.w);
                     rows::paint(scene, rows, at, wide, look, lit, &Carry::default());
                 });
             });

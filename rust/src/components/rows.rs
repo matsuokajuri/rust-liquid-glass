@@ -179,9 +179,14 @@ pub struct Look {
 
 /// How large the surface of these rows is.
 pub fn size(rows: &[Row]) -> [f64; 2] {
+    size_within(rows, AROUND)
+}
+
+/// The same with this much around the rows.
+pub fn size_within(rows: &[Row], around: f64) -> [f64; 2] {
     let wide = rows.iter().map(Row::width).fold(0.0, f64::max);
     let tall: f64 = rows.iter().map(Row::height).sum();
-    [(wide + 2.0 * AROUND).max(MIN_WIDTH), tall + 2.0 * AROUND]
+    [(wide + 2.0 * around).max(MIN_WIDTH), tall + 2.0 * around]
 }
 
 /// The box of each row, from the top left of a list this wide.
