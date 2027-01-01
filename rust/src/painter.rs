@@ -1217,6 +1217,12 @@ impl Painter {
             waits = true;
         } else if a.due {
             a.due = false;
+            if std::env::var("LG_TRACE").is_ok() {
+                println!(
+                    "TRACE mirror {id} at {:.1} first {first} busy {busy} reach {reach}",
+                    f.now * 1000.0
+                );
+            }
             if a.since.is_some_and(|s| f.now - s >= FADE) {
                 std::mem::swap(&mut a.pic, &mut a.next);
                 a.since = None;

@@ -9,8 +9,9 @@ use super::parts::grey;
 use super::{Component, Event, Key, Tick};
 use crate::css::{Ease, Transition};
 use crate::engine::{Engine, Id};
+use crate::layer::fixed;
 use crate::place::{Align, Over, Side, Spot};
-use crate::popup::{Opening, Panel};
+use crate::popup::{Opening, Panel, lit};
 use crate::scene::{Group, Matrix, Rect, Scene, Words, with_alpha};
 use crate::spring::Tempo;
 use crate::view::Rgb;
@@ -434,9 +435,10 @@ impl Component for GlassPopover {
             opener::label(scene, &k, self.opener.at, &self.face, ink, true, quick);
         });
         let (_, list) = self.panel();
+        let even = k.zoom.iter().all(|z| fixed(*z, 4) == 1.0) && lit(k.list_lit).is_none();
         self.opener.paint_sheet(engine, scene, list, |scene, at| {
             let layer = Group {
-                clip: self.layer(at, [list.w, list.h]),
+                clip: even.then(|| self.layer(at, [list.w, list.h])).flatten(),
                 ..Group::default()
             };
             scene.group(layer, |scene| {
@@ -475,7 +477,8 @@ impl GlassPopover {
     }
 
     /// The layer a browser keeps for what is in the popover ends with the last of its buttons: where that is between
-    /// two px, as on a surface centred over its control, their outermost px are smoothed twice. `at`: where its blocks begin.
+    /// two px, as on a surface centred over its control, their outermost px are smoothed twice (not while it is zoomed
+    /// or lit: then it is painted anew). `at`: where its blocks begin.
     fn layer(&self, at: [f64; 2], size: [f64; 2]) -> Option<(Rect, [f64; 4])> {
         let own = self.blocks.iter().any(|b| matches!(b, Block::Own(..)));
         let ends = matches!(self.blocks.last(), Some(Block::Closes(all)) if !all.is_empty());
