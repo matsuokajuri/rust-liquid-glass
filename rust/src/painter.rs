@@ -45,6 +45,9 @@ pub struct Frame<'a> {
     /// In device px, and how many of them a CSS px is.
     pub size: [u32; 2],
     pub dpr: f64,
+    /// Boxes stand on this grid, so many steps to a CSS px: `dpr` on a screen. In a browser that only emulates
+    /// its `dpr`, as one does that is recorded, 1.
+    pub grid: f64,
 }
 
 /// A texture and a view of all of it.
@@ -82,7 +85,7 @@ enum Tool {
     Halved,
     Mixed,
     Padded,
-    Quartered,
+    Lessened,
     Softened,
     Handed,
 }
@@ -93,7 +96,7 @@ impl Tool {
             Self::Halved => "halved",
             Self::Mixed => "mixed",
             Self::Padded => "padded",
-            Self::Quartered => "quartered",
+            Self::Lessened => "lessened",
             Self::Softened => "softened",
             Self::Handed => "handed",
         }
@@ -428,7 +431,7 @@ fn fitted(r: &Rect, corners: [f64; 4]) -> [f64; 4] {
 
 /// A group that is painted by itself first, and then put on the page.
 fn stands_alone(g: &Group, page: bool) -> bool {
-    g.mask.is_some()
+    !g.mask.is_empty()
         || page && (g.opacity < 1.0 || g.blur > 0.0 || g.brightness != 1.0 || g.saturate != 1.0)
 }
 
@@ -436,8 +439,8 @@ fn stands_alone(g: &Group, page: bool) -> bool {
 fn stands(m: &Lens) -> Rect {
     let [x, y] = [m.scale * m.stretched[0], m.scale * m.stretched[1]];
     Rect::new(
-        m.screen[0] - m.cx * x,
-        m.screen[1] - m.cy * y,
+        m.screen[0] - (m.cx + m.aside[0]) * x,
+        m.screen[1] - (m.cy + m.aside[1]) * y,
         m.width * x,
         m.height * y,
     )
@@ -684,7 +687,10 @@ impl Painter {
                 0.0,
             ]);
             let sized = c.back.size != sides || c.times == 0;
-            let origin = [m.screen[0] - m.cx, m.screen[1] - m.cy];
+            let origin = [
+                m.screen[0] - m.cx - m.aside[0],
+                m.screen[1] - m.cy - m.aside[1],
+            ];
             let key = origin.map(|v| (v * 2.0).round() as i64);
             let near = v.near_of.clone();
             let own = f.scene.backs.get(&id);
@@ -721,8 +727,8 @@ impl Painter {
                     0.0,
                     0.0,
                     1.0 / sy,
-                    m.cx - m.screen[0] / sx,
-                    m.cy - m.screen[1] / sy,
+                    m.cx + m.aside[0] - m.screen[0] / sx,
+                    m.cy + m.aside[1] - m.screen[1] / sy,
                 ]));
                 let mut layer = Layer::new(c.back.clone(), [0.0; 2]);
                 let walk = Walk {
@@ -916,7 +922,10 @@ impl Painter {
         if a.size != size || a.reach != reach {
             a.due = true;
         }
-        let origin = [m.screen[0] - m.cx, m.screen[1] - m.cy];
+        let origin = [
+            m.screen[0] - m.cx - m.aside[0],
+            m.screen[1] - m.cy - m.aside[1],
+        ];
         let k = AROUND_SCALE;
         let to = Matrix([
             k,
@@ -1108,21 +1117,40 @@ impl Painter {
         if empty(place.room) {
             return;
         }
-        let snap = |r: &Rect| if w.page { snapped(r, w.f.dpr) } else { *r };
+        let snap = |r: &Rect| if w.page { snapped(r, w.f.grid) } else { *r };
         let mut i = 0;
         while i < items.len() {
             let item = &items[i];
             i += 1;
             match item {
                 Item::Fill(r, corners, paint) => {
-                    let r = snap(r);
-                    self.fill(&r, *corners, paint, &place, layer);
+                    let of = snap(r);
+                    if let (true, Paint::Flat(color), Some(Item::Line(also, round, width, line))) =
+                        (w.page, paint, items.get(i))
+                        && also == r
+                        && round == corners
+                        && *corners != [0.0; 4]
+                    {
+                        let at = self.note(&[premultiplied(*line, 1.0)]);
+                        let more = [border(*width, w.f.grid) as f32, 0.0, 0.0, 0.0];
+                        let it = self.shape(
+                            6,
+                            &of,
+                            fitted(&of, *corners),
+                            premultiplied(*color, 1.0),
+                            more,
+                            [at, place.opacity as f32],
+                        );
+                        self.put(it, &around(&place.matrix, &of), &place, layer, None);
+                        i += 1;
+                        continue;
+                    }
+                    self.fill(&of, *corners, paint, &place, layer);
                 }
                 Item::Line(r, corners, width, color) => {
                     let r = snap(r);
-                    // (A border is a whole number of device px wide, and never nothing.)
                     let width = if w.page {
-                        (width * w.f.dpr).floor().max(1.0) / w.f.dpr
+                        border(*width, w.f.grid)
                     } else {
                         *width
                     };
@@ -1216,7 +1244,7 @@ impl Painter {
                     }
                     let mut r = stands(m);
                     if w.page && m.scale == 1.0 && m.stretched == [1.0; 2] {
-                        r = snapped(&r, w.f.dpr);
+                        r = snapped(&r, w.f.grid);
                     }
                     let at = Place {
                         matrix: w.glass_to,
@@ -1279,7 +1307,7 @@ impl Painter {
                         *corners,
                         *blur,
                         if w.page { *saturate } else { 1.0 },
-                        mask.as_ref(),
+                        mask,
                         w,
                         &place,
                         layer,
@@ -1361,11 +1389,15 @@ impl Painter {
         }
         let mut clipped = Place { matrix, ..place };
         if let Some((r, corners)) = &g.clip {
-            let r = if w.page { snapped(r, w.f.dpr) } else { *r };
+            let r = if w.page { snapped(r, w.f.grid) } else { *r };
             self.clip(&r, *corners, &mut clipped);
         }
         if let Some(path) = &g.path {
             self.clip_path(path, &mut clipped);
+        }
+        for (r, paint) in &g.mask {
+            let r = if w.page { snapped(r, w.f.grid) } else { *r };
+            self.mask(&r, paint, &mut clipped);
         }
         if empty(clipped.room) {
             return;
@@ -1413,23 +1445,13 @@ impl Painter {
         self.flush(&mut inner, true);
         let (mut tex, mut covers) = (tex, inner.room());
         if sigma > 0.0 {
-            let (soft, by) = self.soften(tex, sigma);
-            covers = [
-                origin[0],
-                origin[1],
-                origin[0] + f64::from(soft.size[0]) * by,
-                origin[1] + f64::from(soft.size[1]) * by,
+            let middle = [
+                (room[0] + room[2]) / 2.0 - origin[0],
+                (room[1] + room[3]) / 2.0 - origin[1],
             ];
-            tex = soft;
+            (tex, covers) = self.soften(tex, origin, middle, sigma, false);
         }
-        let how = if w.page {
-            g.clone()
-        } else {
-            Group {
-                mask: g.mask.clone(),
-                ..Group::default()
-            }
-        };
+        let how = if w.page { g.clone() } else { Group::default() };
         self.laid(
             &tex,
             covers,
@@ -1453,28 +1475,14 @@ impl Painter {
         place: &Place,
         layer: &mut Layer,
     ) {
-        let (kind, r, color, at, count) = match &g.mask {
-            None => (-1.0, Rect::default(), [0.0; 4], 0.0, 0.0),
-            Some((r, paint)) => {
-                let (kind, color, at, count) = self.stops(paint, r, 1.0);
-                (kind, *r, color, at, count)
-            }
-        };
         let more = [
             (g.opacity * place.opacity) as f32,
             g.brightness as f32,
             g.saturate as f32,
-            kind,
+            0.0,
         ];
-        let mut it = self.shape(
-            6,
-            &r,
-            [room[0], room[1], room[2] - room[0], room[3] - room[1]],
-            color,
-            more,
-            [at, count],
-        );
-        it.at = rect(&r);
+        let lies = [room[0], room[1], room[2] - room[0], room[3] - room[1]];
+        let it = self.shape(7, &Rect::default(), lies, [0.0; 4], more, [0.0; 2]);
         let shows = within.map_or(room, |w| meet(w, room));
         self.put(it, &shows, place, layer, Some(&tex.view));
     }
@@ -1575,7 +1583,7 @@ impl Painter {
         corners: [f64; 4],
         blur: f64,
         saturate: f64,
-        mask: Option<&Paint>,
+        mask: &[Paint],
         w: &Walk<'_>,
         place: &Place,
         layer: &mut Layer,
@@ -1603,23 +1611,16 @@ impl Painter {
         ];
         let (read, none) = (layer.to.view.clone(), self.blank.view.clone());
         self.step(Tool::Padded, FORMAT, to.view.clone(), [&read, &none], told);
-        let (soft, by) = if sigma > 0.0 {
-            self.soften(to, sigma)
-        } else {
-            (to, 1.0)
-        };
         let origin = [from[0] - pad, from[1] - pad];
-        let covers = [
-            origin[0],
-            origin[1],
-            origin[0] + f64::from(soft.size[0]) * by,
-            origin[1] + f64::from(soft.size[1]) * by,
-        ];
+        let middle = [pad + size[0] / 2.0, pad + size[1] / 2.0];
+        let (soft, covers) = self.soften(to, origin, middle, sigma, true);
         let mut at = *place;
         self.clip(r, corners, &mut at);
+        for paint in mask {
+            self.mask(r, paint, &mut at);
+        }
         let how = Group {
             saturate,
-            mask: mask.map(|m| (*r, m.clone())),
             ..Group::default()
         };
         self.laid(&soft, covers, Some(all), &how, &at, layer);
@@ -1932,6 +1933,26 @@ impl Painter {
         place.clip = at;
     }
 
+    fn mask(&mut self, r: &Rect, paint: &Paint, place: &mut Place) {
+        place.room = meet(place.room, around(&place.matrix, r));
+        let Some(back) = undone(&place.matrix) else {
+            return;
+        };
+        let (kind, color, stops, count) = self.stops(paint, r, 1.0);
+        let [a, b, c, d, e, f] = back.0;
+        let next = place.clip;
+        let at = self.note(&[
+            small([a, b, c, d]),
+            [e as f32, f as f32, 2.0, 0.0],
+            rect(r),
+            color,
+            [kind, 0.0, count, 0.0],
+        ]);
+        self.book.numbers[at as usize + 1][3] = next;
+        self.book.numbers[at as usize + 4][1] = stops;
+        place.clip = at;
+    }
+
     fn clip_path(&mut self, path: &[[f64; 2]], place: &mut Place) {
         if path.len() < 3 {
             place.room = [0.0; 4];
@@ -2025,39 +2046,70 @@ impl Painter {
         }
     }
 
-    /// A Gaussian blur, and how many px each of its texels then covers: soft ones are worked out smaller.
-    fn soften(&mut self, from: Tex, sigma: f64) -> (Tex, f64) {
+    /// A Gaussian blur, and where it then lies (device px). `origin`: where it lies now, `middle`: the middle of what is
+    /// in it, in its own px. As Skia does it (FilterResult::rescale): a deviation over 4 px is brought down to 4 by making
+    /// the picture smaller about its middle, by halves and then by what is left, or only by `halves` for a backdrop.
+    fn soften(
+        &mut self,
+        from: Tex,
+        origin: [f64; 2],
+        middle: [f64; 2],
+        sigma: f64,
+        halves: bool,
+    ) -> (Tex, Room) {
         let none = self.blank.view.clone();
-        let (mut tex, mut by, mut left) = (from, 1.0f64, sigma);
-        while left > 4.0 {
-            by *= 2.0;
-            let to = self.lend_exact(tex.size.map(|v| v.div_ceil(2)));
+        let (mut tex, mut origin, mut middle, mut by) = (from, origin, middle, 1.0f64);
+        let mut less = (4.0 / sigma).min(1.0);
+        let mut steps = (1.0 / less).log2().ceil() as i32;
+        if halves {
+            less = 0.5f64.powi(steps);
+        } else if steps > 0
+            && less * f64::from(1 << (steps - 1)) >= if steps == 1 { 0.999 } else { 0.9 }
+        {
+            steps -= 1;
+        }
+        for step in (1..=steps).rev() {
+            let s = if step > 1 {
+                0.5
+            } else {
+                less * f64::from(1 << (steps - 1))
+            };
+            let first = middle.map(|c| (c - c * s).floor());
+            let last =
+                [0, 1].map(|i| (middle[i] + (f64::from(tex.size[i]) - middle[i]) * s).ceil());
+            let to = self.lend_exact([0, 1].map(|i| (last[i] - first[i]).max(1.0) as u32));
+            let shift = [0, 1].map(|i| (first[i] - middle[i]) / s + middle[i]);
+            let told = [small([1.0 / s, 1.0 / s, shift[0], shift[1]]), [0.0; 4]];
             self.step(
-                Tool::Quartered,
+                Tool::Lessened,
                 FORMAT,
                 to.view.clone(),
                 [&tex.view, &none],
-                [[0.0; 4]; 2],
+                told,
             );
-            tex = to;
-            // (Halving it blurs it a little, and so does enlarging it again.)
-            left = (sigma * sigma - (by * by - 1.0) / 12.0 - by * by / 6.0)
-                .max(0.25)
-                .sqrt()
-                / by;
-        }
-        for way in [[1.0, 0.0], [0.0, 1.0]] {
-            let to = self.lend_exact(tex.size);
-            self.step(
-                Tool::Softened,
-                FORMAT,
-                to.view.clone(),
-                [&tex.view, &none],
-                [[way[0], way[1], left as f32, 0.0], [0.0; 4]],
-            );
+            origin = [0, 1].map(|i| origin[i] + by * shift[i]);
+            middle = [0, 1].map(|i| middle[i] - first[i]);
+            by /= s;
             tex = to;
         }
-        (tex, by)
+        let left = sigma / by;
+        if left >= 0.03 {
+            for way in [[1.0, 0.0], [0.0, 1.0]] {
+                let to = self.lend_exact(tex.size);
+                let told = [[way[0], way[1], left as f32, 0.0], [0.0; 4]];
+                self.step(
+                    Tool::Softened,
+                    FORMAT,
+                    to.view.clone(),
+                    [&tex.view, &none],
+                    told,
+                );
+                tex = to;
+            }
+        }
+        let [x, y] = origin;
+        let [w, h] = tex.size.map(|v| f64::from(v) * by);
+        (tex, [x, y, x + w, y + h])
     }
 
     /// A texture for this frame, at least this large: a little more, so that one that grows is not made anew on every frame.
@@ -2222,9 +2274,14 @@ fn rect(r: &Rect) -> [f32; 4] {
     small([r.x, r.y, r.w, r.h])
 }
 
-/// A box of the layout on whole device px: each side by itself, as browsers put it there.
-fn snapped(r: &Rect, dpr: f64) -> Rect {
-    let to = |v: f64| (v * dpr + 0.5 + 1e-6).floor() / dpr;
+/// A border is a whole number of px wide, and never nothing.
+fn border(width: f64, grid: f64) -> f64 {
+    (width * grid).floor().max(1.0) / grid
+}
+
+/// A box of the layout on whole px: each side by itself, as browsers put it there.
+fn snapped(r: &Rect, grid: f64) -> Rect {
+    let to = |v: f64| (v * grid + 0.5 + 1e-6).floor() / grid;
     let (x, y) = (to(r.x), to(r.y));
     Rect::new(x, y, to(r.x + r.w) - x, to(r.y + r.h) - y)
 }
