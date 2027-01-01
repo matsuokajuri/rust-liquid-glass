@@ -415,6 +415,18 @@ fn grown(m: &Matrix) -> f64 {
     (a * d - b * c).abs().sqrt()
 }
 
+/// Chromium lays what a box blurs behind it on whole px: where the box is moved by a part of one, the part is cut off, for
+/// what the box is masked with too. (A box that is scaled has soft edges.)
+fn cut_to_grid(m: &Matrix, r: &Rect, dpr: f64) -> Matrix {
+    let [a, b, c, d, e, f] = m.0;
+    if [a, b, c, d] != [dpr, 0.0, 0.0, dpr] {
+        return *m;
+    }
+    let less = |v: f64| (v + 1e-3).floor() - v;
+    let [x, y] = m.map([r.x, r.y]);
+    Matrix([a, b, c, d, e + less(x), f + less(y)])
+}
+
 /// Whether the one box lies in the other.
 fn holds(of: &Rect, on: &Rect) -> bool {
     on.x >= of.x - 1e-6
@@ -1641,6 +1653,13 @@ impl Painter {
                     color,
                     inset,
                 } if w.page => {
+                    // (Under a box that is opaque Chromium leaves the shadow out from a px further in: the box's soft edge lies
+                    // on the shadow. Under any other it ends where the box begins, and lets the page through there.)
+                    let ground = items[i..]
+                        .iter()
+                        .find(|next| !matches!(next, Item::Shadow { .. }));
+                    let opaque = matches!(ground, Some(Item::Fill(r, _, Paint::Flat(color)))
+                        if r == of && color[3] >= 1.0);
                     let of = snap(of);
                     let corners = fitted(&of, *corners);
                     let grow = if *inset { -spread } else { *spread };
@@ -1656,7 +1675,13 @@ impl Painter {
                         corners.map(|r| if r > 0.0 { (r + grow).max(0.0) } else { 0.0 }),
                     );
                     let sigma = blur / 2.0;
-                    let at = self.note(&[rect(&of), small(corners)]);
+                    let at = if opaque && !inset {
+                        let px = 1.0 / w.f.grid;
+                        let out = corners.map(|r| (r - px).max(0.0));
+                        self.note(&[rect(&of.grown(-px)), small(out)])
+                    } else {
+                        self.note(&[rect(&of), small(corners)])
+                    };
                     let it = self.shape(
                         if *inset { 3 } else { 2 },
                         &cast,
@@ -1818,14 +1843,23 @@ impl Painter {
                     saturate,
                     mask,
                 } => {
+                    let at = snap(at);
+                    let whole = Place {
+                        matrix: if w.page {
+                            cut_to_grid(&place.matrix, &at, w.f.dpr)
+                        } else {
+                            place.matrix
+                        },
+                        ..place
+                    };
                     self.backdrop(
-                        &snap(at),
+                        &at,
                         *corners,
                         *blur,
                         if w.page { *saturate } else { 1.0 },
                         mask,
                         w,
-                        &place,
+                        &whole,
                         layer,
                     );
                 }
