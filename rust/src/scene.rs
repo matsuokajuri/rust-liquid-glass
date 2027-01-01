@@ -182,9 +182,37 @@ pub enum Item {
     },
     /// A component that has shaders of its own draws by itself.
     Own(Rc<dyn Own>),
-    /// What follows, up to the next `Mark`, belongs to this view: its glass leaves it out of its picture of the
-    /// page, as `data-glass-skip` does. `None`: to nobody.
-    Mark(Option<Id>),
+    /// Small glass with a renderer of its own (the thumb of a slider, a switch, a checkbox).
+    Small(Box<Small>),
+    /// What follows, up to the matching `Leave`, is inside this element. May be nested.
+    ///
+    /// Glass takes its picture of the page as the original does (dom-snapshot.ts): everything on the
+    /// page, painted before it or after it, except what is inside its own host, what is inside
+    /// [`Owner::Skip`], and the hosts of the glass it melts into. Shadows and filters are not in that picture.
+    Enter(Owner),
+    Leave,
+}
+
+/// Whose the items are between an [`Item::Enter`] and its `Leave`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owner {
+    /// The host of this view's glass: put the glass, its label and all it holds in here.
+    Host(Id),
+    /// `data-glass-skip`: in no glass's picture of the page.
+    Skip,
+}
+
+/// See [`Item::Small`]: a canvas drawn by `knob.wgsl`.
+#[derive(Clone)]
+pub struct Small {
+    /// The canvas's box on the page; `origin` and `scale` are those of the CSS transform it stands under.
+    pub at: Rect,
+    pub origin: [f64; 2],
+    pub scale: [f64; 2],
+    pub uniforms: crate::knob::KnobUniforms,
+    /// What it bends, and what rides inside it, in the canvas's own CSS px.
+    pub back: Vec<Item>,
+    pub front: Vec<Item>,
 }
 
 /// See [`Item::Own`].
@@ -224,8 +252,16 @@ impl Scene {
             self.items.push(Item::Line(at, [corners; 4], width, color));
         }
     }
+    /// The glass of a view. It stands where its lens says ([`crate::view::Lens::screen`], `scale`), whatever
+    /// the matrices of the groups it is in: their opacity, filter and clip count.
     pub fn glass(&mut self, id: Id) {
         self.items.push(Item::Glass(id));
+    }
+    /// What `inside` paints belongs to `owner`.
+    pub fn within(&mut self, owner: Owner, inside: impl FnOnce(&mut Self)) {
+        self.items.push(Item::Enter(owner));
+        inside(self);
+        self.items.push(Item::Leave);
     }
     /// A group around what `inside` paints. One that changes nothing is left out.
     pub fn group(&mut self, how: Group, inside: impl FnOnce(&mut Self)) {
