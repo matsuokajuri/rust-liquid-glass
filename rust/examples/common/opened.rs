@@ -207,7 +207,7 @@ impl Parts {
                 format!("{ms:.0} ms: theirs {theirs:.4}, ours {ours:.4}"),
             );
         }
-        if !(off <= most) {
+        if off > most || off.is_nan() {
             w.bad += 1;
             self.shown += 1;
             if self.show && self.shown < 60 {
