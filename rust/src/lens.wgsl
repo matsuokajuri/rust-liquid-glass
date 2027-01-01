@@ -72,10 +72,16 @@ struct Lens {
 @group(0) @binding(4) var uAround: texture_2d<f32>;
 @group(0) @binding(5) var uFrostPic: texture_2d<f32>;
 
+struct Spot {
+    @builtin(position) place: vec4<f32>,
+    // Where the part that shows begins: a column and a row more may be drawn before it.
+    @location(0) @interpolate(flat) start: vec2<f32>,
+}
+
 @vertex
-fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+fn vs(@builtin(vertex_index) i: u32, @builtin(instance_index) start: u32) -> Spot {
     let a = array(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
-    return vec4(a[i], 0.0, 1.0);
+    return Spot(vec4(a[i], 0.0, 1.0), vec2(f32(start & 0xffffu), f32(start >> 16u)));
 }
 
 // GLSL's smoothstep, which keeps to its formula when its two ends are swapped (WGSL's may not).
@@ -509,9 +515,11 @@ fn faceGlass(frost: vec3<f32>, local: vec2<f32>, n: vec2<f32>, d: f32) -> vec3<f
 }
 
 @fragment
-fn fs(@builtin(position) place: vec4<f32>) -> @location(0) vec4<f32> {
+fn fs(spot: Spot) -> @location(0) vec4<f32> {
+    let place = spot.place;
     let at = vec2(place.x, select(place.y, g.uGrow.w - place.y, g.uGrow.w > 0.0));
-    return drawn((at - g.uAt) / g.uGrow.xy) * g.uGrow.z;
+    let seen = drawn((at - g.uAt) / g.uGrow.xy) * g.uGrow.z;
+    return select(vec4(0.0), seen, all(place.xy > spot.start));
 }
 
 fn drawn(spot: vec2<f32>) -> vec4<f32> {
