@@ -61,6 +61,9 @@ pub struct Glass {
     pub tint_color: Option<Rgb>,
     /// Tinted glass, in these colours.
     pub colors: Option<Colors>,
+    /// The page has text right behind the glass: clear glass covers it more, so that its own label can be read.
+    /// (The original finds that out by itself as it takes its picture of the page, `found.text` of `drawDom`.)
+    pub over_text: bool,
 }
 
 impl Glass {
@@ -197,6 +200,7 @@ pub(crate) struct Placed {
     pub page: Rgb,
     pub pull: bool,
     pub disabled: bool,
+    pub over_text: bool,
 }
 
 impl Placed {
@@ -208,6 +212,7 @@ impl Placed {
             .or_insert_with(|| View::new(Make::default()));
         view.pull = self.pull && self.make.swell;
         (view.make, view.disabled, view.visible) = (self.make, self.disabled, true);
+        view.layer.over_text = Some(self.over_text);
         view.host = Some(Host::of(self.at, [self.corners; 4], self.page));
         (view.wide, view.tall) = (Some(self.at.w), Some(self.at.h));
     }
@@ -366,6 +371,7 @@ impl Component for GlassButton {
             page: self.page,
             pull: self.pull,
             disabled: self.disabled,
+            over_text: self.glass.over_text,
         }
         .put(self.id, engine);
         self.label.step(tick, tempo) | self.icon.step(tick, tempo)

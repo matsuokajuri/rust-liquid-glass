@@ -15,6 +15,7 @@ pub fn glass(t: &Value) -> Glass {
             Some("hybrid") => Some(Surface::Hybrid),
             _ => None,
         },
+        over_text: t["over_text"] == true,
         tint: t["tint"].as_f64(),
         tint_color: t["tint_color"].is_array().then(|| {
             let [r, g, b, _] = replay::color(&t["tint_color"]);

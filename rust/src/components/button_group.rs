@@ -420,6 +420,7 @@ impl Body {
             page,
             pull: true,
             disabled: false,
+            over_text: self.glass.over_text,
         }
         .put(self.id, engine);
     }
