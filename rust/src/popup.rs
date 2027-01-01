@@ -342,6 +342,13 @@ impl Default for Carry {
     }
 }
 
+impl Carry {
+    /// Whether the label goes through a `filter`. (A browser makes the canvas below it a layer by itself then.)
+    pub(crate) fn filters(&self) -> bool {
+        self.morphing || lit(self.label_lit).is_some()
+    }
+}
+
 /// SOFT_MIN: the blur ends at this many device px instead of thinning to nothing.
 const SOFT_MIN: f64 = 2.0;
 
@@ -1413,7 +1420,9 @@ impl Popup {
         })
     }
 
-    fn lens_for(&self, at: Rect, s: &Shape, card: f64) -> Lens {
+    /// The glass of a shape on the canvas at `at`, which is laid out in the box `host_at`: what its rim mirrors rides along
+    /// with that.
+    fn lens_for(&self, at: Rect, host_at: Rect, s: &Shape, card: f64) -> Lens {
         let host = self.host.expect("measured");
         let Colours {
             dark,
@@ -1442,8 +1451,8 @@ impl Popup {
                 .then_some(Halo::Blob(s.out * l.spill)),
         });
         Lens {
-            left: at.x,
-            top: at.y,
+            left: at.x - host_at.x,
+            top: at.y - host_at.y,
             width: at.w,
             height: at.h,
             room: [0.0; 2],
@@ -1511,11 +1520,11 @@ impl Popup {
     }
 
     /// A growing shape is the whole lens, on either canvas: no control beside it.
-    fn single(&self, m: &mut Lens, s: &Shape) {
+    fn single(&self, m: &mut Lens, at: Rect, s: &Shape) {
         let (Some((g, ..)), Some(b)) = (s.grown, &s.blob) else {
             return;
         };
-        (m.cx, m.cy) = (g.cx - m.left, g.cy - m.top);
+        (m.cx, m.cy) = (g.cx - at.x, g.cy - at.y);
         (m.hx, m.hy, m.radius) = (g.hx, g.hy, g.r);
         m.blob = None;
         m.glow = m.glow.map(|l| Glowing {
@@ -1547,12 +1556,12 @@ impl Popup {
             w: (a.w + 2.0 * (TRIGGER_PAD + long_x)).ceil() + 1.0,
             h: (a.h * 1.8 + 2.0 * (TRIGGER_PAD + long_y) + thrown).ceil() + 1.0,
         };
-        let mut m = self.lens_for(at, s, if s.grown.is_some() { s.card } else { 0.0 });
+        let mut m = self.lens_for(at, a, s, if s.grown.is_some() { s.card } else { 0.0 });
         m.reflection = Some(a.h);
         if s.parted {
             m.blob = None;
         }
-        self.single(&mut m, s);
+        self.single(&mut m, at, s);
         let cut = (s.c.is_some() && self.panel_drawn && !s.parted)
             .then(|| self.seam(s, dpr).grown(SEAM_OVERLAP));
         Some((m, cut))
@@ -1593,8 +1602,8 @@ impl Popup {
         self.panel_drawn = true;
         self.cast = under(s);
         if s.grown.is_some() {
-            let mut m = self.lens_for(at, s, s.card);
-            self.single(&mut m, s);
+            let mut m = self.lens_for(at, c, s, s.card);
+            self.single(&mut m, at, s);
             m.reflection = (!s.parted).then_some(a.h);
             let cut = (!s.parted).then(|| self.seam(s, dpr));
             return Some((m, cut));
@@ -1606,7 +1615,7 @@ impl Popup {
         } else {
             0.0
         };
-        let mut m = self.lens_for(at, s, card);
+        let mut m = self.lens_for(at, c, s, card);
         if let (true, Some(b)) = (s.parted, &s.blob) {
             m.screen = [s.body.cx + b.x, s.body.cy + b.y];
             (m.cx, m.cy) = (m.screen[0] - at.x, m.screen[1] - at.y);

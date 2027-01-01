@@ -836,6 +836,26 @@ mod tests {
     }
 
     #[test]
+    fn what_a_rim_mirrors_rides_along_with_a_control_that_is_pulled() {
+        let (mut m, mut e) = menu();
+        let t = run(&mut m, &mut e, 0.0, 0.1);
+        let corner = |e: &Engine| {
+            let lens = e.views[&1].lens.as_ref().expect("a control");
+            ([lens.left, lens.top], [lens.screen[0], lens.screen[1]])
+        };
+        let (at, middle) = corner(&e);
+        for event in [Event::Down([124.0, 124.0]), Event::Move([184.0, 164.0])] {
+            m.event(&event, &mut e);
+        }
+        run(&mut m, &mut e, t, 0.5);
+        let (to, moved) = corner(&e);
+        // The glass has come along, and its canvas lies where it did in its host (to whole px of the page, and with the
+        // room it takes to be longer).
+        assert!(moved[0] - middle[0] > 5.0 && moved[1] - middle[1] > 3.0);
+        assert!((0..2).all(|i| (to[i] - at[i]).abs() < 4.0));
+    }
+
+    #[test]
     fn letters_find_rows_and_disabled_ones_do_nothing() {
         let (mut m, mut e) = menu();
         let t = run(&mut m, &mut e, 0.0, 0.1);

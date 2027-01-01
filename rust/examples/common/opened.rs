@@ -589,8 +589,9 @@ pub fn run(
                 };
                 part.event(&event, &mut engine);
             }
-            // (A browser looks again what a pointer at rest is on once it has laid something out or drawn a picture.)
-            "pointerenter" | "pointerleave" if [n(&l[2]), n(&l[3])] == glide.1 => {
+            // (A browser looks again what a pointer at rest is on once it has laid something out or drawn a picture. Where a
+            // surface has opened under it that is no move: the component sees to it, and no row is highlighted.)
+            "pointerenter" if [n(&l[2]), n(&l[3])] == glide.1 => {
                 part.event(&Event::Move(glide.1), &mut engine);
             }
             "keydown" | "keyup" => {

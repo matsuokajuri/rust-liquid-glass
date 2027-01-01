@@ -15,6 +15,7 @@ use wgpu::{TextureFormat, TextureView};
 
 use crate::engine::{Borne, Engine, Id};
 use crate::path::{Cut, Path, per_radian};
+use crate::popup::Carry;
 use crate::scene::{
     Group, Item, Matrix, Own, Owner, Paint, PictureId, Rect, Rgba, Scene, Sheet, Small,
 };
@@ -1693,13 +1694,14 @@ impl Painter {
                     };
                     let mut r = w.stands(*id, m, self.lies(*id, m, w));
                     let mut through = [0.0; 4];
+                    let veiled = w.f.engine.carries.get(id).is_some_and(Carry::filters);
                     if w.page {
                         let view = w.f.engine.views.get(id);
                         let by = shifted(&place.matrix, &w.glass_to);
                         let even = m.scale == 1.0 && m.stretched == [1.0; 2];
                         if let Some(b) = view.and_then(|v| v.borne).filter(|_| even) {
                             r = snapped(&r, w.f.grid);
-                            let wordless = view.is_some_and(|v| v.wordless);
+                            let wordless = view.is_some_and(|v| v.wordless && !veiled);
                             (r, through) = borne(&r, &b, w.f.grid, w.f.dpr, wordless);
                         } else if by != [0.0; 2] && even {
                             // (A canvas in something that was moved stands on the grid from there.)
@@ -1715,7 +1717,7 @@ impl Painter {
                         ..place
                     };
                     let by = (w.f.engine.views.get(id))
-                        .filter(|v| w.page && v.wordless && v.borne.is_none())
+                        .filter(|v| w.page && v.wordless && !veiled && v.borne.is_none())
                         .map(|v| v.carried())
                         .filter(|by| by.x == 0.0 && by.y == 0.0 && by.sx != 1.0)
                         .map_or(0.0, |by| {
