@@ -1,6 +1,6 @@
-//! 一块玻璃这一帧是什么样子（[`Lens`]），以及由它算出着色器要的全部参数（[`Uniforms`]）。
-//! 逐行照搬 liquid-glass 的 engine.ts（`GlassLens` 和 `draw`），字段沿用原名，方便对照。
-//! 长度都是界面像素，角度是弧度，y 向下。
+//! What one glass looks like in this frame ([`Lens`]), and every shader parameter that follows from it ([`Uniforms`]).
+//! Line by line from liquid-glass's engine.ts (`GlassLens` and `draw`); the fields keep its names, so the two can be compared.
+//! Lengths are CSS px, angles are radians, y points down.
 
 use bytemuck::{Pod, Zeroable};
 
@@ -8,7 +8,7 @@ use super::spring::{mirror, unit};
 
 pub type Rgb = [f64; 3];
 
-/// 奶白色的面（glass-surface.tsx 的 `frosted` 和 `hybrid`）。
+/// The milky face (`frosted` and `hybrid` in glass-surface.tsx).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Face {
     pub dark: bool,
@@ -72,7 +72,7 @@ pub struct Material {
     pub border_shade: f64,
 }
 
-/// 融在一起的第二团玻璃（菜单和它的按钮）。
+/// A second body melted into the first (a menu and its button).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Blob {
     pub x: f64,
@@ -104,7 +104,7 @@ pub struct Tab {
     pub px: f64,
 }
 
-/// 透过玻璃看到的东西怎么弯、怎么糊。
+/// How what is seen through the glass is bent and blurred.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Refraction {
     pub refract: f64,
@@ -159,7 +159,7 @@ pub enum Halo {
     Blob(f64),
 }
 
-/// 按下时那团光。
+/// The pool of light of a press.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Glowing {
     pub x: f64,
@@ -172,7 +172,7 @@ pub struct Glowing {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lens {
-    /// 画这块玻璃用的那块地方，相对它的宿主。
+    /// The canvas this glass is drawn in, from its host's corner.
     pub left: f64,
     pub top: f64,
     pub width: f64,
@@ -206,7 +206,7 @@ pub struct Lens {
     pub border_width: f64,
     pub outline: Option<(Rgb, f64, f64)>,
     pub refraction: Option<Refraction>,
-    /// 边缘映出四周：按多高的玻璃算能映多远。
+    /// The edge mirrors what lies around: the height of glass its reach is worked out for.
     pub reflection: Option<f64>,
     pub tune: Tuning,
     pub cursor_light: bool,
@@ -223,19 +223,19 @@ pub struct Lens {
 }
 
 pub const DESIGN_HEIGHT: f64 = 120.0;
-/// 能融进来的邻居最多几个。
+/// How many neighbours can melt in at most.
 pub const NEAR: usize = 4;
 const DROPS: usize = 4;
-/// 奶白面的边映得比原来那种远。
+/// The edge of a milky face mirrors farther than the kit's own.
 const FACE_REACH: f64 = 84.0;
-/// 映出来的四周：一个界面像素画几个点。
+/// The picture of what lies around: texels for each CSS px.
 pub const AROUND_SCALE: f64 = 0.5;
 
-/// 一个邻居：它的形状、颜色、边线、光，都换成这块玻璃自己的单位（着色器的 uNear…）。
+/// A neighbour: its shape, colour, border and light, in this glass's own units (the shader's uNear…).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Near(pub [[f64; 4]; 9], pub [f64; 2]);
 
-/// 鼠标在哪、有多“在”（光从鼠标那边来）。
+/// Where the pointer is and how much it is there (the light comes from its side).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Pointer {
     pub x: f64,
@@ -243,7 +243,7 @@ pub struct Pointer {
     pub mix: f64,
 }
 
-/// 除了镜片本身，这一帧还要知道的。
+/// What a frame needs to know besides the lens itself.
 #[derive(Clone, Copy, Debug)]
 pub struct Around<'a> {
     pub dpr: f64,
@@ -254,7 +254,7 @@ pub struct Around<'a> {
     pub near: &'a [Near],
 }
 
-/// 着色器的参数，顺序和 lens.wgsl 的 `struct Lens` 一样。
+/// The shader's parameters, in the order of `struct Lens` in lens.wgsl.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 #[allow(non_snake_case)]
@@ -369,20 +369,20 @@ fn four([r, g, b]: Rgb, a: f64) -> [f32; 4] {
 }
 
 impl Face {
-    /// 整张脸都由它自己画（不是正在和原来那种玻璃交换）。
+    /// The whole face is its own (it is not being exchanged for the kit's glass).
     fn whole(&self) -> bool {
         self.bezel > 0.0 && self.share >= 1.0
     }
 }
 
 impl Lens {
-    /// 光从哪边来（弧度）、有多跟着鼠标。
+    /// The side the light comes from (radians) and how much it follows the pointer.
     pub fn aim(&self, p: Pointer) -> (f64, f64) {
         let (dx, dy) = (p.x - self.screen[0], p.y - self.screen[1]);
         let follows = self.cursor_light || self.face.as_ref().is_some_and(|x| x.follow != 0.0);
         let mix = if follows { p.mix } else { 0.0 };
         let half = std::f64::consts::PI / 360.0;
-        // 半度一格：鼠标挪一丁点不必重画。
+        // In steps of half a degree: a pointer that hardly moved is no reason to draw again.
         let aim = if mix > 0.0 && dx.hypot(dy) > 0.5 {
             ((dy.atan2(dx) / half) + 0.5).floor() * half
         } else {
@@ -402,7 +402,7 @@ impl Lens {
         })
     }
 
-    /// 边缘映出四周的强弱。
+    /// How strongly the edge mirrors what lies around.
     pub fn mirrors(&self) -> f64 {
         self.strength * self.tune.mirror.max(0.0) * self.clear()
     }
@@ -413,7 +413,7 @@ impl Lens {
         })
     }
 
-    /// 映出来的那圈：多深、够多远、多糊。
+    /// The mirrored ring: how deep it is, how far it reaches, how soft it is.
     pub fn mirror_shape(&self) -> [f64; 3] {
         let reached = self.reached();
         let within = if reached == 0.0 {
@@ -426,7 +426,7 @@ impl Lens {
         [deep, reach, mirror::SOFT * reached]
     }
 
-    /// 四周要取多远；`None` 是这块玻璃不映四周。
+    /// How far around the glass the picture has to go; `None` when this glass mirrors nothing.
     pub fn around(&self) -> Option<f64> {
         let lit = self.face.as_ref().is_some_and(|x| x.kit_light.is_none());
         let height = self.reflection.filter(|_| lit || self.mirrors() > 1e-3)?;
@@ -438,7 +438,7 @@ impl Lens {
         Some((height * mirror::REACH).clamp(least, most))
     }
 
-    /// 要取多糊的底图才够（磨砂分两步算时用）。
+    /// How blurred a picture it needs (for frost worked out in two steps).
     pub fn frost_sigma(&self, dpr: f64) -> f64 {
         match &self.refraction {
             Some(r) if self.blob.as_ref().is_none_or(|b| b.material.is_none()) => {
@@ -448,8 +448,8 @@ impl Lens {
         }
     }
 
-    /// 磨砂先画成一张小图再用：一个点盖几个屏幕像素；0 是不用分两步。原版只有大块才这样，
-    /// `thrifty` 是小块也这样：只磨砂的那档给慢的显卡用。
+    /// Frost is drawn into a smaller picture first: how many device px a texel covers; 0 when one step will do. In the original
+    /// only large glass does this; with `thrifty` small glass does too, for slow graphics cards.
     pub fn frost_texel(&self, dpr: f64, thrifty: bool) -> f64 {
         let sigma = self.frost_sigma(dpr);
         let large = 4.0 * self.hx * self.hy * dpr * dpr >= 150_000.0;
@@ -460,7 +460,7 @@ impl Lens {
         if texel >= 2.0 { texel } else { 0.0 }
     }
 
-    /// 底图可以先缩几级再取。
+    /// How many levels smaller the picture can be read.
     pub fn back_skip(&self, dpr: f64) -> f64 {
         if self.refraction.as_ref().is_some_and(|r| r.blur_mix < 1.0) {
             return 0.0;
@@ -473,14 +473,15 @@ impl Lens {
         }
     }
 
-    /// 这块玻璃要用到着色器的哪些部分。
+    /// The parts of the shader this glass needs.
     pub fn parts(&self, melted: bool, passes: bool) -> Parts {
         let r = self.refraction.as_ref();
         let bezel = self.face.as_ref().map_or(0.0, |x| x.bezel);
         let faced = self.face.as_ref().is_some_and(Face::whole);
         let kitless = self.face.as_ref().is_none_or(|x| x.kit_light.is_none());
         let lifted = r.and_then(|r| r.tab).is_some_and(|t| t.lift > 0.0);
-        // 原版的 `whole`：边框和标签页的镜片由画脸的那段来画，没有脸的都靠自带的光，弯的连着磨砂那一遍。
+        // `whole` in the original: the code of the face also draws a frame and the lens of a tab, glass without a face has
+        // only the kit's light, and bent glass always takes the frost's pass along.
         let tab = r.is_some_and(|r| r.tab.is_some());
         let frame = self.frame.is_some();
         let face = self.face.is_some() || tab || frame;
@@ -499,7 +500,8 @@ impl Lens {
         }
     }
 
-    /// 着色器的全部参数。`uPage`、`uPageAround`、`uAroundTile`、`uFrostPass`、`uAroundBox` 里和底图放在哪有关的由画的人填。
+    /// Every parameter of the shader. What depends on where the painter keeps its pictures (`uPage`, `uPageAround`,
+    /// `uAroundTile`, `uFrostPass`, `uAroundBox`) is the painter's to fill in.
     pub fn uniforms(&self, a: &Around<'_>) -> Uniforms {
         let m = self;
         let mut u = Uniforms::zeroed();
@@ -517,7 +519,7 @@ impl Lens {
         u.uAroundBox = [0.0, 0.0, 1.0, 1.0];
         u.uAroundScale = 1.0;
         if let Some(reach) = m.around() {
-            // 点数往上取整，所以比要的大一点，位置照取整以后的算。
+            // Whole texels, rounded up: a little larger than asked for, and everything is placed by the rounded size.
             let side = |v: f64| ((v + 2.0 * reach) * AROUND_SCALE).ceil().max(2.0) / AROUND_SCALE;
             u.uAroundBox = f([
                 -reach / to,
@@ -732,7 +734,7 @@ impl Lens {
     }
 }
 
-/// 着色器里要用的部分：不用的不编进去，画得快。
+/// The parts of the shader in use: the others are not compiled in, which makes it faster.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct Parts {

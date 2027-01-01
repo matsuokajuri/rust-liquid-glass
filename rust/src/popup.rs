@@ -1,10 +1,14 @@
-//! 从按钮里长出来的面板：菜单、下拉、气泡。按钮的玻璃和面板是同一块，拉开、断开、合上都是它在动。
-//! 逐行照搬 liquid-glass 的 glass-popup.tsx（三种开法：拉丝、变形、生长）。
+//! Surfaces that open out of a control: menus, lists, popovers. The control's glass and the surface are one body.
+//! Ported line by line from `glass-popup.tsx`, with its three openings: `stretch`, `morph` and `grow`.
+// MIT, https://github.com/bilalgursen/liquid-glass
 
 use std::f64::consts::TAU;
 
-use super::layer::Host;
+use super::css::{EASE_OUT, QUICK_OUT};
+use super::layer::{Host, fixed};
+use super::place::{Side, Spot};
 use super::press::Stretch;
+pub use super::scene::Rect;
 use super::spring::{
     GLOW, GLOW_SMALL, Glow, MORPH_GLOW, MORPH_GLOW_SMALL, Spring, Tune, lerp, smooth, springs,
     tune, unit,
@@ -15,7 +19,7 @@ use super::view::{
 };
 
 const TINT: f64 = 0.6;
-/// 面板那种玻璃（CARD）。
+/// CARD: the glass of everything that opens over the page.
 mod card {
     pub const TINT: f64 = 0.6;
     pub const BLUR: f64 = 10.25;
@@ -25,9 +29,14 @@ mod card {
     pub const BEND_CURVE: f64 = 12.0;
     pub const BEND_DEPTH: f64 = 0.7;
 }
+/// `PANEL_DARK.liquid` in glass-surface.tsx: the dark tint of a surface out of a control of `liquid` glass.
+pub const PANEL_DARK_LIQUID: (Rgb, f64) = ([0.0; 3], 0.6);
+/// Under a control painted in its own colour, the surface's tint covers this much.
+const FILLED: f64 = 0.92;
 const FACE_SPREAD: f64 = 56.0;
 const TRIGGER_PAD: f64 = 16.0;
-const SEAM_ROOM: f64 = 4.0;
+/// How far the control's canvas reaches past the seam, under the surface's, so no line shows where they meet.
+const SEAM_OVERLAP: f64 = 1.0;
 const PAD: f64 = 28.0;
 const PAD_BOTTOM: f64 = 56.0;
 const LAST_STAGGERED_PLACE: f64 = 7.0;
@@ -42,7 +51,7 @@ const MAX_GROW_PX: f64 = 6.0;
 const SETTLE: f64 = 0.16;
 const MAX_STRETCH: f64 = 1.06;
 
-/// 拉丝（GOOEY）。
+/// GOOEY in engine.ts: the stretch.
 mod gooey {
     pub const WEIGHT: f64 = 6.0;
     pub const OPEN_SPEED: f64 = 11.0;
@@ -68,7 +77,7 @@ mod gooey {
     pub const SMALL_NECK_WIDE: f64 = 1.2;
 }
 
-/// 变形（MORPH）。
+/// MORPH in engine.ts: the control becomes the surface.
 mod morph {
     pub const OPEN_SPEED: f64 = 30.0;
     pub const OPEN_DAMPING: f64 = 1.0;
@@ -98,7 +107,7 @@ mod morph {
     pub const FROST_TO: f64 = 0.05;
 }
 
-/// 生长（MENU）。
+/// MENU in engine.ts: the control's outline grows into the surface's.
 mod menu {
     pub const OPEN: [f64; 2] = [0.94, 0.18];
     pub const CLOSE: [f64; 2] = [0.56, 0.1];
@@ -122,7 +131,7 @@ mod menu {
     pub const FROST_TO: f64 = 0.3;
 }
 
-/// 快档（QUICK）：开、合各快多少（生长那种是直接给时长）。
+/// QUICK in engine.ts: how much faster each motion plays, opening and closing (for the growing one: its two periods).
 const QUICK_STRETCH: [f64; 2] = [2.12, 1.12];
 const QUICK_MORPH: [f64; 2] = [3.4, 2.08];
 const QUICK_MENU: [f64; 2] = [0.4, 0.27];
@@ -135,33 +144,28 @@ pub enum Opening {
     Grow,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Rect {
-    pub x: f64,
-    pub y: f64,
-    pub w: f64,
-    pub h: f64,
-}
-
-impl Rect {
-    fn right(&self) -> f64 {
-        self.x + self.w
-    }
-    fn bottom(&self) -> f64 {
-        self.y + self.h
-    }
-    fn mid(&self) -> [f64; 2] {
-        [self.x + self.w / 2.0, self.y + self.h / 2.0]
-    }
-}
-
-/// 打开的面板：停在哪、圆角多大、里面的列表在哪、有几行。
+/// The surface that is open: where it lies, its corners, where its list lies, and how many items that holds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Panel {
     pub at: Rect,
     pub radius: f64,
     pub list: Rect,
     pub items: usize,
+    /// Where it is placed against its control, on every frame. `None`: `at` and `list` are set by hand.
+    pub spot: Option<Spot>,
+}
+
+impl Panel {
+    /// A surface of this size, whose list lies at `list` in it. (The list's box is read as the browser gives it, in whole px.)
+    pub fn new(size: [f64; 2], radius: f64, list: Rect, items: usize, spot: Spot) -> Self {
+        Self {
+            at: Rect::new(0.0, 0.0, size[0], size[1]),
+            radius,
+            list: Rect::new(whole(list.x), whole(list.y), whole(list.w), whole(list.h)),
+            items,
+            spot: Some(spot),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -178,20 +182,23 @@ struct Moment {
 #[allow(clippy::struct_excessive_bools)]
 pub struct Popup {
     pub opening: Opening,
-    /// 变形时往下落还是往上起。
+    /// `from: 'bottom'`: which way a morphing surface comes into place.
     pub from_bottom: bool,
     pub quick: bool,
+    /// What the control is made of. (The surface is frosted on every one of them.)
     pub kind: Surface,
+    /// `data-glass-fill`: the control is painted in this colour, and the surface follows it.
+    pub fill: Option<Rgb>,
     pub host: Option<Host>,
     pub panel: Option<Panel>,
-    /// 该开着。
+    /// `data-open`: it is open, or on its way.
     pub wanted: bool,
     pub hovered: bool,
     pub pressed: bool,
     pub held: bool,
-    /// 用键盘开的：不要动画。
+    /// Turned by a key: there or gone at once, with no motion.
     pub by_key: bool,
-    /// 晚了一帧才有面板：下一帧多走一步，和按下的那一帧就动的一样快。
+    /// The surface came a frame late: the next frame takes one step more.
     pub late: bool,
 
     open: Spring,
@@ -233,26 +240,45 @@ pub struct Popup {
     dir: f64,
     reveal: f64,
     out: f64,
-    /// 合完了，可以把面板拿掉。
+    /// Back in the control: the surface may leave the page.
     pub gone: bool,
+    /// The control's box as it is now, and the height it had on the frame before: UI SDK writes that one on the
+    /// surface (`--anchor-height`) after the glass has been drawn.
+    anchor: Option<Rect>,
+    tall: f64,
+    /// The side the surface landed on.
+    pub side: Side,
+    /// How far the surface on the page is from where its glass was worked out (the lag of `--anchor-height`).
+    pub slip: f64,
+    /// `data-glass-label=in`: seconds since the letters of a morphing control's label began to come back.
+    spelt: Option<f64>,
 }
 
-/// 面板里的字、按钮上的字该怎么跟着动。
+/// How the control's label and the surface's list move with the glass.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Carry {
-    /// 按钮上的字：上下晃多少、横竖缩放、多显、多糊。
+    /// The label: how far it sways down, its squash across and down, its opacity and its blur.
     pub sway: [f64; 3],
     pub label: f64,
     pub label_blur: f64,
-    /// 列表：挪多少、缩放、裁成什么框（上右下左和圆角，已换回列表自己的大小）、多糊、多显。
+    /// The light on the label, and on the list ([`lit`]).
+    pub label_lit: f64,
+    pub list_lit: f64,
+    /// Seconds since the label's letters began to come back in ([`letter`]).
+    pub spelt: Option<f64>,
+    /// The list: how far it is moved, its zoom, its cut (`inset()` top, right, bottom, left, and its corners, in the list's own px), its blur and its opacity.
     pub ride: [f64; 2],
     pub zoom: [f64; 2],
     pub clip: Option<[f64; 6]>,
     pub soft: f64,
     pub out: f64,
-    /// 一行行出来时走到第几秒。
+    /// Seconds since the first item started to come in.
     pub items: f64,
-    /// 面板底下的影子：框和圆角、多深。
+    /// `data-glass-arriving`: the items still rise into place, and the list shows nothing past its own box.
+    pub arriving: bool,
+    /// `data-glass-morphing`: the label is on its way out or gone, its letters and icons at once.
+    pub morphing: bool,
+    /// The shadow under the surface: its box, its corners, its opacity.
     pub shadow: Option<(Rect, f64, f64)>,
 }
 
@@ -262,19 +288,59 @@ impl Default for Carry {
             sway: [0.0, 1.0, 1.0],
             label: 1.0,
             label_blur: 0.0,
+            label_lit: 0.0,
+            list_lit: 0.0,
+            spelt: None,
             ride: [0.0; 2],
             zoom: [1.0; 2],
             clip: None,
             soft: 0.0,
             out: 0.0,
             items: 0.0,
+            arriving: false,
+            morphing: false,
             shadow: None,
         }
     }
 }
 
-/// 糊得不到这么多物理像素就不糊。
+/// SOFT_MIN: the blur ends at this many device px instead of thinning to nothing.
 const SOFT_MIN: f64 = 2.0;
+
+/// `litAt`: what the light does to the content it reaches, for its strength there ([`Carry::label_lit`]):
+/// its `brightness()`, and the white bloom around it, `drop-shadow(0 0 … rgb(255 255 255 / …))`: its
+/// deviation and its alpha. `None`: too weak to show.
+pub fn lit(a: f64) -> Option<(f64, [f64; 2])> {
+    (a >= 0.02).then(|| {
+        let k = a.min(1.0);
+        (1.0 + a * 0.55, [7.0 * k, 0.65 * (a / 2.0).min(1.0)])
+    })
+}
+
+/// `glass-char`: the opacity, the blur and the brightness of the letter at this place of a label that
+/// has been coming back for `t` seconds. `delay`: its `--glass-at`.
+pub fn letter(t: f64, place: usize, delay: f64, quick: bool) -> [f64; 3] {
+    let t = t - delay;
+    let (long, curve) = if quick {
+        (0.25, QUICK_OUT)
+    } else {
+        (0.4, EASE_OUT)
+    };
+    let k = curve.at((t - place as f64 * 0.01) / long);
+    [k, 10.0 * (1.0 - k), k]
+}
+
+/// How long the letters take, the last one of `count` with them.
+pub fn spelling(count: usize, delay: f64, quick: bool) -> f64 {
+    delay + count.saturating_sub(1) as f64 * 0.01 + if quick { 0.25 } else { 0.4 }
+}
+
+/// `--glass-in` of an item of a stretching list: how far it has come in, by its place in the queue
+/// and the seconds since the first one started ([`Carry::items`]). It is that opaque, and
+/// `6 × (1 − it)` px below its place.
+pub fn arrived(items: f64, place: usize) -> f64 {
+    unit((items - (place as f64).min(LAST_STAGGERED_PLACE) * gooey::ITEMS_GAP) / gooey::ITEMS_FADE)
+}
 
 fn reveal_end(place: f64) -> f64 {
     place.min(LAST_STAGGERED_PLACE) * gooey::ITEMS_GAP + gooey::ITEMS_FADE
@@ -305,7 +371,7 @@ struct Lighting {
     spill: f64,
 }
 
-/// 量好的一帧。
+/// What one frame measures.
 pub struct Shape {
     a: Rect,
     c: Option<Rect>,
@@ -325,7 +391,7 @@ pub struct Shape {
 }
 
 impl Shape {
-    /// 面板还和按钮连着。
+    /// The two canvases still draw one shape.
     pub fn together(&self) -> bool {
         !self.parted && self.morph.is_none()
     }
@@ -340,18 +406,18 @@ impl Popup {
         self.sw_scale.unwrap_or(Spring::at(1.0))
     }
 
-    /// 按钮整个放大多少。
+    /// How much the control is scaled.
     pub fn grow(&self) -> f64 {
         self.sw_scale().x
     }
 
-    /// 关好了，按钮就能像普通按钮那样被拖着走。
+    /// Shut, the control is a button: it can be pulled.
     pub fn shut(&self) -> bool {
         !self.wanted && self.open.x < 0.004
     }
 
     fn max_scale(&self) -> f64 {
-        1.0 + (2.0 * MAX_GROW_PX) / self.host.map_or(1.0, |h| h.w).max(1.0)
+        1.0 + (2.0 * MAX_GROW_PX) / self.host.map_or(1.0, |h| whole(h.w)).max(1.0)
     }
 
     fn morphs(&self) -> bool {
@@ -370,7 +436,7 @@ impl Popup {
         }
     }
 
-    /// 亮一下。`at` 相对按钮此刻的正中；`shown` 是按钮此刻看上去的大小。
+    /// Light at `at`, measured from the control's middle as it is now.
     fn light(&mut self, at: [f64; 2], gain: f64, in_list: bool, wide: bool) {
         let Some(host) = self.host else { return };
         if self.grows() && in_list {
@@ -380,7 +446,7 @@ impl Popup {
             self.glow_spread = Spring::at(0.0);
         }
         self.glow_at = at;
-        self.glow_small = smallness(host.w, host.h);
+        self.glow_small = smallness(whole(host.w), whole(host.h));
         let t = self.glow_tune();
         let more = gain * if in_list { t.select } else { 1.0 };
         self.glow_level = (self.glow.x.max(0.0) + more).min(t.stack);
@@ -389,7 +455,7 @@ impl Popup {
         self.glow_hold = t.hold;
     }
 
-    /// 按在按钮上（`at` 相对按钮此刻的正中，`shown` 是它此刻的大小）。
+    /// A press on the control: `at` from its middle as it is now, `shown` its size as it is now.
     pub fn press(&mut self, at: [f64; 2], shown: [f64; 2]) {
         self.pressed = true;
         let at = [0, 1].map(|i| at[i].clamp(-shown[i] / 2.0, shown[i] / 2.0));
@@ -397,7 +463,7 @@ impl Popup {
         self.light(at, 1.0, false, wide);
     }
 
-    /// 在面板里选了一行（`at` 是窗口里的位置）。
+    /// A press on an item in the list, at this place on the page.
     pub fn pick_at(&mut self, at: [f64; 2]) {
         let Some([x, y]) = self.host.map(|h| h.middle()) else {
             return;
@@ -434,10 +500,19 @@ impl Popup {
             (self.glow, self.glow_spread) = Default::default();
             (self.glow_hold, self.settle) = (0.0, 0.0);
             self.not_shut = !shut;
+            self.spelt = None;
             return false;
         }
-        if shut && self.not_shut && !self.morphs() {
-            self.settle = SETTLE;
+        self.spelt = self.spelt.map(|t| t + dt);
+        if shut && self.not_shut {
+            if self.morphs() {
+                self.spelt = Some(0.0);
+            } else {
+                self.settle = SETTLE;
+            }
+        }
+        if !shut {
+            self.spelt = None;
         }
         self.not_shut = !shut;
         let greeting = self.settle > 0.0;
@@ -781,8 +856,9 @@ impl Popup {
         self.moving
     }
 
-    /// 走一步；还在动就是 `true`。
+    /// One step; true while anything still moves.
     pub fn step(&mut self, dt: f64, still: bool) -> bool {
+        self.tall = self.anchor.map_or(self.tall, |a| a.h);
         let snap = still || (self.wanted != self.was_open && self.by_key);
         self.was_open = self.wanted;
         if std::mem::take(&mut self.late) {
@@ -792,8 +868,78 @@ impl Popup {
         self.step_swell(dt, snap) || morphing
     }
 
-    fn material(&self, dark: bool) -> Material {
-        let (color, frost) = panel_color(dark);
+    /// The control as it stands on the page: swollen, pulled.
+    pub fn anchor(&self, stretch: Stretch) -> Option<Rect> {
+        let h = self.host?;
+        let [x, y] = h.middle();
+        let even = stretch.sx == 1.0 && stretch.sy == 1.0;
+        let scale = |k: f64| {
+            let g = self.grow();
+            if even { fixed(g, 4) } else { fixed(g * k, 5) }
+        };
+        let (w, t) = (h.w * scale(stretch.sx), h.h * scale(stretch.sy));
+        Some(Rect::new(
+            x + fixed(stretch.x, 3) - w / 2.0,
+            y + fixed(stretch.y, 3) - t / 2.0,
+            w,
+            t,
+        ))
+    }
+
+    /// Puts the surface where its control is now.
+    pub fn settle(&mut self, stretch: Stretch, window: [f64; 2], dpr: f64) {
+        let Some(anchor) = self.anchor(stretch) else {
+            return;
+        };
+        if self.anchor.replace(anchor).is_none() {
+            self.tall = anchor.h;
+        }
+        let tall = self.tall;
+        let Some((p, spot)) = self
+            .panel
+            .as_mut()
+            .and_then(|p| Some((p.spot?, p)))
+            .map(|(s, p)| (p, s))
+        else {
+            return;
+        };
+        let size = [p.at.w, p.at.h];
+        let (at, side) = spot.place(anchor, tall, size, window, dpr);
+        p.list.x += at.x - p.at.x;
+        p.list.y += at.y - p.at.y;
+        (p.at, self.side) = (at, side);
+        self.slip = spot.shift(side, anchor.h, size[1]) - spot.shift(side, tall, size[1]);
+    }
+
+    /// `readColours`: what covers the control and the surface, and whether they read as dark.
+    fn colours(&self, behind: Rgb) -> Colours {
+        if let Some(fill) = self.fill {
+            return Colours {
+                dark: surface::luminance(fill) <= 0.5,
+                tint: fill,
+                cover: 1.0,
+                card: (fill, FILLED),
+            };
+        }
+        let dark = surface::luminance(behind) <= 0.5;
+        Colours {
+            dark,
+            tint: if dark { [0.0; 3] } else { [1.0; 3] },
+            cover: TINT,
+            card: match (dark, self.kind) {
+                (false, _) => ([1.0; 3], card::TINT),
+                (true, Surface::Liquid) => PANEL_DARK_LIQUID,
+                (true, _) => PANEL_DARK,
+            },
+        }
+    }
+
+    /// The glass reads as dark (`data-glass-tone`): light text on it, and the deeper shadow.
+    pub fn dark(&self) -> bool {
+        self.host.is_some_and(|h| self.colours(h.surface).dark)
+    }
+
+    fn material(&self, (color, frost): (Rgb, f64)) -> Material {
         Material {
             frost,
             blur: card::BLUR,
@@ -807,20 +953,28 @@ impl Popup {
         }
     }
 
-    /// 量一帧：按钮和面板此刻各是什么形状。
+    /// What both canvases need, this frame.
     pub fn measure(&mut self, stretch: Stretch) -> Option<Shape> {
         let host = self.host?;
         let sc = ((self.sw_scale().x * 1e4).round() / 1e4).max(0.5);
+        // At rest the glass is as large as its control measures; swollen or pulled it is drawn at the control's
+        // size without that, which the browser gives in whole px (`offsetWidth`).
+        let rests = sc == 1.0 && stretch.sx == 1.0 && stretch.sy == 1.0;
+        let [w, h] = if rests {
+            [host.w, host.h]
+        } else {
+            [whole(host.w), whole(host.h)]
+        };
         let a = Rect {
-            x: host.x + stretch.x,
-            y: host.y + stretch.y,
-            w: host.w,
-            h: host.h,
+            x: host.x + stretch.x + (host.w - w) / 2.0,
+            y: host.y + stretch.y + (host.h - h) / 2.0,
+            w,
+            h,
         };
         if a.w < 2.0 || a.h < 2.0 {
             return None;
         }
-        let dark = surface::luminance(host.surface) <= 0.5;
+        let colours = self.colours(host.surface);
         self.glow_small = smallness(a.w, a.h);
         let (morphs, grows) = (self.morphs(), self.grows());
         let sk = lerp(
@@ -887,7 +1041,7 @@ impl Popup {
         };
         self.joined = false;
         if let (Some(c), Some(panel)) = (c, panel) {
-            let material = Some(self.material(dark));
+            let material = Some(self.material(colours.card));
             match self.opening {
                 Opening::Stretch => self.measure_stretch(&mut s, c, panel, b, rc, dir, material),
                 Opening::Morph => self.measure_morph(&mut s, c, panel, material),
@@ -1000,7 +1154,7 @@ impl Popup {
         let (a, body) = (s.a, &s.body);
         let apart_y = c.y >= a.bottom() - 0.5 || c.bottom() <= a.y + 0.5;
         let apart_x = c.x >= a.right() - 0.5 || c.right() <= a.x + 0.5;
-        let [mx, my] = c.mid();
+        let [mx, my] = c.middle();
         let off_x = (mx - body.cx).abs() / c.w.max(1.0);
         let off_y = (my - body.cy).abs() / c.h.max(1.0);
         let along_y = if apart_y == apart_x {
@@ -1100,17 +1254,21 @@ impl Popup {
     }
 
     fn lens_for(&self, at: Rect, s: &Shape, card: f64) -> Lens {
-        let host = self.host.expect("量过形状才有镜片");
-        let dark = surface::luminance(host.surface) <= 0.5;
-        let tint: Rgb = if dark { [0.0; 3] } else { [1.0; 3] };
-        let (card_tint, card_cover) = panel_color(dark);
-        let face = (self.kind != Surface::Liquid && card < 1.0).then(|| {
+        let host = self.host.expect("measured");
+        let Colours {
+            dark,
+            tint,
+            cover,
+            card: (card_tint, card_cover),
+        } = self.colours(host.surface);
+        let faced = self.kind != Surface::Liquid && self.fill.is_none() && card < 1.0;
+        let face = faced.then(|| {
             let mut face = surface::face(self.kind, [s.a.w, s.a.h], dark, false, 0.5);
             face.share = (1.0 - card).min(0.9999);
             face.frost = Some(FROST);
             face.spread = lerp(FACE_SPREAD, 3.0, smooth(0.55, 0.95, s.t));
             if face.kit_light.is_some() {
-                face.kit_light = Some(TINT);
+                face.kit_light = Some(cover);
             }
             face
         });
@@ -1165,7 +1323,7 @@ impl Popup {
                 dispersion: lerp(0.12, 0.0, card),
                 blur_center: 0.35,
                 blur_edge: 2.2,
-                frost: lerp(TINT, card_cover, card),
+                frost: lerp(cover, card_cover, card),
                 blur: card::BLUR * card,
                 blur_mix: card::FROST_MIX,
                 radial: 0.0,
@@ -1192,7 +1350,7 @@ impl Popup {
         }
     }
 
-    /// 生长那种：按钮和面板始终是同一块。
+    /// A growing shape is the whole lens, on either canvas: no control beside it.
     fn single(&self, m: &mut Lens, s: &Shape) {
         let (Some((g, ..)), Some(b)) = (s.grown, &s.blob) else {
             return;
@@ -1209,7 +1367,7 @@ impl Popup {
         m.screen = [g.cx, g.cy];
     }
 
-    /// 按钮那块玻璃；它已经跟着面板走了就是 `None`。第二个是只画哪一块（和面板接缝时）。
+    /// The control's lens, or `None` once the surface's canvas draws it too; and the only box it shows in, where the two meet.
     pub fn trigger(&self, s: &Shape, dpr: f64) -> Option<(Lens, Option<Rect>)> {
         let on_panel = s.morph.is_some() && self.panel_drawn && (s.t >= 0.004 || self.wanted);
         if on_panel || (s.grown.is_some() && s.parted && self.panel_drawn) {
@@ -1235,11 +1393,12 @@ impl Popup {
             m.blob = None;
         }
         self.single(&mut m, s);
-        let cut = (s.c.is_some() && self.panel_drawn && !s.parted).then(|| self.seam(s, dpr));
+        let cut = (s.c.is_some() && self.panel_drawn && !s.parted)
+            .then(|| self.seam(s, dpr).grown(SEAM_OVERLAP));
         Some((m, cut))
     }
 
-    /// 按钮和面板的接缝：缝里归按钮画，缝外归面板画。
+    /// Where the two canvases meet: the control's box, on whole device pixels.
     pub fn seam(&self, s: &Shape, dpr: f64) -> Rect {
         let snap = |v: f64| (v * dpr).round() / dpr;
         let (x, y) = (snap(s.a.x), snap(s.a.y));
@@ -1251,7 +1410,7 @@ impl Popup {
         }
     }
 
-    /// 面板那块玻璃。第二个是不画哪一块（归按钮画）。
+    /// The surface's lens, and the box it leaves out (the control's canvas draws that).
     pub fn panel(&mut self, s: &Shape, dpr: f64) -> Option<(Lens, Option<Rect>)> {
         let Some(c) = s.c.filter(|_| s.t >= 0.004 || self.wanted) else {
             self.panel_drawn = false;
@@ -1265,29 +1424,18 @@ impl Popup {
         };
         let x = (a.x.min(c.x) - PAD).floor();
         let y = (a.y.min(c.y) - PAD - carried.max(0.0)).floor();
-        let mut at = Rect {
+        let at = Rect {
             x,
             y,
             w: (a.right().max(c.right()) + PAD - x).ceil(),
             h: (a.bottom().max(c.bottom()) + PAD_BOTTOM + (-carried).max(0.0) - y).ceil(),
         };
-        // 很长的菜单往上弹出时会冲过头，原来留的边不够，顶上会缺一截：冲出去多少就再让出多少。
-        if let Some((g, ..)) = &s.grown {
-            let over = at.y - (g.cy - g.hy);
-            if over > 0.0 {
-                let more = (over + SEAM_ROOM).ceil();
-                at.y -= more;
-                at.h += more;
-            }
-            at.h = at.h.max((g.cy + g.hy - at.y).ceil());
-        }
-        let first = !self.panel_drawn;
         self.panel_drawn = true;
         if s.grown.is_some() {
             let mut m = self.lens_for(at, s, s.card);
             self.single(&mut m, s);
             m.reflection = (!s.parted).then_some(a.h);
-            let cut = (!s.parted && !first).then(|| self.seam(s, dpr));
+            let cut = (!s.parted).then(|| self.seam(s, dpr));
             return Some((m, cut));
         }
         let card = if s.parted {
@@ -1316,15 +1464,20 @@ impl Popup {
         Some((m, cut))
     }
 
-    /// 字该怎么跟着动。
+    /// How the label and the list move with the glass.
     pub fn carry(&self, s: &Shape, dpr: f64) -> Carry {
-        // 不到一点点的模糊看不出来，还要多画一遍，就不糊。
+        // (A blur this small is not seen, and would cost a pass.)
         let soft = |v: f64| if v * dpr >= SOFT_MIN { v } else { 0.0 };
         let shown = reveal_end(self.panel.map_or(0.0, |p| p.items as f64));
         let mut k = Carry {
             sway: s.sway,
             out: self.out,
             items: self.reveal.min(shown),
+            arriving: self.opening == Opening::Stretch
+                && self.panel.is_some()
+                && (self.wanted || self.rewind.is_some())
+                && self.reveal < shown,
+            spelt: self.spelt,
             ..Carry::default()
         };
         if let (Some(_), Some(b)) = (s.c, &s.blob) {
@@ -1346,7 +1499,7 @@ impl Popup {
                 } else {
                     0.0
                 };
-                k.label = 1.0 - away;
+                (k.label, k.morphing) = (1.0 - away, away > 0.0);
                 k.label_blur = menu::LABEL_BLUR * away;
                 let (Some((g, along_y, dir)), Some(l)) = (s.grown, list) else {
                     return k;
@@ -1366,8 +1519,8 @@ impl Popup {
                         k.ride[0] = push(l.w);
                     }
                 }
-                let middle = [l.mid()[0] + k.ride[0], l.mid()[1] + k.ride[1]];
-                // 只有玻璃比列表小的时候才裁。
+                let middle = [l.middle()[0] + k.ride[0], l.middle()[1] + k.ride[1]];
+                // Cut only while the glass is still smaller than the list on some side.
                 k.clip =
                     Some(clip(g, l, middle, [z; 2])).filter(|c| c[..4].iter().any(|v| *v > 0.5));
                 if self.out < 1.0 {
@@ -1376,6 +1529,22 @@ impl Popup {
             }
             Opening::Morph => {
                 k.label = 1.0 - smooth(0.0, morph::LABEL_OUT, s.t);
+                k.morphing = k.label < 1.0;
+                // The light reaches what lies on the glass too, as strong as it is there.
+                let lit_at = |x: f64, y: f64| {
+                    s.lit.as_ref().map_or(0.0, |l| {
+                        let d = (x - l.x).hypot(y - l.y) / l.r.max(1.0);
+                        l.amount * (-d * d).exp()
+                    })
+                };
+                k.label_lit = lit_at(0.0, 0.0);
+                // (A light kept to the control never reaches the surface's content.)
+                if let Some((g, _)) = s
+                    .morph
+                    .filter(|_| s.lit.as_ref().is_some_and(|l| l.on_blob))
+                {
+                    k.list_lit = lit_at(g.cx - s.body.cx, g.cy - s.body.cy);
+                }
                 let done = (self.open.x - 1.0).abs() < 1e-3
                     && (self.cross.x - 1.0).abs() < 1e-3
                     && self.calm.x > 0.999
@@ -1386,7 +1555,7 @@ impl Popup {
                 if done {
                     return k;
                 }
-                let ([lx, ly], [mx, my]) = (l.mid(), c.mid());
+                let ([lx, ly], [mx, my]) = (l.middle(), c.middle());
                 let fit = fit_in(
                     g,
                     [(lx - mx) * zoom[0], (ly - my) * zoom[1]],
@@ -1403,7 +1572,7 @@ impl Popup {
     }
 }
 
-/// 列表露出玻璃的部分裁掉：上右下左各裁多少，圆角横竖各多大。
+/// The glass's box in the list's own space: `inset()` top, right, bottom, left, and the corners' two radii.
 fn clip(g: Shaped, l: Rect, [x, y]: [f64; 2], [kx, ky]: [f64; 2]) -> [f64; 6] {
     [
         l.h / 2.0 + (g.cy - g.hy - y) / ky,
@@ -1415,7 +1584,7 @@ fn clip(g: Shaped, l: Rect, [x, y]: [f64; 2], [kx, ky]: [f64; 2]) -> [f64; 6] {
     ]
 }
 
-/// 列表缩到多小才放得进这块玻璃。
+/// `fitIn`: how much a box must shrink to lie inside the rounded glass.
 fn fit_in(g: Shaped, [ox, oy]: [f64; 2], [w, h]: [f64; 2]) -> f64 {
     let r = g.r.min(g.hx).min(g.hy);
     let inside = |k: f64| {
@@ -1441,15 +1610,19 @@ fn fit_in(g: Shaped, [ox, oy]: [f64; 2], [w, h]: [f64; 2]) -> f64 {
     lo
 }
 
+/// Whole px, as `offsetWidth` gives a length.
+fn whole(v: f64) -> f64 {
+    (v + 0.5).floor()
+}
+
 fn smallness(w: f64, h: f64) -> f64 {
     1.0 - smooth(2.0, 2.4, w / h.max(1.0))
 }
 
-/// 面板的底色和浓度。
-fn panel_color(dark: bool) -> (Rgb, f64) {
-    if dark {
-        PANEL_DARK
-    } else {
-        ([1.0; 3], card::TINT)
-    }
+/// What [`Popup::colours`] reads.
+struct Colours {
+    dark: bool,
+    tint: Rgb,
+    cover: f64,
+    card: (Rgb, f64),
 }
