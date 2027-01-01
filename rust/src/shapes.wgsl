@@ -429,10 +429,21 @@ fn fs(q: Quad) -> @location(0) vec4<f32> {
             if more.x > 0.01 { a = blurred(p, box_, round, more.x); } else { a = covered(m, p, box_, round); }
             return color * ((1.0 - a) * here * keep);
         }
-        // A picture; more: its mip level, whether it is drawn in `color`, and how far to keep from its edge.
+        // A picture; more: its mip level, whether it is drawn in `color`, and how far to keep from its edge. round: it
+        // comes through a layer with texels this large, the first of which begins there.
         case 4u: {
             let uv = (p - box_.xy) / box_.zw;
-            let c = textureSampleLevel(pic, smooth_, uv, more.x);
+            var c: vec4<f32>;
+            if round.x > 0.0 {
+                let on = (p - round.zw) / round.xy - 0.5;
+                let u = on - floor(on);
+                for (var i = 0; i < 4; i++) {
+                    let k = vec2(f32(i & 1), f32(i >> 1));
+                    let way = mix(1.0 - u, u, k);
+                    let at = round.zw + (floor(on) + k + 0.5) * round.xy;
+                    c += textureSampleLevel(pic, smooth_, (at - box_.xy) / box_.zw, more.x) * (way.x * way.y);
+                }
+            } else { c = textureSampleLevel(pic, smooth_, uv, more.x); }
             let here = covered(m, p, box_, vec4(0.0)) * keep;
             if more.y > 0.5 { return color * (c.a * here); }
             return c * (color.a * here);

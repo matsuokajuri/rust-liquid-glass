@@ -5,6 +5,7 @@
 use std::f64::consts::TAU;
 
 use super::css::{EASE_OUT, QUICK_OUT};
+use super::engine::Borne;
 use super::layer::{Host, fixed};
 use super::place::{Side, Spot};
 use super::press::Stretch;
@@ -936,10 +937,16 @@ impl Popup {
         ))
     }
 
-    /// The control's `translate` and `scale` as its style has them, if it is moved.
-    pub fn borne(&self, stretch: Stretch) -> Option<([f64; 2], [f64; 2])> {
+    /// The control as its style moves and scales it, if it does.
+    pub fn borne(&self, stretch: Stretch) -> Option<Borne> {
         let to = [fixed(stretch.x, 3), fixed(stretch.y, 3)];
-        (to != [0.0; 2]).then(|| (to, self.zoomed(stretch)))
+        let by = self.zoomed(stretch);
+        let at = self.anchor(stretch)?;
+        (to != [0.0; 2] || by != [1.0; 2]).then_some(Borne {
+            to,
+            by,
+            at: [at.x, at.y],
+        })
     }
 
     /// Its `scale`: how far it is swollen, times the stretch of a pull.
@@ -1080,8 +1087,14 @@ impl Popup {
             }
         };
         let a = Rect {
-            x: host.x + stretch.x + (host.w - w) / 2.0 + off(host.w, host.x, 0.0, stretch.sx),
-            y: host.y + stretch.y + (host.h - h) / 2.0 + off(host.h, host.y, self.down, stretch.sy),
+            x: host.x
+                + fixed(stretch.x, 3)
+                + (host.w - w) / 2.0
+                + off(host.w, host.x, 0.0, stretch.sx),
+            y: host.y
+                + fixed(stretch.y, 3)
+                + (host.h - h) / 2.0
+                + off(host.h, host.y, self.down, stretch.sy),
             w,
             h,
         };

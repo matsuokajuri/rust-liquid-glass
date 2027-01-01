@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use wgpu::{TextureFormat, TextureView};
 
-use crate::engine::{Engine, Id};
+use crate::engine::{Borne, Engine, Id};
 use crate::path::{Cut, Path, per_radian};
 use crate::scene::{
     Group, Item, Matrix, Own, Owner, Paint, PictureId, Rect, Rgba, Scene, Sheet, Small,
@@ -1524,6 +1524,7 @@ impl Painter {
                         continue;
                     };
                     let mut r = w.stands(*id, m);
+                    let mut through = [0.0; 4];
                     if w.page && m.scale == 1.0 && m.stretched == [1.0; 2] {
                         // (A canvas in something that was moved stands on the grid from there.)
                         let grid = w.f.grid;
@@ -1535,19 +1536,22 @@ impl Painter {
                         };
                         r = snapped(&Rect::new(r.x - by[0], r.y - by[1], r.w, r.h), grid);
                         (r.x, r.y) = (r.x + by[0], r.y + by[1]);
-                        // (Laid out a fraction of a px off its host's corner, painted from a whole one on, and scaled.)
-                        let borne = w.f.engine.views.get(id).and_then(|v| v.borne);
-                        if let Some((to, by)) = borne {
-                            let off = |at: f64| ((at * grid + 0.5 + 1e-6).floor() / grid) - at;
-                            r.x += off(r.x - to[0]) * by[0];
-                            r.y += off(r.y - to[1]) * by[1];
+                        if let Some(b) = w.f.engine.views.get(id).and_then(|v| v.borne) {
+                            (r, through) = borne(&r, &b, grid, w.f.dpr, tex.size);
                         }
                     }
                     let at = Place {
                         matrix: w.glass_to,
                         ..place
                     };
-                    self.canvas_on(&tex, &r, &at, layer, Some(u64::from(*id) << 40 | times));
+                    self.canvas_on(
+                        &tex,
+                        &r,
+                        through,
+                        &at,
+                        layer,
+                        Some(u64::from(*id) << 40 | times),
+                    );
                 }
                 Item::Small(s) => {
                     // (Counted from the start of the scene: only its own list has any.)
@@ -1570,6 +1574,7 @@ impl Painter {
                     self.canvas_on(
                         &tex,
                         &snap(&s.at),
+                        [0.0; 4],
                         &Place { matrix, ..place },
                         layer,
                         Some(sum),
@@ -1940,10 +1945,12 @@ impl Painter {
     }
 
     /// A canvas drawn by other code: a glass, or a control's own.
+    /// `through`: how large the texels of a layer are that it comes through on its way, and where the first one begins.
     fn canvas_on(
         &mut self,
         tex: &Tex,
         r: &Rect,
+        through: [f64; 4],
         place: &Place,
         layer: &mut Layer,
         version: Option<u64>,
@@ -1952,7 +1959,7 @@ impl Painter {
         let it = self.shape(
             4,
             r,
-            [0.0; 4],
+            through,
             [0.0, 0.0, 0.0, place.opacity as f32],
             [0.0; 4],
             [0.0; 2],
@@ -2675,7 +2682,7 @@ impl Painter {
                                 // Pixels are worked out four at a time, in squares that begin at
                                 // even places. A square that the scissor cuts gets wrong slopes
                                 // from some software renderers, so whole ones are drawn; the shader
-                                // hides what was not asked for, which it is told in the instance.
+                                // leaves out what was not asked for, which it is told in the instance.
                                 let mut start = 0;
                                 if let Some([x, y, w, h]) = *room {
                                     let (l, t) = (x & !1, y & !1);
@@ -2736,6 +2743,25 @@ fn rect(r: &Rect) -> [f32; 4] {
 /// A border is a whole number of px wide, and never nothing.
 fn border(width: f64, grid: f64) -> f64 {
     (width * grid).floor().max(1.0) / grid
+}
+
+/// Where the canvas of a host lies that is moved and scaled, and the layer it comes through (see `canvas_on`).
+fn borne(r: &Rect, b: &Borne, grid: f64, dpr: f64, size: [u32; 2]) -> (Rect, [f64; 4]) {
+    if b.to != [0.0; 2] {
+        // Laid out a fraction of a px off its host's corner, it is painted from a whole one on, and then scaled.
+        let off = |at: f64| (at * grid + 0.5 + 1e-6).floor() / grid - at;
+        let x = r.x + off(r.x - b.to[0]) * b.by[0];
+        let y = r.y + off(r.y - b.to[1]) * b.by[1];
+        return (Rect::new(x, y, r.w, r.h), [0.0; 4]);
+    }
+    // Chrome keeps a canvas of fewer px than this in memory, not on the GPU, and paints it with the rest of its host.
+    // What is scaled is painted half as large again as the page, so as not to be painted anew at every step, and as
+    // large as the page once it is smaller than that.
+    if b.by == [1.0; 2] || u64::from(size[0]) * u64::from(size[1]) >= 257 * 256 {
+        return (*r, [0.0; 4]);
+    }
+    let [x, y] = b.by.map(|k| k / (dpr * if k > 1.0 { 1.5 } else { 1.0 }));
+    (*r, [x, y, b.at[0], b.at[1]])
 }
 
 /// A box of the layout on whole px: each side by itself, as browsers put it there.

@@ -107,6 +107,10 @@ impl Spot {
         };
         let wanted = match self.align {
             Align::Start => start + self.along,
+            // (`anchor(center)` is a 64th of a px by itself.)
+            Align::Center if !self.by_script => {
+                start + (length * 32.0).round() / 64.0 - size / 2.0 + self.along
+            }
             Align::Center => start + (length - size) / 2.0 + self.along,
             Align::End => start + length - size - self.along,
         };
@@ -263,6 +267,20 @@ mod tests {
         assert_eq!(put(end, corner, [200.0, 100.0]).0, [8.0, 76.0]);
         let gone = Rect::new(-300.0, 20.0, 48.0, 48.0);
         assert_eq!(put(end, gone, [200.0, 100.0]).0[0], -252.0);
+    }
+
+    #[test]
+    fn the_middle_of_a_control_is_a_64th_by_itself() {
+        // (Measured: a control on its way back from a pull.)
+        let spot = Spot {
+            side: Side::Bottom,
+            align: Align::Center,
+            off: 8.0,
+            ..Spot::default()
+        };
+        let at = |x: f64, w: f64| put(spot, Rect::new(x, 391.0, w, 52.0), [176.0, 221.0]).0[0];
+        assert_eq!(at(697.1654, 52.6512), 636.0);
+        assert_eq!(at(695.853, 49.252), 632.0);
     }
 
     #[test]

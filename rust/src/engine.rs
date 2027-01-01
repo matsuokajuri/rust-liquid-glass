@@ -61,9 +61,8 @@ pub struct View {
     /// How far its host goes once the glass is drawn and before the frame is shown: the canvas goes along with it (a
     /// surface whose control moves with the glass that holds the two).
     pub slip: [f64; 2],
-    /// What its host's style says, `translate` and `scale`, where the canvas is laid out in it on a fraction of a px that
-    /// undoes the first (the control of a popup): a browser paints it from a whole one on.
-    pub borne: Option<([f64; 2], [f64; 2])>,
+    /// How its host is moved and scaled, where that shows in the picture (the control of a popup).
+    pub borne: Option<Borne>,
     /// The glass whose host holds this one's: a button on a card. The two never melt together, and a press on this one
     /// is not the other's.
     pub inside: Option<Id>,
@@ -195,6 +194,18 @@ impl View {
         m.scale = self.size * c.sx / self.stretch.sx.max(1e-3);
         m.aside = [(wide - host.w) / 2.0, (tall - host.h) / 2.0];
     }
+}
+
+/// A host that its style moves and scales, with a canvas in it that undoes both.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Borne {
+    /// The style's `translate`. The canvas is laid out on a fraction of a px that undoes it: a browser paints it from a
+    /// whole one on.
+    pub to: [f64; 2],
+    /// The style's `scale`.
+    pub by: [f64; 2],
+    /// Its top left on the page, scaled.
+    pub at: [f64; 2],
 }
 
 #[derive(Default)]
