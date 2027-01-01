@@ -112,6 +112,8 @@ pub struct GlassActionButton {
     touched: bool,
     pressing: Pressing,
     started: bool,
+    /// It has gone over to another state since the last frame.
+    turned: bool,
     run: u32,
     /// When this state's label and icon began to come in (`None`: on the next frame), and now.
     since: Option<f64>,
@@ -152,6 +154,7 @@ impl GlassActionButton {
             touched: false,
             pressing: Pressing::default(),
             started: false,
+            turned: false,
             run: 0,
             since: None,
             born: Vec::new(),
@@ -223,6 +226,7 @@ impl GlassActionButton {
         if self.state != state {
             (self.state, self.since, self.landed) = (state, None, None);
             self.born.clear();
+            self.turned = true;
         }
     }
 
@@ -392,6 +396,9 @@ impl Component for GlassActionButton {
         .put(self.id, engine);
         if let Some(view) = engine.views.get_mut(&self.id) {
             view.layer.drops = if idle { Drops::Apart } else { Drops::Merged };
+            if std::mem::take(&mut self.turned) {
+                view.again();
+            }
         }
         let for_ = tick.now - self.born.last().copied().unwrap_or(since);
         let coming = self.touched && for_ < self.swollen() - SUCCESS_WAIT;

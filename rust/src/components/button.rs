@@ -211,6 +211,9 @@ impl Placed {
             .entry(id)
             .or_insert_with(|| View::new(Make::default()));
         view.pull = self.pull && self.make.swell;
+        if view.disabled != self.disabled {
+            view.again();
+        }
         (view.make, view.disabled, view.visible) = (self.make, self.disabled, true);
         view.layer.over_text = Some(self.over_text);
         view.host = Some(Host::of(self.at, [self.corners; 4], self.page));
@@ -278,6 +281,8 @@ pub struct GlassButton {
     icon: Swap,
     pressing: Pressing,
     presses: u32,
+    /// It shows something else since the last frame.
+    changed: bool,
 }
 
 impl GlassButton {
@@ -300,6 +305,7 @@ impl GlassButton {
             icon: Swap::default(),
             pressing: Pressing::default(),
             presses: 0,
+            changed: false,
         }
     }
 
@@ -311,11 +317,13 @@ impl GlassButton {
     }
 
     pub fn set_label(&mut self, label: Shown) {
+        self.changed |= *self.label.shown() != label;
         self.label.set(label);
     }
 
     /// An icon that becomes another comes in out of a blur; one where there was none is there at once.
     pub fn set_icon(&mut self, icon: Shown) {
+        self.changed |= *self.icon.shown() != icon;
         if *self.icon.shown() == Shown::Nothing || icon == Shown::Nothing {
             self.icon = Swap::new(icon);
         } else {
@@ -379,6 +387,11 @@ impl Component for GlassButton {
             over_text: self.glass.over_text,
         }
         .put(self.id, engine);
+        if std::mem::take(&mut self.changed)
+            && let Some(view) = engine.views.get_mut(&self.id)
+        {
+            view.again();
+        }
         self.label.step(tick, tempo) | self.icon.step(tick, tempo)
     }
 

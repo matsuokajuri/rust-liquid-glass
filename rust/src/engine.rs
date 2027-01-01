@@ -40,6 +40,9 @@ pub struct View {
     /// How often its sizes and colours have been read again (`dirty` of the original): the pointer came or went, or its
     /// host became another one. What its rim mirrors is then pictured again.
     pub read: u32,
+    /// Its host's size as it was laid out on the last frame, and whether that was another one than before.
+    was: Option<[f64; 2]>,
+    resized: bool,
     /// Only this part is drawn (`true`), or all but this part (`false`): the seam between a control
     /// and the surface it opens.
     pub cut: Option<(Rect, bool)>,
@@ -103,6 +106,8 @@ impl View {
             near_of: Vec::new(),
             stirs: false,
             read: 0,
+            was: None,
+            resized: false,
             cut: None,
             light_of: None,
             disabled: false,
@@ -117,6 +122,12 @@ impl View {
             tall: None,
             size: 1.0,
         }
+    }
+
+    /// Its host has changed: another class, state or child (`dirty`). See [`View::read`]. A host that is resized, or that
+    /// the pointer comes onto or leaves, says so by itself.
+    pub fn again(&mut self) {
+        self.read = self.read.wrapping_add(1);
     }
 
     /// What the host as a whole is moved and scaled by (its label and icon ride along): the `translate` and `scale` the
@@ -292,7 +303,7 @@ impl Engine {
             .filter(|v| v.make.swell && !v.disabled)
         {
             v.layer.hovered = true;
-            v.read = v.read.wrapping_add(1);
+            v.again();
         }
         // A held pointer that comes onto other glass lights that too.
         if let Some((_, over)) = &mut self.beam {
@@ -305,7 +316,9 @@ impl Engine {
             (p.hovered, p.pressed) = (false, false);
         }
         if let Some(v) = self.views.get_mut(&id) {
-            v.read = v.read.wrapping_add(u32::from(v.make.swell));
+            if v.own || v.make.swell {
+                v.again();
+            }
             v.layer.hovered = false;
             v.layer.pressed = false;
             if let Some((_, over)) = &mut self.beam
@@ -527,6 +540,13 @@ impl Engine {
             let Some(host) = v.host else { continue };
             v.stirs = false;
             if v.own {
+                // (A ResizeObserver says so once the frame that resized it has been laid out.)
+                if std::mem::take(&mut v.resized) {
+                    v.again();
+                }
+                let size = v.laid(&host);
+                v.resized = v.was.replace(size).is_some_and(|was| was != size);
+                running |= v.resized;
                 v.layer.at(now);
                 v.stirs = v.layer.step(&v.make, &host, dt, still, v.visible);
                 waiting |= v.layer.waits();
