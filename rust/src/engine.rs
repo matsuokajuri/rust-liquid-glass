@@ -40,6 +40,9 @@ pub struct View {
     /// How often its sizes and colours have been read again (`dirty` of the original): the pointer came or went, or its
     /// host became another one. What its rim mirrors is then pictured again.
     pub read: u32,
+    /// Nobody watches what surrounds it: its rim goes on mirroring an older picture of the page until it is read again
+    /// (the original has no observer on this one).
+    pub blind: bool,
     /// Only this part is drawn (`true`), or all but this part (`false`): the seam between a control
     /// and the surface it opens.
     pub cut: Option<(Rect, bool)>,
@@ -103,6 +106,7 @@ impl View {
             near_of: Vec::new(),
             stirs: false,
             read: 0,
+            blind: false,
             cut: None,
             light_of: None,
             disabled: false,
@@ -206,6 +210,9 @@ pub struct Engine {
     /// A press on what has no glass of its own lights the glass around it (a dialog, a card).
     pub around: Option<([f64; 2], Id)>,
     pub last: Option<f64>,
+    /// Nothing of the last frame moved: the next one is only asked for because a colour still changes or a timer runs,
+    /// which in the original are the browser's affair and not its engine's.
+    pub waits: bool,
     /// The time of what the user does, for a component that counts from it (a press that is held): set it before
     /// [`Component::event`], in the seconds of [`Engine::frame`]. Left alone, it is the last frame's.
     pub clock: f64,
@@ -586,6 +593,7 @@ impl Engine {
         if !running {
             self.last = None;
         }
+        self.waits = waiting && !running;
         running || waiting
     }
 

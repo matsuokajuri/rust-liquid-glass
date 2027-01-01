@@ -5,7 +5,7 @@ use crate::css::{EASE_IN_OUT, Ease, played};
 use crate::engine::View;
 use crate::layer::Host;
 use crate::moves::{Moves, TAILWIND, Way};
-use crate::scene::{Group, Item, Matrix, Rect, Rgba, Scene, Words, hex, with_alpha};
+use crate::scene::{Group, Item, Matrix, Owner, Rect, Rgba, Scene, Words, hex, with_alpha};
 use crate::view::Rgb;
 
 /// A neutral grey of the theme, `oklch(l 0 0)`: 0.205 is `neutral-900`, 0.269 `-800`, 0.439 `-600`, 0.87 `-300`.
@@ -28,7 +28,10 @@ pub fn ink(dark: bool) -> Rgb {
 pub fn ring(at: Rect, corners: f64, scene: &mut Scene) {
     let around = at.grown(4.0);
     let corners = corners.min(at.w.min(at.h) / 2.0) + 4.0;
-    scene.line(around, corners, 2.0, hex(0x32_91ff, 1.0));
+    // (dom-snapshot.ts paints no outlines: no glass has one in its picture of the page.)
+    scene.within(Owner::Skip, |s| {
+        s.line(around, corners, 2.0, hex(0x32_91ff, 1.0));
+    });
 }
 
 /// Whether a pointer is on a box with round corners. Chromium asks it of the whole CSS px the pointer is in, against the box on whole pixels: a box is hit up to 1 px to the left of and above its edge.

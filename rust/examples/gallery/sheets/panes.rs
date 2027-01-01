@@ -29,8 +29,7 @@ const UPLOAD: f64 = 2.4;
 
 struct Panes {
     cards: Vec<GlassCard>,
-    /// What is written on them: where from the card's corner, the colour (`None`: the card's own) and how clear.
-    written: Vec<(usize, [f64; 2], Words, Option<Rgba>, f64)>,
+    written: Vec<Written>,
     told: bool,
     fields: Vec<GlassInput>,
     labels: [Words; 2],
@@ -44,6 +43,15 @@ struct Panes {
     next: usize,
     /// The toast of an upload, and when that is done.
     upload: Option<(ToastId, f64)>,
+}
+
+/// What is written on a card: on which, where from its corner, the colour (`None`: the card's own) and how clear.
+struct Written {
+    card: usize,
+    at: [f64; 2],
+    words: Words,
+    color: Option<Rgba>,
+    clear: f64,
 }
 
 /// Every letter that can be typed, each a picture of its own: what an application's text does for it.
@@ -93,7 +101,13 @@ pub fn new(mut kit: Kit<'_>) -> Box<dyn Sheet> {
         (2, [145.0, 41.0], "Slow Liquid", 17.0, true, None, 1.0),
         (2, [145.0, 64.0], "Glasswork", 13.0, false, None, 0.6),
     ] {
-        written.push((card, at, kit.words(text, px, bold), color, clear));
+        written.push(Written {
+            card,
+            at,
+            words: kit.words(text, px, bold),
+            color,
+            clear,
+        });
     }
 
     // A name, and an address that is checked.
@@ -478,9 +492,9 @@ impl Panes {
                 bar(s, 102.0, [145.0, 206.0], 0.38, ink);
             }
         }
-        for (_, [x, y], words, color, clear) in self.written.iter().filter(|w| w.0 == i) {
-            let color = color.unwrap_or(soft(*clear));
-            words.paint([at.x + x, at.y + y], color, s);
+        for w in self.written.iter().filter(|w| w.card == i) {
+            let color = w.color.unwrap_or(soft(w.clear));
+            w.words.paint([at.x + w.at[0], at.y + w.at[1]], color, s);
         }
     }
 }

@@ -63,6 +63,18 @@ impl Letters {
 
     /// A line of text, a picture a letter. Its box is as tall as CSS makes it with `line-height: normal`.
     pub fn words(&mut self, painter: &mut Painter, text: &str, px: f32, bold: bool) -> Words {
+        self.words_from(painter, text, px, bold, 0.0)
+    }
+
+    /// The same, `from` device px further to the right, for text that flows: see `GlassBadge::steps`.
+    pub fn words_from(
+        &mut self,
+        painter: &mut Painter,
+        text: &str,
+        px: f32,
+        bold: bool,
+        from: f32,
+    ) -> Words {
         let (file, offset, key) = &self.fonts[usize::from(bold)];
         let font = FontRef {
             data: file,
@@ -74,7 +86,7 @@ impl Letters {
         let advances = font.glyph_metrics(&[]).scale(size);
         let charmap = font.charmap();
         let mut scaler = self.context.builder(font).size(size).hint(false).build();
-        let (mut x, mut letters) = (0.0_f32, Vec::new());
+        let (mut x, mut letters) = (from, Vec::new());
         for c in text.chars() {
             let glyph = charmap.map(c);
             // Each letter's picture starts on a whole pixel; what is left of its place goes into the picture.
@@ -108,7 +120,7 @@ impl Letters {
         }
         Words {
             size: [
-                f64::from(x / self.dpr),
+                f64::from((x - from) / self.dpr),
                 f64::from((metrics.ascent + metrics.descent).round() / self.dpr),
             ],
             letters,

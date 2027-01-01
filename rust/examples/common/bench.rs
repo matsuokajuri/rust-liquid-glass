@@ -101,7 +101,7 @@ pub fn inline(address: &str) -> ([u32; 2], Vec<u8>) {
 pub struct Pictures<'a> {
     pub shots: Option<&'a mut Shots>,
     plain: Option<([u32; 2], Vec<u8>)>,
-    dpr: f64,
+    pub dpr: f64,
     dark: bool,
     next: PictureId,
 }
@@ -153,6 +153,26 @@ pub trait Part: Component {
     /// Its views, in the order of its canvases on the page.
     fn views(&self) -> Vec<Id>;
     fn hold(&self, _state: &Value, _ms: f64, _engine: &Engine, _styles: &mut Styles) {}
+    /// Where the first of its flowing words stands.
+    fn flows(&self) -> Option<f64> {
+        None
+    }
+}
+
+/// Where each badge's first word stands in the picture it bends, on the frame these entries begin with: every picture
+/// is cleared, painted over in the badge's own colour (which is told too), and the first word in it is the first painted.
+fn flowing(log: &[Value]) -> Vec<(f64, &Value)> {
+    let (mut out, mut cleared, mut paint) = (Vec::new(), false, &Value::Null);
+    for l in log.iter().take_while(|l| l[1] != "tick") {
+        if l[1] == "op" && l[3] == "clearRect" {
+            cleared = true;
+        } else if l[1] == "op" && l[3] == "fillText" && std::mem::take(&mut cleared) {
+            out.push((n(&l[4][1]), paint));
+        } else if l[1] == "op" && l[3] == "fillRect" && cleared {
+            paint = &l[7];
+        }
+    }
+    out
 }
 
 /// The worst difference of every style and box.
@@ -214,6 +234,9 @@ impl Styles {
     }
 }
 
+/// So many frames are run before the recording's first.
+const BEFORE: u32 = 400;
+
 /// What there is to build a part from.
 pub struct Given<'a> {
     pub rec: &'a str,
@@ -221,6 +244,13 @@ pub struct Given<'a> {
     /// What the page gives the element around it, and where that is (where the recording says so).
     pub css: &'a Value,
     pub around: Rect,
+    /// The option that was chosen as the recording began.
+    pub chosen: Option<usize>,
+    /// It had the keyboard's focus then, and whether that shows.
+    pub focus: Option<bool>,
+    /// Where its flowing words stand on the recording's first frame, and how many frames are run before that one.
+    pub flows: Option<(f64, &'a Value)>,
+    pub before: u32,
     /// Its options as measured: `text` and `icon`, each a box on the page, or null.
     pub labels: &'a Value,
     /// The box of its host.
@@ -256,7 +286,12 @@ fn frame<P: Part>(engine: &mut Engine, parts: &mut [P], now: f64) -> (bool, Scen
     (moving, scene)
 }
 
-pub fn run<P: Part>(path: &str, show: bool, build: impl Fn(&Given, &mut Pictures) -> P) {
+pub fn run<P: Part>(
+    path: &str,
+    show: bool,
+    kind: &str,
+    build: impl Fn(&Given, &mut Pictures) -> P,
+) {
     println!("== {path}");
     let trace = Trace::load(path);
     let told = &trace.told;
@@ -264,6 +299,7 @@ pub fn run<P: Part>(path: &str, show: bool, build: impl Fn(&Given, &mut Pictures
     let page = hex(if dark { 0x12_13_15 } else { 0xec_ec_ee });
     let mut engine = Engine::default();
     engine.dpr = n(&told["dpr"]);
+    engine.still = told["extra"]["still"] == true;
     engine.window = [n(&told["size"][0]), n(&told["size"][1])];
     let bare = std::env::var("PIXELS").is_ok_and(|v| v == "0");
     let mut shots = Shots::beside(path, engine.dpr).filter(|_| !bare);
@@ -285,9 +321,19 @@ pub fn run<P: Part>(path: &str, show: bool, build: impl Fn(&Given, &mut Pictures
         other => other["parts"].as_array().expect("what is on the page"),
     };
     let views = told["views"].as_array().expect("views");
+    let log = trace.log();
+    let start = log.iter().position(|l| l[1] == "tick").unwrap_or(0);
+    // (Counted from shortly before the recording: a hold of three frames lasts 50 ms only to the last bits, and there are
+    // enough of them for small numbers alone.)
+    let zero = log.get(start).map_or(0.0, |l| n(&l[0])) - 8192.0;
+    let first = 8.192;
+    let flows = flowing(log.get(start + 1..).unwrap_or(&[]));
     let mut parts = Vec::new();
     let mut ids = BTreeMap::new();
     for (i, part) in list.iter().enumerate() {
+        if part["kind"].as_str().is_some_and(|k| k != kind) {
+            continue;
+        }
         let rec = part["rec"].as_str().expect("its name");
         let own: Vec<&Value> = views.iter().filter(|v| v["rec"] == rec).collect();
         let host = own.first().expect("its canvas");
@@ -297,6 +343,10 @@ pub fn run<P: Part>(path: &str, show: bool, build: impl Fn(&Given, &mut Pictures
                 props: &part["props"],
                 css: &part["css"],
                 around: rect(&told["extra"]["at"][rec]),
+                flows: flows.get(i).copied(),
+                before: BEFORE,
+                chosen: told["chosen"][rec].as_u64().map(|i| i as usize),
+                focus: told["focus"][rec].as_u64().map(|f| f > 1),
                 labels: &told["labels"][rec],
                 at: Rect::new(n(&host["x"]), n(&host["y"]), n(&host["rw"]), n(&host["rh"])),
                 dark,
@@ -311,22 +361,21 @@ pub fn run<P: Part>(path: &str, show: bool, build: impl Fn(&Given, &mut Pictures
         parts.push((rec.to_owned(), p));
     }
     let (names, mut parts): (Vec<_>, Vec<_>) = parts.into_iter().unzip();
-    let log = trace.log();
-    let first = log.iter().map(|l| n(&l[0])).next().unwrap_or(0.0) / 1000.0;
     // Where the pointer was on the page before.
     if told["pointer"].is_array() {
         engine.pointer([n(&told["pointer"][0]), n(&told["pointer"][1])]);
     }
-    for i in 0..400 {
-        let now = first - f64::from(400 - i) / 60.0;
+    for i in 0..BEFORE {
+        let now = first - f64::from(BEFORE - i) / 60.0;
         let (moving, scene) = frame(&mut engine, &mut parts, now);
         // (As long as a picture of the surroundings takes to come and to fade in.)
-        if let Some(shots) = shots.as_mut().filter(|_| i >= 300) {
+        if let Some(shots) = shots.as_mut().filter(|_| i + 100 >= BEFORE) {
             shots.frame(scene, &engine, now, moving, None);
         }
     }
     let (mut draws, mut styles) = (Check::default(), Styles::default());
     (draws.show, styles.show) = (show, show);
+    let mut state = &told["state"];
     for (i, l) in log.iter().enumerate() {
         let (ms, kind) = (n(&l[0]), l[1].as_str().unwrap_or(""));
         let mut tell = |event: Event, engine: &mut Engine| {
@@ -347,11 +396,25 @@ pub fn run<P: Part>(path: &str, show: bool, build: impl Fn(&Given, &mut Pictures
                 }
             }
             "tick" => {
-                let (moving, scene) = frame(&mut engine, &mut parts, ms / 1000.0);
+                let (moving, scene) = frame(&mut engine, &mut parts, (ms - zero) / 1000.0);
+                // (The state is there when it has changed: else it is still the one before.)
+                let mut rest = log[i + 1..].iter().take_while(|l| l[1] != "tick");
+                if let Some(l) = rest.find(|l| l[1] == "state") {
+                    state = &l[2];
+                }
+                for (name, p) in names.iter().zip(&parts) {
+                    if let Some(state) = state.get(name) {
+                        p.hold(state, ms, &engine, &mut styles);
+                    }
+                }
+                let ours = parts.iter().filter_map(|p| p.flows());
+                for ((theirs, _), ours) in flowing(&log[i + 1..]).into_iter().zip(ours) {
+                    styles.hold(ms, "word", theirs, ours, 1e-3);
+                }
                 if let Some(shots) = &mut shots {
                     let rest = log[i + 1..].iter().take_while(|l| l[1] != "tick");
                     let shot = rest.filter(|l| l[1] == "shot").find_map(|l| l[2].as_str());
-                    shots.frame(scene, &engine, ms / 1000.0, moving, shot);
+                    shots.frame(scene, &engine, (ms - zero) / 1000.0, moving, shot);
                 }
             }
             "draw" => {
@@ -360,13 +423,6 @@ pub fn run<P: Part>(path: &str, show: bool, build: impl Fn(&Given, &mut Pictures
                 match engine.uniforms(id) {
                     Some(u) => draws.draw(ms, id, &l[5], &u),
                     None => styles.hold(ms, &format!("view {id} is not drawn"), 1.0, 0.0, 0.5),
-                }
-            }
-            "state" => {
-                for (name, p) in names.iter().zip(&parts) {
-                    if let Some(state) = l[2].get(name) {
-                        p.hold(state, ms, &engine, &mut styles);
-                    }
                 }
             }
             _ => {}
@@ -379,9 +435,10 @@ pub fn run<P: Part>(path: &str, show: bool, build: impl Fn(&Given, &mut Pictures
     }
 }
 
-pub fn all<P: Part>(build: impl Fn(&Given, &mut Pictures) -> P) {
+/// `kind`: what the page's parts are called that `build` makes. Others on it are left out.
+pub fn all<P: Part>(kind: &str, build: impl Fn(&Given, &mut Pictures) -> P) {
     let show = std::env::var("SHOW").is_ok();
     for path in std::env::args().skip(1) {
-        run(&path, show, &build);
+        run(&path, show, kind, &build);
     }
 }

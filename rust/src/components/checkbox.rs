@@ -296,9 +296,15 @@ impl Component for Checkbox {
                 self.motion.pressed &= self.over;
             }
             Event::Gone => (self.over, self.motion.pressed) = (false, false),
-            Event::Down(at) if !self.disabled => {
+            // (A disabled one still swells under the finger, as the original's does: a button that is disabled gets no
+            // clicks, but the pointer's own events it does get.)
+            Event::Down(at) if self.disabled => {
                 self.over = self.on_box(*at);
-                let text = self.places().text.is_some_and(|r| r.has(*at));
+                self.motion.pressed = self.over;
+            }
+            Event::Down(at) => {
+                self.over = self.on_box(*at);
+                let text = self.places().text.is_some_and(|r| inside(&r, 0.0, *at));
                 if self.over || text {
                     self.motion.pressed = self.over;
                     (self.armed[0], self.armed[1]) = (self.over, text);
@@ -311,7 +317,7 @@ impl Component for Checkbox {
                 self.motion.pressed = false;
                 let [square, text] = [self.armed[0], self.armed[1]];
                 (self.armed[0], self.armed[1]) = (false, false);
-                let on_text = self.places().text.is_some_and(|r| r.has(*at));
+                let on_text = self.places().text.is_some_and(|r| inside(&r, 0.0, *at));
                 if !self.disabled && (square && self.on_box(*at) || text && on_text) {
                     self.turn();
                 }
@@ -409,6 +415,16 @@ mod tests {
         c.event(&Event::Down([11.0, 11.0]), &mut e);
         c.event(&Event::Up([60.0, 11.0]), &mut e);
         assert!(c.is_on());
+    }
+
+    #[test]
+    fn a_disabled_one_swells_and_stays_as_it_is() {
+        let (mut c, mut e) = (Checkbox::new([0.0; 2], false), Engine::default());
+        c.disabled = true;
+        c.event(&Event::Down([11.0, 11.0]), &mut e);
+        assert!(c.motion.pressed);
+        c.event(&Event::Up([11.0, 11.0]), &mut e);
+        assert!(!c.motion.pressed && !c.is_on() && c.take_change().is_none());
     }
 
     /// The check is not there at once: its stroke grows with the fill, as solid as the fill is.
