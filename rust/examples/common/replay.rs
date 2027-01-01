@@ -315,30 +315,26 @@ pub fn flat(scene: &Scene, pictures: &Pictures) -> Shown {
                 put(&host, "sep", *at, fainter(top, a));
             }
             Item::Stroke { points, width, .. } => {
-                // (The marks of the Action Button: known by their lines.)
+                // (The Action Button's check, as far as it is drawn.)
                 let (a, b) = (points[0], points[points.len() - 1]);
-                let named = match points.len() {
-                    // The arrow's shaft.
-                    2 if a[1] == b[1] => Some(("i:m11 5 7 7-7 7", [4.0, 12.0], 2.0)),
-                    20.. => Some(("i:M21 12a9 9 0 1 1", [21.0, 12.0], 2.5)),
-                    // The check, as far as it is drawn. (The other one is the arrow's head.)
-                    _ if a[0] != b[0] => Some(("i:M4.5 12.75l6 6 9", [4.5, 12.75], 2.5)),
-                    _ => None,
-                };
+                let check = ("i:M4.5 12.75l6 6 9", [4.5, 12.75], 2.5);
+                let named = (a[0] != b[0] && points.len() < 4).then_some(check);
                 if let Some((name, from, thick)) = named {
                     let k = width / thick;
                     let long = points
                         .windows(2)
                         .map(|p| (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1]));
-                    let left = if name.starts_with("i:M4.5") {
-                        25.0 - long.sum::<f64>() / k
-                    } else {
-                        0.0
-                    };
+                    let left = 25.0 - long.sum::<f64>() / k;
                     let at = Rect::new(a[0] - from[0] * k, a[1] - from[1] * k, 24.0 * k, 24.0 * k);
                     let [o, blur, bright, _] = top.1;
                     put(&host, name, at, (top.0, [o, blur, bright, left]));
                 }
+            }
+            // (An icon is known by its path, the arrow by its head.)
+            Item::Drawn { d, at, scale, .. } if d != "M4 12h14" => {
+                let name = format!("i:{}", d.chars().take(16).collect::<String>());
+                let at = Rect::new(at[0], at[1], 24.0 * scale, 24.0 * scale);
+                put(&host, &name, at, top);
             }
             _ => {}
         }
@@ -605,13 +601,13 @@ fn counted(all: &Shown) -> Shown {
         .collect();
     clips.sort_by_key(|c| (c.0, c.1));
     let rest = all.iter().filter(|(k, _)| number(&k.1).is_none());
-    let mut out: Shown = rest.map(|(k, v)| (k.clone(), v.clone())).collect();
+    let mut out: Shown = rest.map(|(k, v)| (k.clone(), *v)).collect();
     for (id, _, leaf) in clips {
         if leaf.how[0] <= 0.0 || leaf.at.w <= 0.0 {
             continue;
         }
         let n = next.entry(id).or_default();
-        out.insert((id, format!("clip#{n}")), leaf.clone());
+        out.insert((id, format!("clip#{n}")), *leaf);
         *n += 1;
     }
     out
@@ -671,7 +667,7 @@ fn inks(scene: &Scene) -> BTreeMap<Id, Rgba> {
             Item::Leave => {
                 host.pop();
             }
-            Item::Ink(.., c) | Item::Stroke { color: c, .. } => {
+            Item::Ink(.., c) | Item::Stroke { color: c, .. } | Item::Drawn { color: c, .. } => {
                 if let Some(id) = host.last() {
                     let was = out.entry(*id).or_insert(*c);
                     if c[3] > was[3] {

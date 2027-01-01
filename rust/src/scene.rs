@@ -177,7 +177,7 @@ pub struct Group {
     /// `mask-image` over these boxes: only their alpha counts, multiplied where there are several (`mask-composite: intersect`).
     pub mask: Vec<(Rect, Paint)>,
     /// It is an `<svg>`, and this is its box in the group's own px: as a browser does, it is put on whole px of the page,
-    /// and all that is in it with it.
+    /// and all that is in it with it. `matrix` is then its own, and goes about that place.
     pub svg: Option<Rect>,
     /// The browser keeps a layer for it, as it does for what moves over a canvas: it is painted on whole px, and that
     /// picture is laid where the matrix has it, smoothed.

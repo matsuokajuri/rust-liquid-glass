@@ -116,9 +116,33 @@ pub(crate) struct Pressing {
     focused: bool,
     /// The focus came by the keyboard: its ring shows.
     pub ring: bool,
+    /// Its host was laid out elsewhere on the last frame.
+    shifted: bool,
 }
 
 impl Pressing {
+    /// What is laid out anew under a resting pointer has a browser look again at what that is on: before the next frame,
+    /// and as the last one stands.
+    pub fn look(&mut self, engine: &mut Engine, id: Id) {
+        if std::mem::take(&mut self.shifted)
+            && engine.points()
+            && let Some(view) = engine.views.get(&id)
+        {
+            let over = view.hit(engine.pointing());
+            self.hover(over, engine, id);
+        }
+    }
+
+    /// [`Placed::put`], which may shift it. Whether there is something to look at again.
+    pub fn put(&mut self, placed: Placed, id: Id, engine: &mut Engine) -> bool {
+        let was = engine.views.get(&id).and_then(|v| v.host);
+        placed.put(id, engine);
+        let is = engine.views.get(&id).and_then(|v| v.host);
+        let at = |h: Option<Host>| h.map(|h| [h.x, h.y, h.w, h.h]);
+        self.shifted = was.is_some() && at(was) != at(is);
+        self.shifted
+    }
+
     /// One thing the user did. Whether it changes anything, and whether it is a press of the button (a click).
     pub fn event(&mut self, event: &Event, engine: &mut Engine, id: Id, link: bool) -> [bool; 2] {
         let Some(view) = engine.views.get(&id) else {
@@ -389,9 +413,10 @@ impl Component for GlassButton {
     }
 
     fn step(&mut self, tick: Tick, engine: &mut Engine) -> bool {
+        self.pressing.look(engine, self.id);
         let tempo = engine.tempo_of(self.tempo);
         let make = self.glass.make(self.pressing.over);
-        Placed {
+        let placed = Placed {
             make,
             at: self.rect(),
             corners: self.corners,
@@ -400,14 +425,16 @@ impl Component for GlassButton {
             disabled: self.disabled,
             over_text: self.glass.over_text,
             late: true,
+        };
+        let shifted = self.pressing.put(placed, self.id, engine);
+        let changed = std::mem::take(&mut self.changed);
+        if let Some(view) = engine.views.get_mut(&self.id) {
+            view.wordless = self.label.shown().wordless() && self.icon.shown().wordless();
+            if changed {
+                view.again();
+            }
         }
-        .put(self.id, engine);
-        if std::mem::take(&mut self.changed)
-            && let Some(view) = engine.views.get_mut(&self.id)
-        {
-            view.again();
-        }
-        self.label.step(tick, tempo) | self.icon.step(tick, tempo)
+        self.label.step(tick, tempo) | self.icon.step(tick, tempo) | shifted
     }
 
     fn paint(&self, engine: &Engine, scene: &mut Scene) {

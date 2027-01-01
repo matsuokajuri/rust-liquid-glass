@@ -278,6 +278,19 @@ fn painted(kind: f32, p: vec2<f32>, box_: vec4<f32>, a: vec4<f32>, at: u32, coun
     return stops(length((p - box_.xy - a.xy) / max(a.zw, vec2(1e-6))), at, count);
 }
 
+// The picture as it is once it has been drawn on finer px, and those are drawn here.
+fn between(uv: vec2<f32>, fine_: f32) -> vec4<f32> {
+    let size = vec2<f32>(textureDimensions(pic)) * fine_;
+    let at = uv * size - 0.5;
+    let from_ = floor(at);
+    let f = at - from_;
+    let a = (from_ + 0.5) / size;
+    let b = (from_ + 1.5) / size;
+    let up = mix(textureSampleLevel(pic, smooth_, a, 0.0), textureSampleLevel(pic, smooth_, vec2(b.x, a.y), 0.0), f.x);
+    let down = mix(textureSampleLevel(pic, smooth_, vec2(a.x, b.y), 0.0), textureSampleLevel(pic, smooth_, b, 0.0), f.x);
+    return mix(up, down, f.y);
+}
+
 // The integral of a Gaussian.
 fn summed(x: f32) -> f32 {
     let a = abs(x) * 0.70710678;
@@ -370,10 +383,12 @@ fn fs(q: Quad) -> @location(0) vec4<f32> {
             if more.x > 0.01 { a = blurred(p, box_, round, more.x); } else { a = covered(m, p, box_, round); }
             return color * ((1.0 - a) * here * keep);
         }
-        // A picture; more: its mip level, whether it is drawn in `color`, and whether an upright one has a hard edge.
+        // A picture; more: its mip level, whether it is drawn in `color`, whether an upright one has a hard edge, and how
+        // many px to each of its own the picture in between has that it is laid on first (none: it is laid here straight).
         case 4u: {
             let uv = (p - box_.xy) / box_.zw;
-            let c = textureSampleLevel(pic, smooth_, uv, more.x);
+            var c = textureSampleLevel(pic, smooth_, uv, more.x);
+            if more.w > 0.0 { c = between(uv, more.w); }
             var here = covered(m, p, box_, vec4(0.0)) * keep;
             if more.z > 0.5 && m.y == 0.0 && m.z == 0.0 {
                 here = select(0.0, keep, all(p >= box_.xy) && all(p < box_.xy + box_.zw));

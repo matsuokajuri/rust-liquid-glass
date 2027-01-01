@@ -14,6 +14,7 @@ mod replay;
 use common::n;
 use liquid_glass::components::action_button::{ActionSize, ActionState, GlassActionButton};
 use liquid_glass::components::{Component, Event, Tick};
+use liquid_glass::css::laid;
 use liquid_glass::engine::Engine;
 use liquid_glass::scene::{Item, Owner, PictureId, Rect, Scene};
 use liquid_glass::swap::Shown;
@@ -44,7 +45,8 @@ fn build(g: &Given, pictures: &mut Pictures) -> (Box<dyn Part>, usize) {
     button.success_label = text(&t["done"]);
     button.error_label = text(&t["error"]);
     button.icon = t["icon"].as_str().map(|i| pictures.icon(i, size.icon()));
-    button.at = [n(&t["at"][0]), n(&t["at"][1])];
+    // (Where the browser lays it out.)
+    button.at = [0, 1].map(|i| laid(n(&t["at"][i])));
     button.page = g.page;
     button.glass = looks::glass(t);
     button.disabled = t["disabled"] == true;

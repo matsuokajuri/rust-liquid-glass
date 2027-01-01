@@ -80,9 +80,12 @@ impl Shots {
         shot: Option<&str>,
     ) {
         if self.bare {
-            scene
-                .items
-                .retain(|i| !matches!(i, Item::Ink(..) | Item::Stroke { .. } | Item::Picture(..)));
+            scene.items.retain(|i| {
+                !matches!(
+                    i,
+                    Item::Ink(..) | Item::Stroke { .. } | Item::Drawn { .. } | Item::Picture(..)
+                )
+            });
         }
         let all = Rect::new(
             0.0,

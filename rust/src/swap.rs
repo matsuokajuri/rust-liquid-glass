@@ -26,6 +26,10 @@ impl Shown {
     pub fn size(&self) -> [f64; 2] {
         self.words().map_or([0.0; 2], |w| w.size)
     }
+    /// Whether there is no text in it, as far as is known here.
+    pub(crate) fn wordless(&self) -> bool {
+        !matches!(self, Self::Text(_))
+    }
     /// Whether the two look the same (`sameLook`).
     fn same(&self, other: &Self) -> bool {
         match (self, other) {

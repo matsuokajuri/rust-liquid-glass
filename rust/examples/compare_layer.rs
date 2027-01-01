@@ -181,6 +181,10 @@ impl Glass {
     }
 
     /// The choice under the pointer, where the scene has one in this glass.
+    fn dot_at(&self) -> Rect {
+        Rect::new(self.at.x + 10.0, self.at.y + 6.0, 10.0, 10.0)
+    }
+
     fn choice(&self, at: [f64; 2]) -> Option<[f64; 2]> {
         let c = self.told["choice"].as_array()?;
         let c = Rect::new(
@@ -231,6 +235,9 @@ impl Component for Glass {
         v.pull = make.swell;
         (v.make, v.visible) = (make, true);
         v.host = Some(Host::of(self.at, corners, self.page));
+        // (The dot on it is hit as the glass is, where it reaches past a round corner too.)
+        v.reach = Some(self.dot_at());
+        v.wordless = true;
         v.layer.over_text = Some(false);
         v.layer.drops = match self.told["g"]["droplet"].as_str() {
             Some("apart") => Drops::Apart,
@@ -267,7 +274,7 @@ impl Component for Glass {
         };
         scene.within(Owner::Host(self.id), |s| {
             s.glass(self.id);
-            let dot = Rect::new(self.at.x + 10.0, self.at.y + 6.0, 10.0, 10.0);
+            let dot = self.dot_at();
             let how = Group {
                 matrix: v.carry(),
                 ..Group::default()

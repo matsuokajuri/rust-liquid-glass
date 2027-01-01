@@ -350,7 +350,16 @@ impl GlassActionButton {
     fn paint_icon(&self, middle: [f64; 2], color: Rgba, scene: &mut Scene) {
         let for_ = self.now - self.since.unwrap_or(self.now);
         let size = self.size.icon();
-        scene.group(self.rising(for_), |s| match (self.state, &self.icon) {
+        // (What has come in is a layer of the browser's own. There is no text in it, so its px are not put on the screen's.
+        // The ring has one for its turning, and this one only for as long as it comes in.)
+        let coming = self.rising(for_);
+        let turning = self.state == ActionState::Pending && !self.still;
+        let how = Group {
+            layer: self.touched && !turning,
+            corner: middle.map(|v| v - size / 2.0),
+            ..coming
+        };
+        scene.group(how, |s| match (self.state, &self.icon) {
             (ActionState::Idle, Some(icon)) => {
                 let [w, h] = icon.size;
                 icon.paint([middle[0] - w / 2.0, middle[1] - h / 2.0], color, s);
@@ -383,6 +392,7 @@ impl Component for GlassActionButton {
     }
 
     fn step(&mut self, tick: Tick, engine: &mut Engine) -> bool {
+        self.pressing.look(engine, self.id);
         let m = self.size.measures();
         (self.now, self.still) = (tick.now, tick.still);
         if let Some(landed) = self.landed
@@ -426,7 +436,7 @@ impl Component for GlassActionButton {
         }
         let make = self.glass.make(self.pressing.over);
         let refuses = self.disabled || !idle;
-        Placed {
+        let placed = Placed {
             make,
             at: self.rect(),
             corners: PILL,
@@ -435,8 +445,8 @@ impl Component for GlassActionButton {
             disabled: refuses,
             over_text: self.glass.over_text,
             late: true,
-        }
-        .put(self.id, engine);
+        };
+        waiting |= self.pressing.put(placed, self.id, engine);
         if let Some(view) = engine.views.get_mut(&self.id) {
             view.layer.drops = if idle { Drops::Apart } else { Drops::Merged };
             // The box sticks out of the button, and the pointer on it is on the button.
@@ -522,44 +532,42 @@ fn fade(angle: f64, long: f64) -> Paint {
     )
 }
 
-/// Points of a picture drawn on 24 by 24, in a box of `size` about `middle`.
-fn at24([x, y]: [f64; 2], middle: [f64; 2], size: f64) -> [f64; 2] {
-    let k = size / 24.0;
-    [middle[0] + (x - 12.0) * k, middle[1] + (y - 12.0) * k]
+/// An `<svg>` in a box of `size` about `middle`.
+fn svg(middle: [f64; 2], size: f64) -> Group {
+    let at = middle.map(|v| v - size / 2.0);
+    Group {
+        svg: Some(Rect::new(at[0], at[1], size, size)),
+        corner: at,
+        ..Group::default()
+    }
 }
 
-fn stroke(
-    points: impl IntoIterator<Item = [f64; 2]>,
-    width: f64,
-    middle: [f64; 2],
-    size: f64,
-    color: Rgba,
-    scene: &mut Scene,
-) {
-    scene.items.push(Item::Stroke {
-        points: points.into_iter().map(|p| at24(p, middle, size)).collect(),
-        width: width * size / 24.0,
-        color,
+/// Lines with round caps and joins, drawn on 24 by 24 and `width` wide there, in that `<svg>`.
+fn strokes(paths: &[&'static str], width: f64, svg: Group, color: Rgba, scene: &mut Scene) {
+    let (at, scale) = (svg.corner, svg.svg.map_or(0.0, |r| r.w / 24.0));
+    scene.group(svg, |s| {
+        for &d in paths {
+            s.items.push(Item::Drawn {
+                d: d.into(),
+                at,
+                scale,
+                width: width * scale,
+                color,
+            });
+        }
     });
 }
 
 /// Optically centred: the head carries the weight, so the arrow sits one unit left of the box's middle.
 fn arrow(middle: [f64; 2], size: f64, color: Rgba, scene: &mut Scene) {
-    stroke([[4.0, 12.0], [18.0, 12.0]], 2.0, middle, size, color, scene);
-    stroke(
-        [[11.0, 5.0], [18.0, 12.0], [11.0, 19.0]],
-        2.0,
-        middle,
-        size,
-        color,
-        scene,
-    );
+    let paths = ["M4 12h14", "m11 5 7 7-7 7"];
+    strokes(&paths, 2.0, svg(middle, size), color, scene);
 }
 
 /// Most of a circle that turns, or under reduced motion breathes.
 fn spinner(middle: [f64; 2], size: f64, for_: f64, still: bool, color: Rgba, scene: &mut Scene) {
     let t = for_.max(0.0);
-    let mut how = Group::default();
+    let mut how = svg(middle, size);
     if still {
         let ease = crate::css::EASE_IN_OUT;
         let half = (t / BREATH).fract() * 2.0;
@@ -574,16 +582,9 @@ fn spinner(middle: [f64; 2], size: f64, for_: f64, still: bool, color: Rgba, sce
             middle,
             std::f64::consts::TAU * LINEAR.at((t / TURN).fract()),
         );
+        how.layer = true;
     }
-    // M21 12a9 9 0 1 1-6.22-8.56: round the middle from the right, clockwise, to the top.
-    let end = (3.44_f64 - 12.0).atan2(14.78 - 12.0) + std::f64::consts::TAU;
-    scene.group(how, |s| {
-        let points = (0..=64).map(|i| {
-            let (y, x) = (end * f64::from(i) / 64.0).sin_cos();
-            [12.0 + 9.0 * x, 12.0 + 9.0 * y]
-        });
-        stroke(points, 2.5, middle, size, color, s);
-    });
+    strokes(&["M21 12a9 9 0 1 1-6.22-8.56"], 2.5, how, color, scene);
 }
 
 /// The check, drawn this far (`stroke-dashoffset` from 25 to 0 on dashes of 25).
@@ -604,7 +605,18 @@ fn check(middle: [f64; 2], size: f64, drawn: f64, color: Rgba, scene: &mut Scene
             break;
         }
     }
-    stroke(points, 2.5, middle, size, color, scene);
+    let (how, k) = (svg(middle, size), size / 24.0);
+    let at = how.corner;
+    scene.group(how, |s| {
+        s.items.push(Item::Stroke {
+            points: points
+                .iter()
+                .map(|p| [0, 1].map(|i| at[i] + p[i] * k))
+                .collect(),
+            width: 2.5 * k,
+            color,
+        });
+    });
 }
 
 #[cfg(test)]

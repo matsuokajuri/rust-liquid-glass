@@ -61,6 +61,9 @@ pub struct View {
     pub dull: bool,
     /// A box of what the host holds that sticks out of it, where it lies at rest: the pointer on that is on the host too.
     pub reach: Option<Rect>,
+    /// The host holds pictures and no text at all (a button with nothing but an icon): a browser then draws its canvas a
+    /// little softer while it is swollen.
+    pub wordless: bool,
     /// How much of a press's flash it takes. `None`: all of it, or [`Make::flash`] for a surface that works out its own lens.
     pub share: Option<f64>,
     /// A choice pressed in it (a row of a list) lights it up around the choice. False: its owner brings that light itself.
@@ -126,6 +129,7 @@ impl View {
             disabled: false,
             dull: false,
             reach: None,
+            wordless: false,
             share: None,
             choices: true,
             stretched: None,

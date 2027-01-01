@@ -482,6 +482,14 @@ impl Body {
         .put(self.id, engine);
         if let Some(view) = engine.views.get_mut(&self.id) {
             view.dull = off;
+            view.wordless = self.parts.iter().all(|part| match part {
+                Part::Item(item) => match &item.face {
+                    Face::Plain(all) => all.iter().all(|one| one.shown().wordless()),
+                    Face::Word { .. } => false,
+                },
+                Part::Separator => true,
+                Part::Text(_) | Part::Group(_) => false,
+            });
         }
     }
 
@@ -589,6 +597,9 @@ pub struct GlassButtonGroup {
     ring: bool,
     pressed: Option<usize>,
     follow: Option<Follow>,
+    /// Where its glasses were laid out on the last frame, and whether that was elsewhere than on the one before.
+    laid: Vec<(Id, Rect)>,
+    shifted: bool,
 }
 
 impl GlassButtonGroup {
@@ -610,6 +621,8 @@ impl GlassButtonGroup {
             ring: false,
             pressed: None,
             follow: None,
+            laid: Vec::new(),
+            shifted: false,
         }
     }
 
@@ -829,6 +842,10 @@ impl Component for GlassButtonGroup {
     }
 
     fn step(&mut self, tick: Tick, engine: &mut Engine) -> bool {
+        // (What is laid out anew under a resting mouse: see `Pressing::look`.)
+        if std::mem::take(&mut self.shifted) && engine.points() && !self.touch {
+            self.hover(Some(engine.pointing()), engine);
+        }
         self.now = tick.now;
         let mut turned = false;
         let (tempo, mut moving) = (engine.tempo_of(self.tempo), false);
@@ -843,7 +860,11 @@ impl Component for GlassButtonGroup {
         }
         self.body
             .put(self.rect(), self.now, false, self.page, &self.over, engine);
-        moving | self.follow(tick.dt, engine)
+        let mut laid = Vec::new();
+        self.body.bodies(self.rect(), self.now, &mut laid);
+        self.shifted = !self.laid.is_empty() && self.laid != laid;
+        self.laid = laid;
+        moving | self.shifted | self.follow(tick.dt, engine)
     }
 
     fn paint(&self, engine: &Engine, scene: &mut Scene) {

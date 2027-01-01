@@ -35,6 +35,10 @@ const AROUND_EVERY: f64 = 0.4;
 const AROUND_WAIT: f64 = 2.0;
 /// A new picture of the surroundings takes the old one's place in this long (MIRROR.fade).
 const FADE: f64 = 0.6;
+/// The canvas of a host that holds pictures and no text, and is swollen as much each way, is first drawn with so many px to each of its own, and
+/// that picture on the page, as measured: Chrome paints what it takes to be animated half as large again
+/// (`kRatioToAdjustRasterScaleForTransformAnimation`).
+const FINER: f32 = 1.5;
 /// Nothing is kept of a texture that no frame has asked for in this many.
 const IDLE: u64 = 90;
 
@@ -430,6 +434,15 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
+    /// A box on whole px of the page, where the browser puts it there: seen from where the host stands that it is in.
+    fn snapped(&self, r: &Rect) -> Rect {
+        if !self.page {
+            return *r;
+        }
+        let [x, y] = self.beside;
+        snapped(&r.moved(x, y), self.f.grid).moved(-x, -y)
+    }
+
     /// Where glass lies. A layer of one's own takes other glass from where its canvas is laid out (`style.left` and so
     /// on, as glass-tab-bar.tsx does): how its owner has stretched it is not known there.
     fn stands(&self, m: &Lens) -> Rect {
@@ -1285,14 +1298,7 @@ impl Painter {
         if empty(place.room) {
             return;
         }
-        let snap = |r: &Rect| {
-            if w.page {
-                let [x, y] = w.beside;
-                snapped(&r.moved(x, y), w.f.grid).moved(-x, -y)
-            } else {
-                *r
-            }
-        };
+        let snap = |r: &Rect| w.snapped(r);
         let mut i = 0;
         while i < items.len() {
             let item = &items[i];
@@ -1454,13 +1460,17 @@ impl Painter {
                         matrix: w.glass_to,
                         ..place
                     };
+                    let finer = w.f.engine.views.get(id).is_some_and(|v| {
+                        let by = v.carried();
+                        w.page && v.wordless && by.sx > 1.0 && by.sx == by.sy
+                    });
                     self.canvas_on(
                         &tex,
                         &r,
                         &at,
                         layer,
                         Some(u64::from(*id) << 40 | times),
-                        w.page,
+                        [f32::from(u8::from(w.page)), if finer { FINER } else { 0.0 }],
                     );
                 }
                 Item::Small(s) => {
@@ -1487,7 +1497,7 @@ impl Painter {
                         &Place { matrix, ..place },
                         layer,
                         Some(sum),
-                        false,
+                        [0.0; 2],
                     );
                 }
                 Item::Open(g) => {
@@ -1611,19 +1621,21 @@ impl Painter {
         if g.opacity * place.opacity < if w.page { 1e-4 } else { 0.01 } {
             return;
         }
-        let mut matrix = place.matrix.then(&g.matrix);
-        if let Some(r) = g.svg.filter(|r| w.page && r.w > 0.0 && r.h > 0.0) {
-            let to = snapped(&r, w.f.grid);
+        let mut matrix = place.matrix;
+        let svg = g.svg.filter(|r| w.page && r.w > 0.0 && r.h > 0.0);
+        if let Some(r) = svg {
+            let to = w.snapped(&r);
             let [x, y] = [to.w / r.w, to.h / r.h];
             matrix = matrix.then(&Matrix([x, 0.0, 0.0, y, to.x - r.x * x, to.y - r.y * y]));
         }
+        // (A transform of the `<svg>` itself goes about where its box has been put.)
+        matrix = matrix.then(&g.matrix);
         if undone(&matrix).is_none() {
             return;
         }
         let mut clipped = Place { matrix, ..place };
         if let Some((r, corners)) = &g.clip {
-            let whole = w.page && !g.loose;
-            let r = if whole { snapped(r, w.f.grid) } else { *r };
+            let r = if g.loose { *r } else { w.snapped(r) };
             let before = clipped.clip;
             self.clip(&r, *corners, &mut clipped);
             if w.page && g.loose && clipped.clip != before {
@@ -1634,14 +1646,17 @@ impl Painter {
             self.clip_path(path, &mut clipped);
         }
         for (r, paint) in &g.mask {
-            let r = if w.page { snapped(r, w.f.grid) } else { *r };
-            self.mask(&r, paint, &mut clipped);
+            self.mask(&w.snapped(r), paint, &mut clipped);
         }
         if empty(clipped.room) {
             return;
         }
         // By how much of a px a layer of the browser's lies beside where it was painted.
-        let [left, top] = matrix.map(g.corner);
+        let mut corner = Rect::new(g.corner[0], g.corner[1], 0.0, 0.0);
+        if svg.is_none() {
+            corner = w.snapped(&corner);
+        }
+        let [left, top] = matrix.map([corner.x, corner.y]);
         let beside = if g.layer && w.page {
             [left - left.round(), top - top.round()].map(|v| if v.abs() < 1e-3 { 0.0 } else { v })
         } else {
@@ -1655,7 +1670,7 @@ impl Painter {
         let [_, b, c, ..] = matrix.0;
         let upright = (g.layer && w.page && b.hypot(c) > 1e-9).then(|| {
             let k = grown(&matrix);
-            Matrix([k, 0.0, 0.0, k, 0.0, 0.0])
+            Matrix([k, 0.0, 0.0, k, -k * corner.x, -k * corner.y])
         });
         let lies = matrix;
         let matrix = upright.unwrap_or_else(|| Matrix::shift(-beside[0], -beside[1]).then(&matrix));
@@ -1859,7 +1874,7 @@ impl Painter {
         place: &Place,
         layer: &mut Layer,
         version: Option<u64>,
-        hard: bool,
+        [hard, finer]: [f32; 2],
     ) {
         let still = self.seen[1];
         let it = self.shape(
@@ -1867,7 +1882,7 @@ impl Painter {
             r,
             [0.0; 4],
             [0.0, 0.0, 0.0, place.opacity as f32],
-            [0.0, 0.0, f32::from(u8::from(hard)), 0.0],
+            [0.0, 0.0, hard, finer],
             [0.0; 2],
         );
         let drawn = self.put(it, &around(&place.matrix, r), place, layer, Some(&tex.view));
@@ -2216,6 +2231,17 @@ impl Painter {
             .iter()
             .fold(NOWHERE, |r, p| join(r, [p[0], p[1], p[0], p[1]]));
         let r = Rect::new(all[0], all[1], all[2] - all[0], all[3] - all[1]).grown(width / 2.0);
+        // One straight way along an axis is a rounded box to Skia (GrStyledShape), smoothed by the distance.
+        if bends.len() == 2 && (all[0] == all[2] || all[1] == all[3]) {
+            return self.fill(
+                &r,
+                [width / 2.0; 4],
+                &Paint::Flat(color),
+                place,
+                layer,
+                false,
+            );
+        }
         let turns = if circular(bends) {
             0.0
         } else {
