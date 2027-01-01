@@ -1,6 +1,10 @@
 //! Holds [`GlassButton`] against recordings of the original: `cargo run --example compare_button -- recording.json …`
 
 mod common;
+#[path = "common/gpu.rs"]
+mod gpu;
+#[path = "common/pixels.rs"]
+mod pixels;
 #[path = "common/replay.rs"]
 mod replay;
 
