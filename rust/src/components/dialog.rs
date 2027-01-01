@@ -699,12 +699,10 @@ impl GlassDialog {
         // (The glass pictures the page as it is, not its dim, nor a dialog under this one.)
         scene.within(Owner::Skip, |s| {
             if self.modal && self.dim > 0.0 {
-                let how = Group {
-                    opacity: dim,
-                    ..Group::default()
-                };
-                let black = [0.0, 0.0, 0.0, self.dim.min(1.0)];
-                s.group(how, |s| s.fill(self.window, 0.0, black));
+                // (A layer of one colour: Chromium puts its opacity into the colour, which it cuts off to 8 bits.)
+                let black = self.dim.min(1.0) as f32 * dim as f32;
+                let black = (black * 255.0).floor() / 255.0;
+                s.fill(self.window, 0.0, [0.0, 0.0, 0.0, f64::from(black)]);
             }
             let places = self.places();
             let how = Group {
