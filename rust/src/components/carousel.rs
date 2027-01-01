@@ -1,0 +1,1859 @@
+//! `GlassCarousel` (glass-carousel.tsx): a row of slides, or a column of them, one in the middle, whole, and its
+//! neighbours at the sides, smaller and dimmer. Dragged, flicked, scrolled, stepped with the arrow keys or turned by
+//! itself. At the ends the slides are cut off, go out of focus and fade (`fade`), or pass under thick glass (`bend`).
+//! Under it, in the kit's glass: a play button, a pill of dots whose current one is a bar that fills, previous and next.
+//!
+//! The look is Arc UI's Carousel (MIT), the dots are Chánh Đại's Apple Carousel (MIT), the law of the bend is that of
+//! HorizonX's Glass Edge Slider; what moves the slides is in [`rail`], what bends them in [`bend`].
+
+mod bend;
+mod paint;
+mod rail;
+
+use std::rc::Rc;
+use std::time::Instant;
+
+use super::{Component, Event, Key, Tick};
+use crate::css::{EASE, Ease, Transition, played};
+use crate::engine::{Engine, Id, View};
+use crate::layer::{Bud, Drops, Host, Make, Side, fixed};
+use crate::scene::{Rect, Rgba, Scene, Sheet, Words, hex};
+use crate::spring::{Spring, Tune, springs, tune, unit};
+use crate::surface::Surface;
+use crate::view::Rgb;
+
+pub use bend::{Bend, Bent, Uniforms as BendUniforms};
+use bend::{Cut, Made, Soft, cut};
+use paint::rides;
+pub use rail::Reason;
+use rail::{Hold, Job, Lie, Rail, Rules};
+
+/// A slide one whole step from the middle: its scale and its opacity. Further ones stay there.
+const SCALE: f64 = 0.9;
+const DIM: f64 = 0.5;
+/// How many frames ahead the glass on the ends draws the slides under a finger, whose scroll shows before a frame can.
+const LEAD: f64 = 1.0;
+/// How a dot becomes the bar and back, and how its colour changes.
+const MORPH: (f64, Ease) = (0.4, Ease(0.645, 0.045, 0.355, 1.0));
+const TONE: (f64, Ease) = (0.15, EASE);
+/// A press that moves less than this (px) is a tap: on a neighbour, it brings that slide to the middle.
+const SLOP: f64 = 6.0;
+/// How long the slides go on being read after they were last seen to move (ms).
+const WATCH: f64 = 240.0;
+/// How softly the row comes to a slide it was sent to: a critically damped spring of this many rad/s.
+const GLIDE: f64 = 5.0;
+/// How the controls arrive the first time they are seen: from this far below, on this spring; with this much of the
+/// way left the play button buds off the pill's end, and its icon comes with the droplet.
+const RISE: f64 = 40.0;
+const COMING: Tune = tune(10.0, 0.8);
+const PART: f64 = 0.15;
+/// The icon: from and to how far out the droplet is, the scale it begins at, its blur.
+const ICON: [f64; 4] = [0.7, 0.99, 0.4, 7.0];
+/// How long after the body's end goes back a droplet comes out (`BUD.wait`).
+const BUD_WAIT: f64 = 0.117;
+/// The most of the controls that must be on the screen for them to arrive.
+const SEEN: f64 = 0.6;
+/// With reduced motion they only fade in, over the first of these, and are there after the second.
+const FADE_IN: [f64; 2] = [0.3, 0.32];
+/// The page blurs the ends by itself from this width of the window on (`sm`).
+const WIDE: f64 = 640.0;
+/// The space between the slides' window and the controls.
+const APART: f64 = 16.0;
+/// An icon's box.
+const GLYPH: f64 = 18.0;
+/// The kit's focus ring, and what is disabled is this clear.
+const RING: Rgba = hex(0x32_91_ff, 1.0);
+const DISABLED: f64 = 0.4;
+const PILL: f64 = 1e9;
+
+/// A length that depends on the carousel's own size (`cqw`, `cqh`): from its width and height to px.
+pub type Length = Rc<dyn Fn([f64; 2]) -> f64>;
+
+/// One slide. What it shows is held in the one face that shrinks and dims.
+#[derive(Clone)]
+pub struct Slide {
+    /// Paints it at this size, in its own px from its top left.
+    pub paint: Rc<dyn Fn([f64; 2], &mut Scene)>,
+    /// How tall it is at this width. (A slide of a vertical carousel is as wide as the window.)
+    pub tall: Rc<dyn Fn(f64) -> f64>,
+}
+
+/// The ends where the slides go out of focus and fade: how wide an end is, and how blurred at the very edge (px; 0:
+/// it only fades).
+#[derive(Clone)]
+pub struct Fade {
+    pub edge: Length,
+    pub blur: f64,
+}
+
+/// The glass of a control.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Disc {
+    /// Clear glass: how much tint covers the page behind it (0 to 1).
+    pub tint: Option<f64>,
+    /// `material="tinted"`: painted in this colour, and what it shows in this one.
+    pub paint: Option<(Rgb, Rgba)>,
+}
+
+/// A control, and where the keyboard's focus can be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// The slides' window.
+    Row,
+    Play,
+    Dot(usize),
+    /// The pill, between its dots.
+    Pill,
+    Previous,
+    Next,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Controls {
+    None,
+    /// What the kit fills in: play (when the carousel turns by itself), the dots, previous and next. Beside a vertical
+    /// carousel they stand on its two sides.
+    #[default]
+    Kit,
+    /// These, in this order ([`Part::Play`], [`Part::Pill`], [`Part::Previous`], [`Part::Next`]), from the row's start or
+    /// in its middle. Beside a vertical carousel they are a column, before the slides or after them.
+    Written {
+        parts: Vec<Part>,
+        middle: bool,
+        before: bool,
+    },
+}
+
+#[derive(Clone)]
+pub struct Options {
+    pub vertical: bool,
+    /// A slide's width, or its height in a vertical carousel.
+    pub slide: Length,
+    /// How tall a vertical carousel is. A horizontal one is as tall as its slides.
+    pub height: f64,
+    pub gap: f64,
+    /// The corners of the window onto the slides.
+    pub corners: f64,
+    /// The page it begins with, 1 for the first.
+    pub page: usize,
+    /// Past the last slide comes the first. (Only where the slides are enough to go round.)
+    pub loops: bool,
+    /// A mouse can drag the slides.
+    pub drag: bool,
+    /// A throw stops anywhere, not at a slide.
+    pub drag_free: bool,
+    /// A throw may pass more than one slide.
+    pub skip_snaps: bool,
+    /// Seconds a slide is shown while the carousel turns by itself. None: it has no play button.
+    pub interval: Option<f64>,
+    /// It turns by itself from the start.
+    pub playing: bool,
+    pub fade: Option<Fade>,
+    /// Thick glass on the two ends, which bends the slides that pass under it; the blur and the fade lie over it.
+    pub bend: Option<Bend>,
+    /// Where the window is too narrow for the page to blur the ends (under 640 px), the glass draws that blur
+    /// itself. (`SOFT.on`, off in the original too.)
+    pub soft: bool,
+    pub controls: Controls,
+    pub play: Disc,
+    pub dots: Disc,
+    pub steps: Disc,
+    /// What previous and next show in place of their arrows.
+    pub icons: [Option<Words>; 2],
+    /// The ring round the slides' window while the keyboard is on it: the page's own (`:focus-visible`), not the kit's.
+    pub ring: Rgba,
+}
+
+impl Options {
+    fn new(vertical: bool, slide: Length) -> Self {
+        Self {
+            vertical,
+            slide,
+            height: 512.0,
+            gap: 16.0,
+            corners: 20.0,
+            page: 1,
+            loops: false,
+            drag: true,
+            drag_free: false,
+            skip_snaps: false,
+            interval: None,
+            playing: false,
+            fade: None,
+            bend: None,
+            soft: false,
+            controls: Controls::default(),
+            play: Disc::default(),
+            dots: Disc::default(),
+            steps: Disc::default(),
+            icons: [None, None],
+            ring: RING,
+        }
+    }
+
+    /// A row: a slide is `min(72cqw, 308px)` wide.
+    pub fn row() -> Self {
+        Self::new(false, Rc::new(|[w, _]| (0.72 * w).min(308.0)))
+    }
+
+    /// A column, 32rem tall: a slide is `min(60cqh, 308px)` tall.
+    pub fn column() -> Self {
+        Self::new(true, Rc::new(|[_, h]| (0.6 * h).min(308.0)))
+    }
+
+    /// The kit's ends: `min(20cqw, 240px)` wide (`cqh` in a column), 16 px of blur at the very edge.
+    pub fn fading(mut self) -> Self {
+        let vertical = self.vertical;
+        self.fade = Some(Fade {
+            edge: Rc::new(move |[w, h]| (0.2 * if vertical { h } else { w }).min(240.0)),
+            blur: 16.0,
+        });
+        self
+    }
+
+    fn rotates(&self) -> bool {
+        self.interval.is_some() || self.playing
+    }
+
+    fn rules(&self) -> Rules {
+        Rules {
+            loops: self.loops,
+            drag: self.drag,
+            drag_free: self.drag_free,
+            skip_snaps: self.skip_snaps,
+            interval: self.interval.unwrap_or(5.0) * 1e3,
+        }
+    }
+}
+
+/// CSS lays out in 64ths of a px.
+fn laid(x: f64) -> f64 {
+    (x * 64.0).floor() / 64.0
+}
+
+/// Where everything stands on a frame, the arrival's shift left out.
+#[derive(Clone, Debug, Default)]
+struct Places {
+    root: Rect,
+    window: Rect,
+    /// A slide, along the way the slides go.
+    slide: f64,
+    /// The 32 px controls.
+    small: bool,
+    play: Option<Rect>,
+    previous: Option<Rect>,
+    next: Option<Rect>,
+    pill: Option<Rect>,
+    /// Each dot's button, and the dot itself.
+    dots: Vec<[Rect; 2]>,
+    /// The two parts of the controls that arrive by themselves.
+    groups: [Option<Rect>; 2],
+}
+
+/// The controls' sizes.
+struct Sizes {
+    disc: f64,
+    gap: f64,
+    pill: f64,
+    dot: f64,
+    small: bool,
+}
+
+impl Sizes {
+    fn of(small: bool, short: bool) -> Self {
+        Self {
+            disc: if small { 32.0 } else { 48.0 },
+            gap: if short { 4.0 } else { 8.0 },
+            pill: match (short, small) {
+                (true, _) => 6.0,
+                (_, true) => 8.0,
+                _ => 12.0,
+            },
+            dot: match (short, small) {
+                (true, _) => 4.0,
+                (_, true) => 6.0,
+                _ => 8.0,
+            },
+            small,
+        }
+    }
+    /// A dot and the current one's bar, along the way the slides go.
+    const fn bar(small: bool) -> [f64; 2] {
+        if small { [6.0, 18.0] } else { [8.0, 24.0] }
+    }
+    fn across(&self) -> f64 {
+        Self::bar(self.small)[0]
+    }
+    /// The pill's length, with dots this long.
+    fn long(&self, dots: &[f64]) -> f64 {
+        2.0 + 2.0 * self.pill + dots.iter().map(|d| d + 2.0 * self.dot).sum::<f64>()
+    }
+}
+
+/// How the row is shown coming to a slide it was sent to: softer than it really moves.
+#[derive(Clone, Debug, Default)]
+struct Glide {
+    /// How far every face is shown from where its slide is, and how fast that changes (px/s).
+    shift: f64,
+    speed: f64,
+    /// How far the slide it was sent to is shown from the middle.
+    gap: f64,
+    gap_speed: f64,
+    gliding: bool,
+    aim: Option<usize>,
+    before: Vec<f64>,
+    was: Mode,
+    pressed: bool,
+    dragged: bool,
+    last: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Mode {
+    #[default]
+    Rest,
+    Held,
+    Spring,
+}
+
+impl Glide {
+    /// A critically damped spring to nothing, `dt` seconds on.
+    fn ease((x, v): (f64, f64), dt: f64) -> (f64, f64) {
+        let c = v + GLIDE * x;
+        let fall = (-GLIDE * dt).exp();
+        ((x + c * dt) * fall, (v - GLIDE * c * dt) * fall)
+    }
+
+    /// This frame's shift, from how far each slide is from the middle.
+    fn go(&mut self, offs: Vec<f64>, page: usize, dragging: bool, sprung: bool, now: f64) -> f64 {
+        let dt = self
+            .last
+            .map_or(0.0, |last| ((now - last) / 1e3).clamp(0.0, 0.1));
+        self.last = Some(now);
+        self.dragged |= dragging;
+        let mode = if self.pressed || dragging {
+            Mode::Held
+        } else if sprung {
+            Mode::Spring
+        } else {
+            Mode::Rest
+        };
+        let off = offs.get(page).copied().unwrap_or(0.0);
+        if mode == Mode::Spring && (self.was != Mode::Spring || self.aim != Some(page)) {
+            // Sent to a slide from rest, or tapped: glide. Let go of after a drag: the row's own spring.
+            if self.was != Mode::Spring {
+                self.gliding = self.was == Mode::Rest || !self.dragged;
+            }
+            self.gap = self.before.get(page).copied().unwrap_or(off) + self.shift;
+            self.gap_speed = self.speed;
+            self.aim = Some(page);
+        }
+        self.before = offs;
+        if mode == Mode::Held && self.was != Mode::Held {
+            self.dragged = false;
+        }
+        match mode {
+            Mode::Held => self.speed = 0.0,
+            Mode::Spring if self.gliding => {
+                (self.gap, self.gap_speed) = Self::ease((self.gap, self.gap_speed), dt);
+                (self.shift, self.speed) = (self.gap - off, self.gap_speed);
+            }
+            _ => {
+                (self.shift, self.speed) = Self::ease((self.shift, self.speed), dt);
+                if self.shift.abs() < 0.05 && self.speed.abs() < 1.0 {
+                    (self.shift, self.speed) = (0.0, 0.0);
+                }
+            }
+        }
+        // (Nothing to move: the clock stops, so the first frame of the next move is not a long one.)
+        if mode == Mode::Rest && self.shift == 0.0 {
+            self.last = None;
+        }
+        self.was = mode;
+        self.shift
+    }
+
+    fn goes(&self) -> bool {
+        self.shift != 0.0 || self.speed != 0.0
+    }
+}
+
+/// A slide as it shows: its box in the window without its scale, and what its face wears.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Shown {
+    bent: Bent,
+    /// `scale`, `opacity` and `translate`, as far as they are written.
+    scale: f64,
+    opacity: f64,
+    slid: f64,
+}
+
+/// One dot, and the bar it is while its slide is the current one.
+#[derive(Clone, Copy, Debug)]
+struct Dot {
+    long: Transition,
+    tone: Transition,
+}
+
+/// The current dot's fill while the carousel turns by itself: a CSS animation over the time a slide is shown.
+#[derive(Clone, Copy, Debug, Default)]
+struct Fill {
+    /// Which dot it runs in.
+    of: Option<usize>,
+    time: f64,
+    runs: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Stage {
+    /// Not seen yet.
+    #[default]
+    Waiting,
+    Coming,
+    /// Only fading in, since then.
+    Fading(f64),
+    Done,
+}
+
+/// Controls that arrive: play and the pill, or previous and next, as one body of glass that the first of the two
+/// buds off.
+#[derive(Clone, Debug)]
+struct Arrival {
+    stage: Stage,
+    up: Spring,
+    /// These two follow the glass's own bud, to know when it has come to rest.
+    body: Spring,
+    out: Spring,
+    parted: bool,
+    /// The glass was told.
+    told: bool,
+    clock: f64,
+    rested: f64,
+}
+
+impl Arrival {
+    const fn new() -> Self {
+        Self {
+            stage: Stage::Waiting,
+            up: Spring { x: 1.0, v: 0.0 },
+            body: Spring { x: 0.0, v: 0.0 },
+            out: Spring { x: 0.0, v: 0.0 },
+            parted: false,
+            told: false,
+            clock: 0.0,
+            rested: 0.0,
+        }
+    }
+
+    /// How far down it is, and how clear.
+    fn shown(&self, now: f64) -> [f64; 2] {
+        match self.stage {
+            Stage::Waiting => [0.0, 0.0],
+            Stage::Coming => [
+                fixed(self.up.x * RISE, 2),
+                fixed(unit((1.0 - self.up.x) / 0.6), 3),
+            ],
+            Stage::Fading(since) => [0.0, played(now, since, 0.0, FADE_IN[0], EASE)],
+            Stage::Done => [0.0, 1.0],
+        }
+    }
+
+    /// One frame of the glass's own clock. True: it is still on its way.
+    fn step(&mut self, tick: Tick, buds: bool) -> bool {
+        match self.stage {
+            Stage::Waiting | Stage::Done => false,
+            Stage::Fading(since) => {
+                if tick.now - since >= FADE_IN[1] {
+                    self.stage = Stage::Done;
+                }
+                self.stage != Stage::Done
+            }
+            Stage::Coming => {
+                let dt = tick.dt;
+                // (The glass hears of it a frame later, as the page is written anew.)
+                self.told = self.parted;
+                self.up.step(0.0, COMING, dt);
+                if !self.parted && self.up.x.abs() < PART {
+                    self.parted = true;
+                }
+                if self.parted && buds {
+                    self.clock += dt;
+                    self.body.step(1.0, springs::BUD_BODY, dt);
+                    if self.clock >= BUD_WAIT {
+                        self.out.step(1.0, springs::BUD_OUT, dt);
+                    }
+                }
+                let still = |s: Spring, to: f64| (s.x - to).abs() < 0.002 && s.v.abs() < 0.02;
+                let all = still(self.up, 0.0)
+                    && self.parted
+                    && (!buds || (still(self.body, 1.0) && still(self.out, 1.0)));
+                // (A moment more: the glass began its own bud a frame or two after it was told to.)
+                self.rested = if all { self.rested + dt } else { 0.0 };
+                if self.rested >= 0.1 {
+                    self.stage = Stage::Done;
+                }
+                self.stage != Stage::Done
+            }
+        }
+    }
+}
+
+/// What the pointer shows as over the carousel (`cursor`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Cursor {
+    #[default]
+    Default,
+    Pointer,
+    Grab,
+    Grabbing,
+}
+
+pub struct GlassCarousel {
+    pub options: Options,
+    slides: Vec<Slide>,
+    /// The first of the five views it uses: play, the pill, previous, next, and the glass of the last two as they arrive.
+    id: Id,
+    /// Its top left on the page, and its width.
+    pub at: [f64; 2],
+    pub width: f64,
+    /// The colour of the page under it.
+    pub page: Rgb,
+    /// Holds the controls back: they do not arrive before this is false.
+    pub waits: bool,
+    rail: Rail,
+    glide: Glide,
+    places: Places,
+    shown: Vec<Shown>,
+    /// How far ahead the glass draws them, under a finger.
+    lead: f64,
+    begun: bool,
+    /// Until when the slides are read on every frame.
+    until: f64,
+    /// The offset at the last frame.
+    scrolled: f64,
+    fingered: bool,
+    was: f64,
+    seen: Option<f64>,
+    /// Where the button went down on the row.
+    down: Option<[f64; 2]>,
+    /// What the button went down on, and what the pointer is over.
+    pressed: Option<Part>,
+    over: Option<Part>,
+    hovered: bool,
+    focus: Option<Part>,
+    ring: bool,
+    key: Option<Key>,
+    /// When a wheel last turned over the row.
+    wheel: Option<f64>,
+    dots: Vec<Dot>,
+    fill: Fill,
+    /// Since when the play button's icon comes in: none, not shown yet, or then.
+    swap: Option<Option<f64>>,
+    swapped: bool,
+    arrivals: [Arrival; 2],
+    /// The time events are at, in ms: what was told, or the last frame's and what has passed since.
+    told: Option<f64>,
+    ticked: (f64, Option<Instant>),
+    /// The last frame's time, in seconds.
+    now: f64,
+    /// The window the slides show in when it was last looked at, and the pictures of the slides.
+    sheet: Option<Rc<Sheet>>,
+    taken: Option<([f64; 2], f64, usize)>,
+    version: u64,
+    made: Made,
+    /// The size of the browser's window and its px, as of the last frame.
+    screen: [f64; 2],
+    dpr: f64,
+    /// Something of it still moves that is no glass.
+    idles: bool,
+}
+
+/// The glass of one end as a recorded draw has it, to compare its pixels: see `examples/carousel_shader.rs`.
+#[doc(hidden)]
+pub fn ends_from(uniforms: BendUniforms, size: [f64; 2], soft: bool) -> impl crate::scene::Own {
+    let none = Sheet {
+        size: [1; 2],
+        scale: 1.0,
+        version: 0,
+        items: Vec::new(),
+    };
+    bend::Ends {
+        sheet: Rc::new(none),
+        made: Made::default(),
+        sides: vec![([0.0; 2], size, uniforms)],
+        soft,
+    }
+}
+
+/// The views' places after the first.
+const PLAY: Id = 0;
+const DOTS: Id = 1;
+const PREVIOUS: Id = 2;
+const NEXT: Id = 3;
+const TWIN: Id = 4;
+
+impl GlassCarousel {
+    /// How many views of the engine it uses, from the first on.
+    pub const VIEWS: Id = 5;
+
+    pub fn new(id: Id, options: Options, slides: Vec<Slide>) -> Self {
+        let rail = Rail::new(options.rules(), options.page, options.playing);
+        Self {
+            slides,
+            id,
+            at: [0.0; 2],
+            width: 0.0,
+            page: [1.0; 3],
+            waits: false,
+            rail,
+            glide: Glide::default(),
+            places: Places::default(),
+            shown: Vec::new(),
+            lead: 0.0,
+            begun: false,
+            until: 0.0,
+            scrolled: 0.0,
+            fingered: false,
+            was: 0.0,
+            seen: None,
+            down: None,
+            pressed: None,
+            over: None,
+            hovered: false,
+            focus: None,
+            ring: false,
+            key: None,
+            wheel: None,
+            dots: Vec::new(),
+            fill: Fill::default(),
+            swap: None,
+            swapped: options.playing,
+            arrivals: [Arrival::new(), Arrival::new()],
+            told: None,
+            ticked: (0.0, None),
+            now: 0.0,
+            sheet: None,
+            taken: None,
+            version: 0,
+            made: Made::default(),
+            screen: [0.0; 2],
+            dpr: 1.0,
+            idles: false,
+            options,
+        }
+    }
+
+    // ── What a program asks and tells ───────────────────────────────────────
+
+    /// The page that is shown or on its way, 1 for the first, and how many there are.
+    pub fn page(&self) -> usize {
+        self.rail.page
+    }
+    pub fn pages(&self) -> usize {
+        self.rail.count()
+    }
+    /// How far along the slides are, 0 to 1.
+    pub fn progress(&self) -> f64 {
+        self.rail.progress()
+    }
+    pub fn playing(&self) -> bool {
+        self.rail.playing
+    }
+    /// It turns by itself, but something holds it: the pointer over it, a drag, a window out of sight.
+    pub fn paused(&self) -> bool {
+        self.rail.paused()
+    }
+    pub fn set_page(&mut self, page: usize) -> bool {
+        let now = self.time();
+        let moved = self.rail.turn(page, Reason::Call, None, now);
+        self.heard(now);
+        moved
+    }
+    /// The page before (-1) or after (1).
+    pub fn step_by(&mut self, by: i32) -> bool {
+        let now = self.time();
+        let moved = self.rail.walk(f64::from(by.signum()), Reason::Call, now);
+        self.heard(now);
+        moved
+    }
+    pub fn play(&mut self, on: bool) {
+        let now = self.time();
+        self.rail.play(on, now);
+    }
+    /// The window is out of sight (`visibilitychange`): it does not turn by itself meanwhile.
+    pub fn hide(&mut self, hidden: bool) {
+        let now = self.time();
+        self.rail.hold(Hold::Hidden, hidden, now);
+    }
+
+    /// What the slides show has changed: they are pictured again for the glass on the ends.
+    pub fn retake(&mut self) {
+        self.taken = None;
+        let now = self.time();
+        self.touch(now);
+    }
+    pub fn set_slides(&mut self, slides: Vec<Slide>) {
+        self.slides = slides;
+        self.retake();
+    }
+
+    /// The controls are there at once: they have been seen before.
+    pub fn arrived(&mut self) {
+        for a in &mut self.arrivals {
+            a.stage = Stage::Done;
+        }
+    }
+
+    /// The time of the events that follow, in the seconds of [`Tick::now`]. Left out, it is read from the clock.
+    pub fn at_time(&mut self, now: f64) {
+        self.told = Some(now * 1e3);
+    }
+
+    /// The platform's own scroller has the row at this offset (`scrollLeft`), and a finger moves it or not.
+    /// [`Self::rolled_out`] once it has come to rest.
+    pub fn rolled(&mut self, to: f64, finger: bool) {
+        let now = self.time();
+        if finger && !self.fingered {
+            self.finger(true);
+        }
+        self.rail.rolled(to);
+        self.touch(now);
+        self.heard(now);
+    }
+    pub fn rolled_out(&mut self) {
+        let now = self.time();
+        self.rail.rolled_out(now);
+        self.heard(now);
+    }
+    /// A finger comes down on the row, or leaves it.
+    pub fn finger(&mut self, down: bool) {
+        let now = self.time();
+        if down {
+            (self.fingered, self.seen) = (true, None);
+            self.rail.touch(now);
+        } else {
+            self.rail.untouch(now);
+        }
+        self.heard(now);
+    }
+    /// How far the row is scrolled, and the most it can be.
+    pub fn scroll(&self) -> [f64; 2] {
+        [self.rail.scroll, self.rail.most()]
+    }
+
+    /// Its box on the page.
+    pub fn rect(&self) -> Rect {
+        self.places.root
+    }
+    pub fn window(&self) -> Rect {
+        self.places.window
+    }
+    /// Where a control stands on this frame.
+    pub fn part(&self, part: Part) -> Option<Rect> {
+        let p = &self.places;
+        let (at, group) = match part {
+            Part::Row => return Some(p.window),
+            Part::Play => (p.play?, 0),
+            Part::Pill => (p.pill?, 0),
+            Part::Dot(i) => (p.dots.get(i)?[0], 0),
+            Part::Previous => (p.previous?, 1),
+            Part::Next => (p.next?, 1),
+        };
+        let [x, y] = self.risen(group);
+        Some(Rect::new(at.x + x, at.y + y, at.w, at.h))
+    }
+    /// The bar of a dot, its colour's strength, and how far it is filled.
+    pub fn bar(&self, i: usize) -> Option<(Rect, f64, f64)> {
+        let (at, dot) = (self.places.dots.get(i)?[1], self.dots.get(i)?);
+        let [x, y] = self.risen(0);
+        let bar = Rect::new(at.x + x, at.y + y, at.w, at.h);
+        Some((bar, dot.tone.value(self.now), self.filled(i)))
+    }
+    /// A slide as it shows: its box without its scale, its scale, its opacity and how far its face is moved along.
+    pub fn slide(&self, i: usize) -> Option<(Rect, f64, f64, f64)> {
+        let s = self.shown.get(i)?;
+        Some((self.home(i), s.scale, s.opacity, s.slid))
+    }
+    /// How clear the controls are as they arrive: play and the dots, or previous and next.
+    pub fn clear(&self, steps: bool) -> f64 {
+        self.arrivals[usize::from(steps)].shown(self.now)[1]
+    }
+
+    pub fn cursor(&self) -> Cursor {
+        match (self.rail.dragging, self.over) {
+            (true, _) => Cursor::Grabbing,
+            (_, Some(Part::Row)) => Cursor::Grab,
+            (_, Some(Part::Pill) | None) => Cursor::Default,
+            _ => Cursor::Pointer,
+        }
+    }
+
+    /// What the keyboard can be on, in turn.
+    pub fn stops(&self) -> Vec<Part> {
+        let p = &self.places;
+        let dot = self.rail.page.saturating_sub(1);
+        let mut all = vec![Part::Row];
+        let mut add = |part, there: bool| {
+            if there {
+                all.push(part);
+            }
+        };
+        match &self.options.controls {
+            Controls::Written { parts, .. } => {
+                for part in parts {
+                    match part {
+                        Part::Pill => add(Part::Dot(dot), !p.dots.is_empty()),
+                        other => add(*other, true),
+                    }
+                }
+            }
+            _ => {
+                add(Part::Play, p.play.is_some());
+                add(Part::Dot(dot), !p.dots.is_empty());
+                add(Part::Previous, p.previous.is_some());
+                add(Part::Next, p.next.is_some());
+            }
+        }
+        all
+    }
+
+    /// The keyboard's focus comes to one of them, or leaves the carousel. `ring`: it came by the keyboard, and shows.
+    pub fn focus(&mut self, on: Option<Part>, ring: bool, engine: &mut Engine) {
+        let now = self.time();
+        if self.focus.is_none() && on.is_some() && ring && self.rail.playing {
+            self.rail.play(false, now);
+        }
+        if on != self.focus {
+            engine.blur();
+            self.key = None;
+        }
+        (self.focus, self.ring) = (on, on.is_some() && ring);
+    }
+    pub fn focused(&self) -> Option<Part> {
+        self.focus
+    }
+
+    // ── Time ────────────────────────────────────────────────────────────────
+
+    fn time(&self) -> f64 {
+        self.told.unwrap_or_else(|| {
+            self.ticked.0
+                + self
+                    .ticked
+                    .1
+                    .map_or(0.0, |t| t.elapsed().as_secs_f64() * 1e3)
+        })
+    }
+
+    /// The slides moved, or may be about to: they are read for a while.
+    fn touch(&mut self, now: f64) {
+        self.until = now + WATCH;
+        if !self.rail.queue.contains(&Job::Look) {
+            self.rail.queue.push(Job::Look);
+        }
+    }
+
+    /// The row has written where it is: the slides are read at once, in the same frame.
+    fn heard(&mut self, now: f64) {
+        if std::mem::take(&mut self.rail.marked) {
+            self.place(now);
+            self.touch(now);
+        }
+    }
+
+    // ── The slides ──────────────────────────────────────────────────────────
+
+    /// Along the way the slides go, and across it.
+    fn ways(&self, [x, y]: [f64; 2]) -> [f64; 2] {
+        if self.options.vertical {
+            [y, x]
+        } else {
+            [x, y]
+        }
+    }
+
+    /// Slide `i`'s box on the page.
+    fn home(&self, i: usize) -> Rect {
+        let (w, size) = (self.places.window, self.places.slide);
+        let along = self.rail.slide(i);
+        if self.options.vertical {
+            Rect::new(w.x, w.y + along, w.w, size)
+        } else {
+            Rect::new(w.x + along, w.y, size, w.h)
+        }
+    }
+
+    /// Where every slide is, in steps from the middle of the window (0: in the middle, 1: one slide on), and the scale
+    /// and the dimness that gives.
+    fn place(&mut self, now: f64) {
+        let count = self.rail.lie().count;
+        let window = self.places.window;
+        let [long, _] = self.ways([window.w, window.h]);
+        if count == 0 || long <= 0.0 {
+            return;
+        }
+        let (size, middle) = (self.places.slide, long / 2.0);
+        let offs: Vec<f64> = (0..count)
+            .map(|i| self.rail.slide(i) + size / 2.0 - middle)
+            .collect();
+        let sprung = !self.options.drag_free && !self.rail.snapping;
+        let by = self.glide.go(
+            offs.clone(),
+            self.rail.page - 1,
+            self.rail.dragging,
+            sprung,
+            now,
+        );
+        let step = size + self.options.gap;
+        self.shown = offs
+            .iter()
+            .enumerate()
+            .map(|(i, off)| {
+                let far = ((off + by) / if step == 0.0 { 1.0 } else { step })
+                    .abs()
+                    .min(1.0);
+                let (scale, opacity) = (1.0 - (1.0 - SCALE) * far, 1.0 - (1.0 - DIM) * far);
+                let mut at = self.home(i);
+                (at.x, at.y) = (at.x - window.x, at.y - window.y);
+                if self.options.vertical {
+                    at.y += by;
+                } else {
+                    at.x += by;
+                }
+                Shown {
+                    bent: Bent { at, scale, opacity },
+                    scale: fixed(scale, 4),
+                    opacity: fixed(opacity, 4),
+                    slid: fixed(by, 2),
+                }
+            })
+            .collect();
+        // Under a finger the browser scrolls first, and what is read here is a frame old when the glass shows it: the
+        // glass draws the slides where they will be by then. (Not a jump: a loop's slides taking turns.)
+        let at = self.rail.scroll;
+        let (went, span) = match self.seen {
+            Some(seen) if self.fingered => (at - self.was, now - seen),
+            _ => (0.0, 0.0),
+        };
+        self.lead = if went != 0.0 && span > 0.0 && span < 100.0 && went.abs() < 160.0 {
+            -(went / span) * span.min(1000.0 / 60.0) * LEAD
+        } else {
+            0.0
+        };
+        (self.was, self.seen) = (at, Some(now));
+    }
+
+    /// The kit's own frame.
+    fn look(&mut self, now: f64) {
+        self.place(now);
+        if now < self.until || self.glide.goes() {
+            self.rail.queue.push(Job::Look);
+        } else {
+            self.fingered = false;
+        }
+    }
+
+    // ── The glass on the ends ───────────────────────────────────────────────
+
+    /// The page blurs the ends itself.
+    fn blurs(&self) -> bool {
+        self.screen[0] >= WIDE
+    }
+
+    fn root_size(&self) -> [f64; 2] {
+        [self.places.root.w, self.places.root.h]
+    }
+
+    /// How the glass lies on the window, if there is any.
+    fn cut(&self) -> Option<Cut> {
+        let o = &self.options;
+        let soft = o
+            .fade
+            .as_ref()
+            .filter(|f| o.soft && f.blur > 0.0 && !self.blurs())
+            .map(|f| Soft {
+                blur: f.blur,
+                edge: (f.edge)(self.root_size()),
+            });
+        if (o.bend.is_none() && soft.is_none()) || self.shown.is_empty() {
+            return None;
+        }
+        let w = self.places.window;
+        cut(
+            self.ways([w.w, w.h]),
+            self.places.slide,
+            o.bend,
+            soft,
+            self.dpr,
+        )
+    }
+
+    /// The room the frame keeps above and below the window for the glass and the blur (beside it in a column).
+    fn room(&self, cut: Option<&Cut>) -> f64 {
+        let pad = match (self.options.bend, cut) {
+            (Some(_), Some(c)) => c.tall,
+            _ => 16.0,
+        };
+        match &self.options.fade {
+            Some(f) if f.blur > 0.0 => pad.max((f.blur * 2.5).ceil()),
+            _ => pad,
+        }
+    }
+
+    /// The parameters of the glass on both ends as this frame draws it: for each the top left of its canvas on the page,
+    /// its size in px of its own, and what its shader is handed.
+    pub fn ends(&self) -> Option<[([f64; 2], [f64; 2], BendUniforms); 2]> {
+        let cut = self.cut()?;
+        let (w, upright) = (self.places.window, self.options.vertical);
+        let atlas = cut.atlas(self.face(), self.shown.len());
+        let slides: Vec<Bent> = self
+            .shown
+            .iter()
+            .map(|s| {
+                let mut b = s.bent;
+                if upright {
+                    b.at.y += self.lead;
+                } else {
+                    b.at.x += self.lead;
+                }
+                b
+            })
+            .collect();
+        let inside = Rect::new(0.0, 0.0, w.w, w.h);
+        Some([false, true].map(|second| {
+            let (size, at) = cut.canvas(second, upright);
+            (
+                [w.x + at[0], w.y + at[1]],
+                size,
+                cut.uniforms(second, upright, inside, &atlas, &slides),
+            )
+        }))
+    }
+
+    /// A slide's size.
+    fn face(&self) -> [f64; 2] {
+        let (w, size) = (self.places.window, self.places.slide);
+        if self.options.vertical {
+            [w.w, size]
+        } else {
+            [size, w.h]
+        }
+    }
+
+    /// Pictures the slides for the glass, if they are not as they were.
+    fn picture(&mut self) {
+        let Some(cut) = self.cut() else {
+            (self.sheet, self.taken) = (None, None);
+            return;
+        };
+        let (face, count) = (self.face(), self.shown.len());
+        let now = (face, self.dpr, count);
+        if self.taken == Some(now) && self.sheet.is_some() {
+            return;
+        }
+        self.version += 1;
+        let atlas = cut.atlas(face, count);
+        let sheet = cut.sheet(&atlas, count, self.version, |i, scene| {
+            if let Some(slide) = self.slides.get(i) {
+                (slide.paint)(face, scene);
+            }
+        });
+        (self.sheet, self.taken) = (Some(Rc::new(sheet)), Some(now));
+    }
+
+    // ── Layout ──────────────────────────────────────────────────────────────
+
+    /// What the kit or the program puts into the controls, in their two groups, and whether each of them buds.
+    fn written(&self) -> [(Vec<Part>, bool); 2] {
+        match &self.options.controls {
+            Controls::None => [(vec![], false), (vec![], false)],
+            Controls::Kit => {
+                let mut first = vec![Part::Pill];
+                if self.options.rotates() {
+                    first.insert(0, Part::Play);
+                }
+                let buds = first.len() == 2;
+                [(first, buds), (vec![Part::Previous, Part::Next], true)]
+            }
+            Controls::Written { parts, .. } => {
+                let buds = parts.windows(2).any(|w| w == [Part::Play, Part::Pill]);
+                [(parts.clone(), buds), (vec![], false)]
+            }
+        }
+    }
+
+    /// The controls' own group of this part.
+    fn group_of(&self, part: Part) -> usize {
+        match (&self.options.controls, part) {
+            (Controls::Kit, Part::Previous | Part::Next) => 1,
+            _ => 0,
+        }
+    }
+
+    /// Lays out what does not hang on the dots: the window and the slides.
+    fn lay_slides(&mut self, now: f64) {
+        let o = &self.options;
+        let mut p = Places::default();
+        let has = o.controls != Controls::None;
+        if o.vertical {
+            p.root = Rect::new(self.at[0], self.at[1], self.width, o.height);
+            p.small = o.height <= 420.0 || self.width <= 340.0;
+            let column = if p.small { 32.0 } else { 48.0 } + APART;
+            let (left, right) = match &o.controls {
+                Controls::None => (0.0, 0.0),
+                Controls::Kit => (column, column),
+                Controls::Written { before, .. } => {
+                    if *before {
+                        (column, 0.0)
+                    } else {
+                        (0.0, column)
+                    }
+                }
+            };
+            p.window = Rect::new(
+                p.root.x + left,
+                p.root.y,
+                (self.width - left - right).max(0.0),
+                o.height,
+            );
+            p.slide = laid((o.slide)([self.width, o.height])).max(0.0);
+        } else {
+            p.slide = laid((o.slide)([self.width, self.screen[1]])).max(0.0);
+            let tall = self
+                .slides
+                .iter()
+                .map(|s| (s.tall)(p.slide))
+                .fold(0.0, f64::max);
+            p.window = Rect::new(self.at[0], self.at[1], self.width, tall);
+            p.small = has && self.tight();
+            let below = if has {
+                APART + if p.small { 32.0 } else { 48.0 }
+            } else {
+                0.0
+            };
+            p.root = Rect::new(self.at[0], self.at[1], self.width, tall + below);
+        }
+        let [long, _] = self.ways([p.window.w, p.window.h]);
+        let [whole, _] = self.ways([p.root.w, p.root.h]);
+        let resized = [p.window.w, p.window.h] != [self.places.window.w, self.places.window.h];
+        let moved = [p.window.x, p.window.y] != [self.places.window.x, self.places.window.y];
+        let lie = Lie {
+            count: self.slides.len(),
+            room: laid((whole - p.slide) / 2.0).max(0.0),
+            size: p.slide,
+            gap: self.options.gap,
+            view: long.round(),
+        };
+        self.places = Places {
+            dots: std::mem::take(&mut self.places.dots),
+            ..p
+        };
+        self.rail.lay(lie, now);
+        if (resized || moved) && self.begun {
+            self.touch(now);
+        }
+    }
+
+    /// Whether the row of controls does not fit in at 48 px (`Fit`): with dots at the lengths they come to rest at.
+    fn tight(&self) -> bool {
+        let short = self.width < 340.0;
+        let sizes = Sizes::of(false, short);
+        let [dot, bar] = Sizes::bar(false);
+        let count = self.rail.count().max(1);
+        let mut dots = vec![dot; count];
+        dots[(self.rail.page.max(1) - 1).min(count - 1)] = bar;
+        let needs = self.content(&sizes, &dots);
+        let slide = laid((self.options.slide)([self.width, self.screen[1]])).max(0.0);
+        needs.max(Self::least(slide, self.width, short)).round() > self.width.round() + 0.5
+    }
+
+    /// The row is no narrower than the slide in the middle (a little more in a narrow carousel).
+    fn least(slide: f64, width: f64, short: bool) -> f64 {
+        if short {
+            (slide + 16.0).min(width)
+        } else {
+            slide
+        }
+    }
+
+    /// How long a control is.
+    fn long(part: Part, sizes: &Sizes, dots: &[f64]) -> f64 {
+        match part {
+            Part::Pill => sizes.long(dots),
+            _ => sizes.disc,
+        }
+    }
+
+    /// The controls side by side, with the space between two.
+    fn content(&self, sizes: &Sizes, dots: &[f64]) -> f64 {
+        let all = self.written();
+        let parts = all.iter().flat_map(|(parts, _)| parts);
+        let long: f64 = parts.map(|p| Self::long(*p, sizes, dots) + sizes.gap).sum();
+        (long - sizes.gap).max(0.0)
+    }
+
+    /// Lays out the controls, their dots as long as they are on this frame.
+    fn lay_controls(&mut self) {
+        let dots: Vec<f64> = self.dots.iter().map(|d| d.long.value(self.now)).collect();
+        let vertical = self.options.vertical;
+        let (root, window) = (self.places.root, self.places.window);
+        let short = if vertical {
+            root.h <= 340.0
+        } else {
+            root.w < 340.0
+        };
+        let sizes = Sizes::of(self.places.small, short);
+        let groups = self.written().map(|(parts, _)| parts);
+        let whole = |parts: &[Part]| {
+            parts
+                .iter()
+                .map(|p| Self::long(*p, &sizes, &dots) + sizes.gap)
+                .sum::<f64>()
+                - sizes.gap
+        };
+        let p = &mut self.places;
+        (p.play, p.previous, p.next, p.pill, p.groups) = (None, None, None, None, [None; 2]);
+        p.dots.clear();
+        // Where each group begins along the way its parts stand in, and across it.
+        let starts: [[f64; 2]; 2] = if vertical {
+            let aside = |i: usize| match &self.options.controls {
+                Controls::Written { before: false, .. } => window.x + window.w + APART,
+                _ if i == 1 => window.x + window.w + APART,
+                _ => root.x,
+            };
+            [0, 1].map(|i| [laid(root.y + (root.h - whole(&groups[i])) / 2.0), aside(i)])
+        } else {
+            let y = window.y + window.h + APART;
+            let content = groups
+                .iter()
+                .filter(|g| !g.is_empty())
+                .map(|g| whole(g) + sizes.gap)
+                .sum::<f64>()
+                - sizes.gap;
+            let least = Self::least(p.slide, root.w, short);
+            let row = content.max(least).min(root.w);
+            let x = laid(root.x + (root.w - row) / 2.0);
+            let middle = matches!(
+                self.options.controls,
+                Controls::Written { middle: true, .. }
+            );
+            let first = if middle {
+                laid(x + (row - content) / 2.0)
+            } else {
+                x
+            };
+            let second = (x + row - whole(&groups[1])).max(first + whole(&groups[0]) + sizes.gap);
+            [[first, y], [second, y]]
+        };
+        let turned = |long: f64, across: f64, l: f64, a: f64| {
+            if vertical {
+                Rect::new(across, long, a, l)
+            } else {
+                Rect::new(long, across, l, a)
+            }
+        };
+        for (i, parts) in groups.iter().enumerate() {
+            if parts.is_empty() {
+                continue;
+            }
+            let [mut at, across] = starts[i];
+            p.groups[i] = Some(turned(at, across, whole(parts), sizes.disc));
+            for part in parts {
+                let long = Self::long(*part, &sizes, &dots);
+                let here = Some(turned(at, across, long, sizes.disc));
+                match part {
+                    Part::Play => p.play = here,
+                    Part::Previous => p.previous = here,
+                    Part::Next => p.next = here,
+                    _ => {
+                        p.pill = here;
+                        let mut x = at + 1.0 + sizes.pill;
+                        for dot in &dots {
+                            let button = dot + 2.0 * sizes.dot;
+                            let thick = sizes.across();
+                            p.dots.push([
+                                turned(x, across, button, sizes.disc),
+                                turned(
+                                    x + sizes.dot,
+                                    across + (sizes.disc - thick) / 2.0,
+                                    *dot,
+                                    thick,
+                                ),
+                            ]);
+                            x += button;
+                        }
+                    }
+                }
+                at += long + sizes.gap;
+            }
+        }
+    }
+
+    /// How far a group of the controls is from its place as it arrives.
+    fn risen(&self, group: usize) -> [f64; 2] {
+        [0.0, self.arrivals[group].shown(self.now)[0]]
+    }
+
+    // ── The dots ────────────────────────────────────────────────────────────
+
+    fn current(&self, i: usize) -> bool {
+        i + 1 == self.rail.page
+    }
+
+    /// How far a dot is filled.
+    fn filled(&self, i: usize) -> f64 {
+        if !self.current(i) {
+            0.0
+        } else if self.fill.of == Some(i) {
+            unit(self.fill.time / (self.rail.rules.interval / 1e3).max(1e-6))
+        } else {
+            1.0
+        }
+    }
+
+    /// The dots' styles on this frame. True while one changes.
+    fn step_dots(&mut self, tick: Tick, dt: f64) -> bool {
+        let count = self.rail.count();
+        let [dot, bar] = Sizes::bar(self.places.small);
+        let now = tick.now;
+        let over = match self.over {
+            Some(Part::Dot(i)) => Some(i),
+            _ => None,
+        };
+        let long = |i: usize, page: usize| if i + 1 == page { bar } else { dot };
+        let tone = |i: usize| if over == Some(i) { 0.6 } else { 0.35 };
+        let page = self.rail.page;
+        self.dots.truncate(count);
+        for i in self.dots.len()..count {
+            self.dots.push(Dot {
+                long: Transition::at(long(i, page)),
+                tone: Transition::at(tone(i)),
+            });
+        }
+        let mut moving = false;
+        for (i, d) in self.dots.iter_mut().enumerate() {
+            let time = if tick.still { 0.0 } else { MORPH.0 };
+            d.long.go(long(i, page), now, time, MORPH.1);
+            d.tone.go(tone(i), now, TONE.0, TONE.1);
+            moving |= d.long.moving(now) || d.tone.moving(now);
+        }
+        let of = (self.rail.playing && !tick.still).then(|| page.saturating_sub(1));
+        if of != self.fill.of {
+            self.fill = Fill {
+                of,
+                ..Fill::default()
+            };
+        } else if self.fill.runs {
+            self.fill.time += dt;
+        }
+        self.fill.runs = of.is_some() && !self.rail.paused();
+        moving || self.fill.runs
+    }
+
+    // ── The glass of the controls ───────────────────────────────────────────
+
+    fn make(disc: &Disc, body: bool) -> Make {
+        // (A button is `hybrid` unless it has a tint of its own; the pill is `liquid`.)
+        let liquid = body || disc.tint.is_some();
+        Make {
+            surface: if liquid {
+                Surface::Liquid
+            } else {
+                Surface::Hybrid
+            },
+            paint: disc.paint.map(|p| p.0),
+            tint: disc.tint.unwrap_or(0.6),
+            covers: liquid && disc.tint.is_none(),
+            swell: !body,
+            ..Make::default()
+        }
+    }
+
+    /// Hands the glass of every control its place.
+    fn dress(&mut self, engine: &mut Engine) {
+        let p = &self.places;
+        let o = &self.options;
+        let all = self.written();
+        let second = self.group_of(Part::Next);
+        // A droplet: where the first of the two is from the middle of the second.
+        let bud = |from: Rect, on: Rect| {
+            let (a, b) = (from.middle(), on.middle());
+            Bud {
+                x: a[0] - b[0],
+                y: a[1] - b[1],
+                r: from.w.min(from.h) / 2.0,
+            }
+        };
+        let side = if o.vertical {
+            Side::Above
+        } else {
+            Side::Beside
+        };
+        let drops = |group: usize| {
+            let a = &self.arrivals[group];
+            if !all[group].1 || a.stage == Stage::Done {
+                Drops::None
+            } else if a.told {
+                Drops::Apart
+            } else {
+                Drops::Merged
+            }
+        };
+        let steps = drops(1);
+        let twin = (steps != Drops::None && o.controls == Controls::Kit)
+            .then_some(p.next)
+            .flatten();
+        let parts = [
+            (PLAY, p.play, 0, Self::make(&o.play, false)),
+            (DOTS, p.pill, 0, Self::make(&o.dots, true)),
+            (PREVIOUS, p.previous, second, Self::make(&o.steps, false)),
+            (NEXT, p.next, second, Self::make(&o.steps, false)),
+            (TWIN, twin, 1, Self::make(&Disc::default(), true)),
+        ];
+        for (k, at, group, mut make) in parts {
+            let id = self.id + k;
+            let Some(at) = at else {
+                engine.views.remove(&id);
+                continue;
+            };
+            // (A pill that stands up is shaded as the 48 px buttons beside it are.)
+            if k == DOTS && o.vertical {
+                make.rest_height = Some(at.w);
+            }
+            let [x, y] = self.risen(group);
+            let host = Rect::new(at.x + x, at.y + y, at.w, at.h);
+            let view = engine
+                .views
+                .entry(id)
+                .or_insert_with(|| View::new(make.clone()));
+            view.pull = make.swell;
+            view.make = make;
+            view.visible = true;
+            view.disabled = match k {
+                PREVIOUS => !self.rail.can(-1.0),
+                NEXT => !self.rail.can(1.0),
+                _ => false,
+            };
+            // (Beside a column the upper of two lies over the lower one's shadow: `z-[1]`.)
+            view.stack = i32::from(o.vertical && matches!(k, PLAY | PREVIOUS));
+            view.host = Some(Host::of(host, [PILL; 4], self.page));
+            view.wide = Some(at.w);
+            let layer = &mut view.layer;
+            layer.side = side;
+            let (is, from) = match k {
+                DOTS => (drops(0), p.play),
+                TWIN => (steps, p.previous),
+                _ => (Drops::None, None),
+            };
+            layer.drops = is;
+            layer.buds = match from {
+                Some(from) if is != Drops::None => vec![bud(from, at)],
+                _ => Vec::new(),
+            };
+        }
+    }
+
+    // ── The pointer and the keys ────────────────────────────────────────────
+
+    /// What is at this point of the page, the upper first.
+    fn part_at(&self, at: [f64; 2], engine: &Engine) -> Option<Part> {
+        let on = |part: Part, k: Id| {
+            let rest = self.part(part)?;
+            // (A host's own swell carries its edge along.)
+            let c = engine.views.get(&(self.id + k))?.carried();
+            let [x, y] = rest.middle();
+            let (w, h) = (rest.w * c.sx, rest.h * c.sy);
+            let now = Rect::new(x + c.x - w / 2.0, y + c.y - h / 2.0, w, h);
+            round_has(now, PILL, at).then_some(part)
+        };
+        let dots = (0..self.places.dots.len())
+            .map(Part::Dot)
+            .find(|d| self.part(*d).is_some_and(|r| round_has(r, PILL, at)));
+        on(Part::Play, PLAY)
+            .or_else(|| on(Part::Previous, PREVIOUS))
+            .or_else(|| on(Part::Next, NEXT))
+            .or(dots)
+            .or_else(|| on(Part::Pill, DOTS))
+            .or_else(|| {
+                round_has(self.places.window, self.options.corners, at).then_some(Part::Row)
+            })
+    }
+
+    fn view_of(&self, part: Part) -> Option<Id> {
+        Some(
+            self.id
+                + match part {
+                    Part::Row => return None,
+                    Part::Play => PLAY,
+                    Part::Dot(_) | Part::Pill => DOTS,
+                    Part::Previous => PREVIOUS,
+                    Part::Next => NEXT,
+                },
+        )
+    }
+
+    fn hover(&mut self, at: Option<[f64; 2]>, engine: &mut Engine, now: f64) -> bool {
+        // (Dragged, the row has the pointer wherever it is.)
+        let over = match at {
+            _ if self.rail.dragging => Some(Part::Row),
+            Some(at) => self.part_at(at, engine),
+            None => None,
+        };
+        let inside = self.rail.dragging || at.is_some_and(|at| self.places.root.has(at));
+        if inside != self.hovered {
+            self.hovered = inside;
+            self.rail.hold(Hold::Hover, inside, now);
+        }
+        if over == self.over {
+            return false;
+        }
+        let (was, is) = (
+            self.over.and_then(|p| self.view_of(p)),
+            over.and_then(|p| self.view_of(p)),
+        );
+        self.over = over;
+        if was != is {
+            if let Some(id) = was {
+                engine.leave(id);
+            }
+            if let Some(id) = is {
+                engine.enter(id);
+            }
+        }
+        true
+    }
+
+    fn click(&mut self, part: Part, now: f64) {
+        match part {
+            Part::Play => {
+                let on = !self.rail.playing;
+                self.rail.play(on, now);
+            }
+            Part::Dot(i) => {
+                self.rail.turn(i + 1, Reason::Dot, None, now);
+            }
+            Part::Previous => {
+                self.rail.walk(-1.0, Reason::Previous, now);
+            }
+            Part::Next => {
+                self.rail.walk(1.0, Reason::Next, now);
+            }
+            Part::Row | Part::Pill => {}
+        }
+    }
+
+    /// A tap on a neighbour brings it to the middle.
+    fn tap(&mut self, at: [f64; 2], now: f64) {
+        let Some(from) = self.down.take() else {
+            return;
+        };
+        if (at[0] - from[0]).hypot(at[1] - from[1]) > SLOP {
+            return;
+        }
+        let ([along, _], shift) = (self.ways(at), self.glide.shift);
+        let hit = (0..self.rail.lie().count).find(|i| {
+            let r = self.home(*i);
+            let [start, _] = self.ways([r.x, r.y]);
+            (start + shift..=start + shift + self.places.slide).contains(&along)
+        });
+        if let Some(i) = hit.filter(|i| i + 1 != self.rail.page) {
+            self.rail.turn(i + 1, Reason::Call, None, now);
+        }
+    }
+
+    /// A key that goes through the pages: forward or back by one, or to an end.
+    fn way(&self, key: Key, any: bool) -> Option<Result<f64, bool>> {
+        let (v, h) = (self.options.vertical || any, !self.options.vertical || any);
+        Some(match key {
+            Key::Down if v => Ok(1.0),
+            Key::Up if v => Ok(-1.0),
+            Key::Right if h => Ok(1.0),
+            Key::Left if h => Ok(-1.0),
+            Key::Home => Err(false),
+            Key::End => Err(true),
+            _ => return None,
+        })
+    }
+
+    fn keyed(&mut self, key: Key, down: bool, shift: bool, engine: &mut Engine, now: f64) -> bool {
+        let Some(on) = self.focus else {
+            return false;
+        };
+        if down && !shift {
+            let way = match on {
+                Part::Row => self.way(key, false),
+                Part::Dot(_) => self.way(key, true),
+                _ => None,
+            };
+            if let Some(way) = way {
+                self.ring = true;
+                let count = self.rail.count();
+                match (on, way) {
+                    (_, _) if count == 0 => {}
+                    // The dots are one stop: the arrows go from one to the next, round the ends, and choose it.
+                    (Part::Dot(i), way) => {
+                        let to = match way {
+                            Ok(by) => (i as i64 + by as i64).rem_euclid(count as i64) as usize,
+                            Err(end) => {
+                                if end {
+                                    count - 1
+                                } else {
+                                    0
+                                }
+                            }
+                        };
+                        if to != i {
+                            self.focus = Some(Part::Dot(to));
+                            self.rail.turn(to + 1, Reason::Keys, None, now);
+                        }
+                    }
+                    (_, Ok(by)) => {
+                        if !self.rail.walk(by, Reason::Keys, now) {
+                            // (At an end: nothing to go to, but the carousel stops turning by itself.)
+                            self.rail.turn(self.rail.page, Reason::Keys, None, now);
+                        }
+                    }
+                    (_, Err(end)) => {
+                        let to = if end { count } else { 1 };
+                        self.rail.turn(to, Reason::Keys, None, now);
+                    }
+                }
+                return true;
+            }
+        }
+        if !matches!(key, Key::Enter | Key::Space) {
+            return false;
+        }
+        let Some(id) = self.view_of(on) else {
+            return false;
+        };
+        let again = down && self.key == Some(key);
+        if !again {
+            match (on, self.part(on)) {
+                (Part::Dot(_), Some(r)) => engine.key_on(id, r.middle(), [r.w, r.h], down),
+                _ => engine.key(id, down),
+            }
+        }
+        let click = match key {
+            Key::Enter => down,
+            _ => !down && self.key == Some(key),
+        };
+        self.key = down.then_some(key);
+        if click {
+            self.click(on, now);
+        }
+        true
+    }
+
+    /// A wheel over the row scrolls it, along its way only. It comes to rest at a slide once the wheel has stopped.
+    fn wheeled(&mut self, [x, y]: [f64; 2], now: f64) -> bool {
+        let by = if self.options.vertical { y } else { x };
+        if by == 0.0 || self.rail.dragging || !self.options.drag {
+            return false;
+        }
+        self.wheel = Some(now);
+        self.rail.rolled(self.rail.scroll + by);
+        self.touch(now);
+        true
+    }
+}
+
+/// Whether a box with corners this round has a point.
+fn round_has(r: Rect, corners: f64, [x, y]: [f64; 2]) -> bool {
+    if !r.has([x, y]) {
+        return false;
+    }
+    let c = corners.min(r.w / 2.0).min(r.h / 2.0);
+    let dx = (r.x + c - x).max(x - (r.x + r.w - c)).max(0.0);
+    let dy = (r.y + c - y).max(y - (r.y + r.h - c)).max(0.0);
+    dx == 0.0 || dy == 0.0 || dx.hypot(dy) <= c
+}
+
+/// How long a wheel has to stand still before the row comes to rest at a slide (ms).
+const WHEEL_REST: f64 = 100.0;
+
+impl Component for GlassCarousel {
+    fn event(&mut self, event: &Event, engine: &mut Engine) -> bool {
+        let now = self.time();
+        let wanted = match *event {
+            Event::Move(at) => {
+                engine.pointer(at);
+                let along = self.ways(at);
+                self.rail.drag(along, now);
+                self.heard(now);
+                self.hover(Some(at), engine, now);
+                if self.pressed == Some(Part::Row) {
+                    self.touch(now);
+                }
+                true
+            }
+            Event::Gone => {
+                engine.pointer_gone();
+                self.hover(None, engine, now);
+                true
+            }
+            Event::Down(at) => {
+                engine.pointer(at);
+                self.hover(Some(at), engine, now);
+                let on = self.over;
+                self.pressed = on;
+                match on {
+                    Some(Part::Row) => {
+                        self.down = Some(at);
+                        self.glide.pressed = true;
+                        self.touch(now);
+                        let ways = self.ways(at);
+                        self.rail.press(ways, now);
+                    }
+                    Some(part) => {
+                        let size = match part {
+                            Part::Dot(_) => self.part(part).map(|r| [r.w, r.h]),
+                            _ => None,
+                        };
+                        if let Some(id) = self.view_of(part) {
+                            engine.down(id, at, size);
+                        }
+                    }
+                    None => {}
+                }
+                // (A press puts the focus where it lands, without its ring.)
+                let on = on.filter(|p| *p != Part::Pill);
+                if on != self.focus && (on.is_some() || self.focus.is_some()) {
+                    engine.blur();
+                    (self.focus, self.key) = (on, None);
+                }
+                self.ring = false;
+                self.pressed.is_some()
+            }
+            Event::Up(at) => {
+                let dragged = self.rail.release(false, now);
+                self.heard(now);
+                self.glide.pressed = false;
+                self.touch(now);
+                engine.up();
+                let pressed = self.pressed.take();
+                let over = self.part_at(at, engine);
+                match pressed {
+                    Some(Part::Row) if dragged => self.down = None,
+                    Some(Part::Row) if over == Some(Part::Row) => self.tap(at, now),
+                    Some(part) if over == pressed => self.click(part, now),
+                    _ => self.down = None,
+                }
+                self.hover(Some(at), engine, now);
+                true
+            }
+            Event::Wheel(at, by) => {
+                let on = round_has(self.places.window, self.options.corners, at);
+                on && self.wheeled(by, now)
+            }
+            Event::Key { key, down, shift } => self.keyed(key, down, shift, engine, now),
+            Event::Text(_) => false,
+        };
+        self.heard(now);
+        wanted
+    }
+
+    fn step(&mut self, tick: Tick, engine: &mut Engine) -> bool {
+        let now = tick.now * 1e3;
+        let since = if self.begun { tick.now - self.now } else { 0.0 };
+        self.now = tick.now;
+        self.ticked = (
+            now,
+            self.ticked
+                .1
+                .map(|_| Instant::now())
+                .or(Some(Instant::now())),
+        );
+        self.told = None;
+        (self.screen, self.dpr) = (engine.window, engine.dpr);
+        self.rail.still = tick.still;
+        self.rail.rules = self.options.rules();
+        self.lay_slides(now);
+        if !self.begun {
+            self.begun = true;
+            self.rail.begin(now);
+            self.scrolled = self.rail.scroll;
+            self.place(now);
+            self.touch(now);
+        }
+        // What waited for its time, what scrolled, then what waited for this frame, in the order it was asked for.
+        let seen = {
+            let (r, [w, h]) = (self.places.root, self.screen);
+            r.x < w && r.y < h && r.x + r.w > 0.0 && r.y + r.h > 0.0
+        };
+        self.rail.hold(Hold::Offscreen, !seen, now);
+        self.rail.tick(now);
+        self.heard(now);
+        if self.wheel.is_some_and(|t| now - t >= WHEEL_REST) {
+            self.wheel = None;
+            self.rail.rolled_out(now);
+            self.heard(now);
+        }
+        if self.scrolled != self.rail.scroll {
+            self.scrolled = self.rail.scroll;
+            self.touch(now);
+        }
+        for job in std::mem::take(&mut self.rail.queue) {
+            match job {
+                Job::Look => self.look(now),
+                other => self.rail.run(other, now),
+            }
+            self.heard(now);
+        }
+        self.picture();
+        let dots = self.step_dots(tick, since);
+        self.lay_controls();
+        // The icon of the play button changes as every glass button's does.
+        if self.swapped != self.rail.playing {
+            (self.swapped, self.swap) = (self.rail.playing, Some(None));
+        }
+        let swaps = match &mut self.swap {
+            Some(at) => tick.now - *at.get_or_insert(tick.now) < 0.38,
+            None => false,
+        };
+        // Who is there to be seen for the first time.
+        let (screen, still) = (self.screen, tick.still);
+        let buds = self.written().map(|(_, buds)| buds);
+        let mut glass = false;
+        for (i, buds) in buds.into_iter().enumerate() {
+            if self.arrivals[i].stage == Stage::Waiting
+                && !self.waits
+                && self.places.groups[i].is_some_and(|r| share(r, screen) >= SEEN)
+            {
+                self.arrivals[i].stage = if still {
+                    Stage::Fading(tick.now)
+                } else {
+                    Stage::Coming
+                };
+                self.arrivals[i].parted = !buds;
+            }
+            glass |= self.arrivals[i].step(tick, buds);
+        }
+        self.dress(engine);
+        let waits = self.arrivals.iter().zip(&self.places.groups);
+        let unseen = waits.fold(false, |a, (b, g)| {
+            a || (g.is_some() && b.stage == Stage::Waiting && self.waits)
+        });
+        self.idles = dots || swaps || self.rail.busy() || unseen || self.wheel.is_some();
+        glass
+    }
+
+    fn waits(&self) -> bool {
+        self.idles
+    }
+
+    fn paint(&self, engine: &Engine, scene: &mut Scene) {
+        self.paint_slides(scene);
+        self.paint_controls(engine, scene);
+    }
+}
+
+/// How much of a box is on the screen.
+fn share(r: Rect, [w, h]: [f64; 2]) -> f64 {
+    let x = (r.x + r.w).min(w) - r.x.max(0.0);
+    let y = (r.y + r.h).min(h) - r.y.max(0.0);
+    if x <= 0.0 || y <= 0.0 {
+        return 0.0;
+    }
+    (x * y) / (r.w * r.h).max(1e-9)
+}

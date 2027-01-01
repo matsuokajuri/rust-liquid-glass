@@ -5,6 +5,8 @@
 //! [`Component::shape`] (the glass of this frame is set), then the light and the melting of
 //! neighbours are worked out over all glass, and the caller asks for [`Component::paint`].
 
+pub mod carousel;
+
 use crate::engine::Engine;
 use crate::scene::Scene;
 
@@ -61,6 +63,11 @@ pub trait Component {
     fn event(&mut self, event: &Event, engine: &mut Engine) -> bool;
     /// Moves on by one frame; true while anything still moves.
     fn step(&mut self, tick: Tick, engine: &mut Engine) -> bool;
+    /// Whether something of it still moves that is no glass (a scroll, a CSS transition): frames are wanted, while the
+    /// glass's own clock may stop.
+    fn waits(&self) -> bool {
+        false
+    }
     /// Sets the glass it draws itself (`View::own` is false) for this frame.
     fn shape(&mut self, _engine: &mut Engine) {}
     /// What it paints, from back to front.

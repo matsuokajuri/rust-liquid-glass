@@ -390,6 +390,7 @@ impl Engine {
         let mut waiting = false;
         for part in parts.iter_mut() {
             running |= part.step(Tick { now, dt, still }, self);
+            waiting |= part.waits();
         }
         for (id, (p, _)) in &mut self.popups {
             let Some(v) = self.views.get_mut(id) else {
