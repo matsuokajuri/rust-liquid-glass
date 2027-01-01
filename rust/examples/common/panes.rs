@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use liquid_glass::adapt::Levels;
 use liquid_glass::components::{Component, Event, Key};
 use liquid_glass::engine::{Engine, Id};
-use liquid_glass::scene::{Item, Matrix, Owner, PictureId, Rect, Scene, Words};
+use liquid_glass::scene::{Item, Matrix, Owner, Paint, PictureId, Rect, Scene, Words, hex};
 use liquid_glass::view::Rgb;
 use serde_json::Value;
 
@@ -176,9 +176,7 @@ pub fn host(all: &[Flat], view: Id) -> &[Flat] {
 /// The fill of this size that is painted first: its box, how clear it is, and its own opacity.
 pub fn fill(all: &[Flat], is: impl Fn(&Rect) -> bool) -> Option<(Rect, f64, f64)> {
     all.iter().find_map(|f| match &f.item {
-        Item::Fill(r, _, liquid_glass::scene::Paint::Flat(c)) if is(r) => {
-            Some((f.on(r), f.opacity, c[3]))
-        }
+        Item::Fill(r, _, Paint::Flat(c)) if is(r) => Some((f.on(r), f.opacity, c[3])),
         _ => None,
     })
 }
@@ -201,11 +199,12 @@ pub trait Part {
     fn told(&mut self, entry: &[Value], rest: &[Value], engine: &mut Engine);
     /// The glass is there: what the recording knows from before it began can be told.
     fn ready(&mut self, _engine: &mut Engine) {}
-    /// Glass that answers its page has read it: where (px of a picture of the page), and what it found there.
-    fn read(&mut self, _at: Rect, _levels: Levels, _engine: &mut Engine) {}
-    /// What moves on the page under the glass on this frame, from the log from there on.
-    fn under(&self, _rest: &[Value]) -> Vec<Item> {
-        Vec::new()
+    /// Glass that answers its page has read it.
+    fn read(&mut self, _reading: &Reading, _engine: &mut Engine) {}
+    /// What lies on the page under the glass on this frame, from the log from there on. (Painted, and not taken from the
+    /// picture of the page: glass pictures the page smaller, and a shape has another edge then than a picture of one.)
+    fn under(&self, page: Rgb, _rest: &[Value]) -> Vec<Item> {
+        backdrop(page)
     }
     /// Whose canvas this is: the element it lies in, by its name in the recording.
     fn view(&self, name: &str) -> Option<Id>;
@@ -221,6 +220,32 @@ pub trait Part {
     }
 }
 
+/// The page of the stage with what the recordings have on it.
+pub fn backdrop(page: Rgb) -> Vec<Item> {
+    let fill = |at, round, color| Item::Fill(at, [round; 4], Paint::Flat(color));
+    let all = Rect::new(0.0, 0.0, 4000.0, 4000.0);
+    let shapes = [
+        (40.0, 60.0, 140.0, 90.0, 0x25_63eb, 20.0),
+        (200.0, 40.0, 90.0, 160.0, 0xf5_9e0b, 0.0),
+        (330.0, 90.0, 200.0, 24.0, 0xdc_2626, 12.0),
+        (330.0, 126.0, 200.0, 24.0, 0x16_a34a, 12.0),
+        (560.0, 30.0, 120.0, 120.0, 0x7c_3aed, 60.0),
+        (700.0, 60.0, 160.0, 60.0, 0x0e_a5e9, 0.0),
+        (40.0, 260.0, 820.0, 4.0, 0x64_748b, 0.0),
+        (40.0, 290.0, 820.0, 4.0, 0x64_748b, 0.0),
+        (40.0, 320.0, 820.0, 4.0, 0x64_748b, 0.0),
+        (300.0, 240.0, 60.0, 120.0, 0xec_4899, 30.0),
+        (560.0, 420.0, 300.0, 40.0, 0x0e_a5e9, 20.0),
+        (620.0, 480.0, 80.0, 80.0, 0xf5_9e0b, 0.0),
+        (330.0, 440.0, 100.0, 100.0, 0x16_a34a, 50.0),
+        (40.0, 400.0, 160.0, 120.0, 0xdc_2626, 24.0),
+        (730.0, 180.0, 60.0, 60.0, 0xec_4899, 30.0),
+    ]
+    .map(|(x, y, w, h, color, round)| fill(Rect::new(x, y, w, h), round, hex(color, 1.0)));
+    let ground = fill(all, 0.0, [page[0], page[1], page[2], 1.0]);
+    [ground].into_iter().chain(shapes).collect()
+}
+
 pub const DARK: Rgb = [16.0 / 255.0, 16.0 / 255.0, 18.0 / 255.0];
 pub const LIGHT: Rgb = [244.0 / 255.0, 244.0 / 255.0, 245.0 / 255.0];
 
@@ -232,7 +257,7 @@ pub fn page(trace: &Trace) -> Rgb {
 /// Plays a recording through a component and says how far off it is.
 pub fn play(path: &str, trace: &Trace, show: bool, it: &mut dyn Part) {
     let extra = &trace.told["extra"];
-    let log = trace.log();
+    let (log, ground) = (trace.log(), page(trace));
     let start = log
         .iter()
         .find(|l| l[1] == "tick")
@@ -247,20 +272,37 @@ pub fn play(path: &str, trace: &Trace, show: bool, it: &mut dyn Part) {
     if let Some(shots) = &mut shots {
         shots.everywhere = true;
     }
+    // The stage before the recording: it has been there for a while, is told to measure itself 1.8 s ahead, and its
+    // glass has read the page at times the recording tells.
+    let mut read: Vec<(f64, Reading)> = extra["reads"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| Some((n(&e[0]), Reading::of(e)?)))
+        .collect();
+    read.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut read = read.into_iter().peekable();
     for i in (1..500).rev() {
-        let now = (start - f64::from(i) * 11.0) / 1000.0;
-        let moving = engine.frame_with(now, &mut [it.on()]);
-        if i == 499 {
-            it.ready(&mut engine);
-            for entry in extra["reads"].as_array().into_iter().flatten() {
-                let (at, levels) = reading(entry);
-                it.read(at, levels, &mut engine);
+        let ms = start - f64::from(i) * 11.0;
+        if i == 164 {
+            for v in engine.views.values_mut() {
+                v.read = v.read.wrapping_add(1);
             }
         }
-        if let Some(shots) = shots.as_mut().filter(|_| i < 120) {
-            let mut scene = Scene::default();
+        let moving = engine.frame_with(ms / 1000.0, &mut [it.on()]);
+        if i == 499 {
+            it.ready(&mut engine);
+        }
+        while let Some((_, r)) = read.next_if(|r| r.0 <= ms || i == 1) {
+            it.read(&r, &mut engine);
+        }
+        if let Some(shots) = shots.as_mut().filter(|_| i < 230) {
+            let mut scene = Scene {
+                items: it.under(ground, log),
+                ..Scene::default()
+            };
             it.on().paint(&engine, &mut scene);
-            shots.frame(scene, &engine, now, moving, None);
+            shots.frame(scene, &engine, ms / 1000.0, moving, None);
         }
     }
     // What lies in the host of each canvas.
@@ -310,7 +352,7 @@ pub fn play(path: &str, trace: &Trace, show: bool, it: &mut dyn Part) {
                     let rest = log[i + 1..].iter().take_while(|l| l[1] != "tick");
                     let shot = rest.filter(|l| l[1] == "shot").find_map(|l| l[2].as_str());
                     let mut scene = Scene {
-                        items: it.under(&log[i..]),
+                        items: it.under(ground, &log[i..]),
                         ..Scene::default()
                     };
                     it.on().paint(&engine, &mut scene);
@@ -318,8 +360,9 @@ pub fn play(path: &str, trace: &Trace, show: bool, it: &mut dyn Part) {
                 }
             }
             "read" => {
-                let (at, levels) = reading(l);
-                it.read(at, levels, &mut engine);
+                if let Some(r) = Reading::of(l) {
+                    it.read(&r, &mut engine);
+                }
             }
             "draw" => match trace.owner[i].map(|c| canvases.get(&c)) {
                 None => {
@@ -362,33 +405,69 @@ pub fn play(path: &str, trace: &Trace, show: bool, it: &mut dyn Part) {
     }
 }
 
-/// A `read` entry: the box that was read, in px of the picture of the page, and what there is in it. The pixels are as
-/// the page read them back, so it is this crate that makes levels of them.
-fn reading(entry: &Value) -> (Rect, Levels) {
-    let (at, size) = (&entry[2], [3, 4].map(|i| n(&entry[i]) as u32));
-    let at = Rect::new(n(&at[0]), n(&at[1]), n(&at[2]), n(&at[3]));
-    let value = |c: u8| match c {
-        b'A'..=b'Z' => c - b'A',
-        b'a'..=b'z' => c - b'a' + 26,
-        b'0'..=b'9' => c - b'0' + 52,
-        b'+' => 62,
-        _ => 63,
-    };
-    let text = entry[5].as_str().unwrap_or("").trim_end_matches('=');
-    let mut data = Vec::with_capacity(text.len() * 3 / 4);
-    for four in text.as_bytes().chunks(4) {
-        let bits = four.iter().enumerate().fold(0u32, |all, (i, c)| {
-            all | u32::from(value(*c)) << (18 - 6 * i)
-        });
-        data.extend(&bits.to_be_bytes()[1..four.len()]);
+/// A `read` entry: what glass that answers its page found in its picture of it.
+pub struct Reading {
+    /// How large the glass is, in CSS px (what is larger than [`Levels::size`] says is read coarser).
+    pub size: [u32; 2],
+    /// How many px of the picture made one CSS px.
+    scale: f64,
+    data: Vec<u8>,
+}
+
+impl Reading {
+    /// The pixels are as the page read them back, so it is this crate that makes levels of them.
+    fn of(entry: &Value) -> Option<Self> {
+        let (at, size) = (&entry[2], [3, 4].map(|i| n(&entry[i]) as u32));
+        // (The engine glances at whole pictures for its own ends: a quarter as large.)
+        if f64::from(size[0]) * 3.5 < n(&at[2]) {
+            return None;
+        }
+        let value = |c: u8| match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            _ => 63,
+        };
+        let text = entry[5].as_str().unwrap_or("").trim_end_matches('=');
+        let mut data = Vec::with_capacity(text.len() * 3 / 4);
+        for four in text.as_bytes().chunks(4) {
+            let bits = four.iter().enumerate().fold(0u32, |all, (i, c)| {
+                all | u32::from(value(*c)) << (18 - 6 * i)
+            });
+            data.extend(&bits.to_be_bytes()[1..four.len()]);
+        }
+        // (A box a CSS px is this many px of: it is read at 1 px of its own for each, unless it is huge.)
+        let scale = n(&at[2]) / f64::from(size[0].max(1));
+        Some(Self { size, scale, data })
     }
-    let of = |x: u32, y: u32| {
-        let i = ((y * size[0] + x) * 4) as usize;
-        [0, 1, 2].map(|c| f64::from(data.get(i + c).copied().unwrap_or(0)) / 255.0)
-    };
-    // (A box a CSS px is this many px of: it is read at 1 px of its own for each, unless it is huge.)
-    let scale = at.w / f64::from(size[0].max(1));
-    (at, Levels::read(size, scale, of))
+
+    fn color(&self, x: u32, y: u32) -> Rgb {
+        let i = ((y * self.size[0] + x) * 4) as usize;
+        [0, 1, 2].map(|c| f64::from(self.data.get(i + c).copied().unwrap_or(0)) / 255.0)
+    }
+
+    pub fn levels(&self) -> Levels {
+        Levels::read(self.size, self.scale, |x, y| self.color(x, y))
+    }
+
+    /// How far its colours are from others, on average.
+    pub fn far(&self, other: impl Fn(f64, f64) -> Rgb) -> f64 {
+        let [w, h] = self.size;
+        let all = (0..h)
+            .step_by(7)
+            .flat_map(|y| (0..w).step_by(7).map(move |x| (x, y)));
+        let (mut sum, mut count) = (0.0, 0.0);
+        for (x, y) in all {
+            let (a, b) = (
+                self.color(x, y),
+                other(f64::from(x) + 0.5, f64::from(y) + 0.5),
+            );
+            sum += a.iter().zip(b).map(|(a, b)| (a - b).abs()).sum::<f64>();
+            count += 1.0;
+        }
+        sum / count
+    }
 }
 
 /// Everything of this frame on: the elements that are new in it, in the order the page has them.
@@ -419,11 +498,11 @@ fn key(name: &str) -> Option<Key> {
 }
 
 /// Runs every recording named on the command line (`show`: with the first differences).
-pub fn all(build: impl Fn(&Trace) -> Box<dyn Part>) {
+pub fn all(build: impl Fn(&Trace, &str) -> Box<dyn Part>) {
     let show = std::env::args().any(|a| a == "show");
     for path in std::env::args().skip(1).filter(|a| a != "show") {
         println!("── {path}");
         let trace = Trace::load(&path);
-        play(&path, &trace, show, build(&trace).as_mut());
+        play(&path, &trace, show, build(&trace, &path).as_mut());
     }
 }

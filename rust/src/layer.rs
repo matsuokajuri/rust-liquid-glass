@@ -312,7 +312,8 @@ fn mix([a, b]: [Rgb; 2], t: f64) -> Rgb {
     [0, 1, 2].map(|i| lerp(a[i], b[i], t))
 }
 
-fn over(under: Rgb, [r, g, b, a]: [f64; 4]) -> Rgb {
+fn over(under: Rgb, color: [f64; 4]) -> Rgb {
+    let [r, g, b, a] = surface::resolved(color);
     mix([under, [r, g, b]], a)
 }
 

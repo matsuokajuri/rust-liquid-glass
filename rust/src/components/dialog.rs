@@ -214,6 +214,8 @@ pub struct GlassDialog {
     /// It was told something since the last frame: its styles were worked out before this one.
     told: bool,
     waits: bool,
+    /// The pointer is on its pane.
+    over: bool,
     /// What the pointer is on is looked up again: it has come, or is no longer `inert`.
     laid: bool,
 }
@@ -272,6 +274,7 @@ impl GlassDialog {
             still: false,
             told: false,
             waits: false,
+            over: false,
             laid: false,
         }
     }
@@ -517,9 +520,18 @@ impl GlassDialog {
 
     // ---- what the user does ----------------------------------------------------------------
 
-    fn hover(&mut self) {
+    fn hover(&mut self, engine: &mut Engine) {
         let at = self.pointer.filter(|_| !self.inert);
-        let on = at.and_then(|at| self.hit(at)).flatten();
+        let on = at.filter(|_| self.shown.is_some());
+        let on = on.and_then(|at| self.hit(at));
+        if std::mem::replace(&mut self.over, on.is_some()) != on.is_some() {
+            if on.is_some() {
+                engine.enter(self.id);
+            } else {
+                engine.leave(self.id);
+            }
+        }
+        let on = on.flatten();
         let answers = &self.answers;
         if let Some(s) = self.shown.as_mut().filter(|s| !s.closing) {
             for (i, b) in s.buttons.iter_mut().enumerate() {
@@ -856,7 +868,7 @@ impl Component for GlassDialog {
             }
             _ => return false,
         }
-        self.hover();
+        self.hover(engine);
         self.shown.is_some()
     }
 
@@ -881,7 +893,7 @@ impl Component for GlassDialog {
         };
         let moving = self.styles(if told { last } else { self.now });
         if std::mem::replace(&mut self.laid, self.inert) && !self.inert {
-            self.hover();
+            self.hover(engine);
         }
         let (make, places, size) = (self.make(), self.places(), self.now()[1]);
         let v = engine

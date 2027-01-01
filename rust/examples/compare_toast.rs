@@ -131,7 +131,7 @@ struct Stage {
 }
 
 fn main() {
-    panes::all(|trace| Box::new(stage(trace)));
+    panes::all(|trace, _| Box::new(stage(trace)));
 }
 
 fn stage(trace: &Trace) -> Stage {

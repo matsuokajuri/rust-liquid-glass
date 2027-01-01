@@ -5,7 +5,7 @@
 //! What answers the page needs to be told what is there: hand a [`Levels`] of the picture behind the card to
 //! [`GlassCard::read`], at most every [`READ_EVERY`](crate::adapt::READ_EVERY) seconds.
 
-use super::parts::ink;
+use super::parts::{ink, inside};
 use super::{Component, Event, Tick};
 use crate::adapt::Levels;
 use crate::engine::{Engine, Id, View};
@@ -52,6 +52,7 @@ pub struct GlassCard {
     /// The colour of the page under it.
     pub page: Rgb,
     visible: bool,
+    over: bool,
 }
 
 impl GlassCard {
@@ -66,6 +67,7 @@ impl GlassCard {
             live: false,
             page: [1.0; 3],
             visible: true,
+            over: false,
         }
     }
 
@@ -138,12 +140,31 @@ impl GlassCard {
     }
 }
 
+impl GlassCard {
+    fn hover(&mut self, over: bool, engine: &mut Engine) {
+        if std::mem::replace(&mut self.over, over) == over {
+            return;
+        }
+        if over {
+            engine.enter(self.id);
+        } else {
+            engine.leave(self.id);
+        }
+    }
+}
+
 impl Component for GlassCard {
     fn event(&mut self, event: &Event, engine: &mut Engine) -> bool {
         // (The rim of a `hybrid` card leans to the pointer, wherever that is.)
         match *event {
-            Event::Move(at) => engine.pointer(at),
-            Event::Gone => engine.pointer_gone(),
+            Event::Move(at) => {
+                engine.pointer(at);
+                self.hover(inside(self.at, self.corners[0], at), engine);
+            }
+            Event::Gone => {
+                engine.pointer_gone();
+                self.hover(false, engine);
+            }
             Event::Down(at) if engine.within(self.id, at) => engine.down(self.id, at, None),
             Event::Up(_) => engine.up(),
             _ => return false,

@@ -120,6 +120,15 @@ pub fn luminance([r, g, b]: Rgb) -> f64 {
     0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
+/// A colour as the page tells it to the glass (`resolveColor`): it is painted on a canvas and read back, and a canvas
+/// keeps bytes, its colours multiplied by how clear they are.
+pub fn resolved([r, g, b, a]: [f64; 4]) -> [f64; 4] {
+    let byte = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round();
+    let a = byte(a);
+    let back = |v: f64| byte(byte(v * a / 255.0) / a.max(1.0)) / 255.0;
+    [back(r), back(g), back(b), a / 255.0]
+}
+
 /// The frame of a frosted Card, for glass with a look of its own (a Dialog, the list that opens
 /// out of a Select): the light on its rim and the line outside it.
 pub fn frame(dark: bool, body: f64) -> Frame {
@@ -219,5 +228,15 @@ mod tests {
             let all = face(Surface::Frosted, [260.0, 180.0], dark, false, 1.0);
             assert!(all.frost == Some(14.0) && all.gain < made.gain);
         }
+    }
+
+    #[test]
+    fn a_clear_colour_loses_a_little_on_the_page_s_canvas() {
+        // #0088ff40, as Chrome reads it back.
+        let [r, g, b, a] = resolved([0.0, 136.0 / 255.0, 1.0, 64.0 / 255.0]);
+        let bytes = [r, g, b, a].map(|v| (v * 255.0).round());
+        assert_eq!(bytes, [0.0, 135.0, 255.0, 64.0]);
+        assert_eq!(resolved([0.2, 0.4, 0.6, 1.0]), [0.2, 0.4, 0.6, 1.0]);
+        assert_eq!(resolved([1.0, 0.0, 0.0, 0.0]), [0.0; 4]);
     }
 }

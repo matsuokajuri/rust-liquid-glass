@@ -312,7 +312,8 @@ impl Engine {
             (p.hovered, p.pressed) = (false, false);
         }
         if let Some(v) = self.views.get_mut(&id) {
-            v.read = v.read.wrapping_add(u32::from(v.make.swell));
+            // (Also glass that holds still: `onLeave` asks for it to be read again whatever it is.)
+            v.read = v.read.wrapping_add(1);
             v.layer.hovered = false;
             v.layer.pressed = false;
             if let Some((_, over)) = &mut self.beam
