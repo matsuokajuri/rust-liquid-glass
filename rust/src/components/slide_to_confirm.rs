@@ -1952,6 +1952,10 @@ impl Component for SlideToConfirm {
             scene.backs.insert(self.id, back.items);
         }
         scene.group(how, |scene| {
+            // (The slide stacks by itself: its outline lies under all that is in it, the thumb's light too.)
+            if self.ring && self.focused {
+                ring(&root, root.h / 2.0, 2.0, scene);
+            }
             self.paint_track(To::Page, [root.x, root.y], engine.dpr, scene);
             scene.within(Owner::Host(self.id), |scene| {
                 if self.lens_on {
@@ -1959,9 +1963,6 @@ impl Component for SlideToConfirm {
                 }
                 self.paint_thumb(&root, scene);
             });
-            if self.ring && self.focused {
-                ring(&root, root.h / 2.0, 2.0, scene);
-            }
         });
     }
 }

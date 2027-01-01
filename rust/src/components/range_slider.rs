@@ -6,7 +6,7 @@ use crate::components::counter::GlassCounter;
 use crate::engine::Engine;
 use crate::icon::Icon;
 use crate::knob::{Canvas, Drawn, Motion, Optics, Shape, WHITE_PILL, laid, pressed, rgb, tokens};
-use crate::scene::{Item, Paint, Rect, Scene, Words, with_alpha};
+use crate::scene::{Item, Owner, Paint, Rect, Scene, Words, with_alpha};
 use crate::spring::{Spring, springs, tune, unit};
 use crate::steps::{Nudge, Steps};
 use crate::view::Rgb;
@@ -528,7 +528,10 @@ pub(super) fn ring(at: &Rect, radius: f64, off: f64, scene: &mut Scene) {
     } else {
         around.w.min(around.h)
     };
-    scene.line(around, radius, 2.0, with_alpha(RING, 1.0));
+    // (dom-snapshot.ts paints no outlines: no glass has one in its picture of the page.)
+    scene.within(Owner::Skip, |scene| {
+        scene.line(around, radius, 2.0, with_alpha(RING, 1.0));
+    });
 }
 
 pub(super) const fn ink(dark: bool) -> [f64; 4] {

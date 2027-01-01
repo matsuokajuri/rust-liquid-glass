@@ -217,6 +217,10 @@ fn replay(path: &str) -> usize {
     let mut drawn = vec![false; slides.len()];
     let mut turning = vec![false; slides.len()];
     let mut extra_draws = 0;
+    // (Where keys are pressed the slide has been given the focus before.)
+    if log.iter().any(|l| l[1] == "keydown") {
+        slides[0].focus(true);
+    }
     for (k, entry) in log.iter().enumerate() {
         let t = n(&entry[0]) / 1000.0;
         let kind = entry[1].as_str().unwrap_or("");
@@ -293,9 +297,6 @@ fn replay(path: &str) -> usize {
             "shot" => {}
             _ => {
                 e.clock = t;
-                if kind == "keydown" && !slides.iter().any(|s| s.look().value > 0.0) {
-                    slides[0].focus(true);
-                }
                 if let Some(event) = controls::event(entry) {
                     for s in &mut slides {
                         s.event(&event, &mut e);
