@@ -3,18 +3,19 @@
 mod common;
 #[path = "common/gpu.rs"]
 mod gpu;
+#[path = "common/looks.rs"]
+mod looks;
 #[path = "common/pixels.rs"]
 mod pixels;
 #[path = "common/replay.rs"]
 mod replay;
 
 use common::n;
-use liquid_glass::components::button::{ButtonSize, Colors, Glass, GlassButton, PILL};
+use liquid_glass::components::button::{ButtonSize, GlassButton, PILL};
 use liquid_glass::components::{Component, Event, Tick};
 use liquid_glass::engine::Engine;
 use liquid_glass::scene::Scene;
 use liquid_glass::spring::Tempo;
-use liquid_glass::surface::Surface;
 use liquid_glass::swap::Shown;
 use replay::{Given, Part, Pictures};
 use serde_json::Value;
@@ -49,7 +50,7 @@ fn build(g: &Given, pictures: &mut Pictures) -> (Box<dyn Part>, usize) {
     }
     button.at = [n(&t["at"][0]), n(&t["at"][1])];
     button.page = g.page;
-    button.glass = glass(t);
+    button.glass = looks::glass(t);
     button.corners = t["corners"].as_f64().unwrap_or(PILL);
     button.width = t["width"].as_f64();
     button.padding = t["pad"].as_f64();
@@ -78,30 +79,6 @@ fn build(g: &Given, pictures: &mut Pictures) -> (Box<dyn Part>, usize) {
         }),
         1,
     )
-}
-
-pub fn glass(t: &Value) -> Glass {
-    Glass {
-        surface: match t["surface"].as_str() {
-            Some("liquid") => Some(Surface::Liquid),
-            Some("frosted") => Some(Surface::Frosted),
-            Some("hybrid") => Some(Surface::Hybrid),
-            _ => None,
-        },
-        tint: t["tint"].as_f64(),
-        tint_color: t["tint_color"].is_array().then(|| {
-            let [r, g, b, _] = replay::color(&t["tint_color"]);
-            [r, g, b]
-        }),
-        colors: t["colors"].is_object().then(|| {
-            let c = &t["colors"];
-            let mut colors = Colors::new(replay::color(&c["fill"]), replay::color(&c["ink"]));
-            colors.border = c["border"]
-                .is_array()
-                .then(|| (n(&c["border"][0]), replay::color(&c["border"][1])));
-            colors
-        }),
-    }
 }
 
 impl Component for One {
