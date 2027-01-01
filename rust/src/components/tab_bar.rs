@@ -287,15 +287,13 @@ impl GlassTabBar {
         self.focus
     }
 
-    fn tab_under(&self, at: [f64; 2]) -> Option<usize> {
-        let at = [at[0] - self.at[0], at[1] - self.at[1]];
-        (0..self.items.len()).find(|i| {
+    /// The tab the pointer is on, as the browser finds it ([`Rect::hit`]): at the edge of two, the upper one.
+    fn tab_under(&self, at: [f64; 2], engine: &Engine) -> Option<usize> {
+        let carry = engine.views.get(&self.bar)?.carry();
+        (0..self.items.len()).rfind(|i| {
             let t = self.tab(*i);
-            let r = t.w.min(t.h) / 2.0;
-            let [x, y] = t.middle();
-            let dx = ((at[0] - x).abs() - t.w / 2.0 + r).max(0.0);
-            let dy = ((at[1] - y).abs() - t.h / 2.0 + r).max(0.0);
-            dx.hypot(dy) <= r
+            let on = Rect::new(self.at[0] + t.x, self.at[1] + t.y, t.w, t.h);
+            on.hit(&[t.w.min(t.h) / 2.0; 4], &carry, at)
         })
     }
 
@@ -447,7 +445,7 @@ impl Component for GlassTabBar {
                 engine.down(self.lens, at, None);
                 self.over = true;
                 self.pointed = true;
-                let on = self.tab_under(at);
+                let on = self.tab_under(at, engine);
                 self.focus = on.filter(|i| !self.items[*i].disabled);
                 if still {
                     self.clicked = on;
@@ -471,7 +469,7 @@ impl Component for GlassTabBar {
                     }
                     self.refused |= !self.choose(i, still);
                 } else if let Some(i) = self.clicked.take()
-                    && self.tab_under(at) == Some(i)
+                    && self.tab_under(at, engine) == Some(i)
                 {
                     self.choose(i, still);
                 }

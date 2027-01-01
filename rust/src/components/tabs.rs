@@ -420,6 +420,15 @@ impl GlassTabs {
         }
     }
 
+    /// The option the pointer is on, as the browser finds it ([`Rect::hit`]): at the edge of two, the upper one.
+    fn option_at(&self, at: [f64; 2], engine: &Engine) -> Option<usize> {
+        let carry = engine.views.get(&self.track)?.carry();
+        self.option_rects().iter().rposition(|r| {
+            let on = Rect::new(self.at[0] + r.x, self.at[1] + r.y, r.w, r.h);
+            on.hit(&[r.w.min(r.h) / 2.0; 4], &carry, at)
+        })
+    }
+
     fn inside(&self, [x, y]: [f64; 2]) -> [f64; 2] {
         [x - self.at[0], y - self.at[1]]
     }
@@ -505,9 +514,8 @@ impl Component for GlassTabs {
                 let on = hit(at);
                 engine.pointer(at);
                 self.cross(on, engine);
-                let at = self.inside(at);
-                self.over = self.motion.slot_at(at);
-                self.motion.drag_to(at);
+                self.over = self.option_at(at, engine);
+                self.motion.drag_to(self.inside(at));
                 true
             }
             Event::Gone => {
@@ -528,11 +536,11 @@ impl Component for GlassTabs {
                 self.by_key = false;
                 engine.down(self.lens, at, None);
                 self.entered = true;
-                self.over = self.motion.slot_at(local);
+                self.over = self.option_at(at, engine);
                 self.pressed = Some(self.over);
                 let Some(on) = self.over else { return true };
                 if self.lively && !still {
-                    self.motion.down(local, clock);
+                    self.motion.down(on, local, clock);
                 }
                 if !self.options[on].disabled {
                     self.focus = Some((on, false));
@@ -547,7 +555,7 @@ impl Component for GlassTabs {
                 if let Some(i) = dragged {
                     self.choose(i, still);
                 }
-                let on = self.motion.slot_at(self.inside(at));
+                let on = self.option_at(at, engine);
                 let pressed = self.pressed.take();
                 if let Some(i) = on.filter(|_| pressed == Some(on)) {
                     self.choose(i, still);
