@@ -5,7 +5,11 @@
 //! [`Component::shape`] (the glass of this frame is set), then the light and the melting of
 //! neighbours are worked out over all glass, and the caller asks for [`Component::paint`].
 
+pub mod action_button;
+pub mod button;
+pub mod button_group;
 pub mod checkbox;
+pub mod counter;
 pub mod range_slider;
 pub mod slide_to_confirm;
 pub mod switch;
