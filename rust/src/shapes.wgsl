@@ -190,6 +190,28 @@ fn joined(s: array<vec4<f32>, 2>, at: vec2<f32>, u: vec2<f32>, v: vec2<f32>, r: 
     }
     return all_;
 }
+// How much of a pixel the line of a whole circle covers: that is smoothed by the distance and not by samples. But its
+// triangles end on an octagon around it, and a skirt of others, along each side of that, holds the soft edge: a sample
+// that falls on the skirt has the color of where the skirt begins, if the middle of the pixel is not that far out.
+// `p` from the middle of the circle, `one` is a device px in its own.
+fn ringed(m: vec4<f32>, p: vec2<f32>, far: f32, width: f32, one: f32) -> f32 {
+    let s = spots(m, p);
+    var all_ = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let q = vec2(s[0][i], s[1][i]);
+        var side = vec2(1.0, 0.0);
+        for (var k = 1; k < 8; k++) {
+            let n = turned(f32(k) * PI * 0.25);
+            if dot(q, n) > dot(q, side) { side = n; }
+        }
+        let on = select(p, p + side * max(far - dot(p, side), 0.0), dot(q, side) > far);
+        let r = vec2(far, max(far - width, 0.0));
+        let d = max(length(on), 1e-6);
+        let e = clamp((r * r - d * d) / (2.0 * d * one) * vec2(1.0, -1.0) + 0.5, vec2(0.0), vec2(1.0));
+        all_ += e.x * e.y * 0.25;
+    }
+    return all_;
+}
 const PI: f32 = 3.14159265;
 fn turned(angle: f32) -> vec2<f32> {
     return vec2(cos(angle), sin(angle));
@@ -388,8 +410,7 @@ fn fs(q: Quad) -> @location(0) vec4<f32> {
             let one = along(m, select(vec2(1.0, 0.0), out / max(far, 1e-9), far > 1e-9));
             if more.x < one { return color * (min(clamp(0.5 - (far - more.x * 0.5) / one, 0.0, 1.0), more.x / one) * keep); }
             if more.y > 0.0 { return color * (lined(m, t.xy, px, at, count, more.x * 0.5 / sqrt(abs(m.x * m.w - m.y * m.z)), more.y, more.z > 0.5) * keep); }
-            // (A circle.)
-            return color * (clamp(0.5 - (far - more.x * 0.5) / one, 0.0, 1.0) * keep);
+            return color * (ringed(m, p - box_.xy - box_.zw * 0.5, box_.z * 0.5, more.x, one) * keep);
         }
         // A box in one colour with a border in another (`d[extra.x]`), `more.x` wide. Its edge is that of both together:
         // Chrome cuts them out as one, or the box would show through the smoothed edge of its border.
