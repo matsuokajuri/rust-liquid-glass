@@ -64,11 +64,12 @@ fn replay(path: &str) -> usize {
         Value::Null => demo(path),
         v => v.clone(),
     };
-    let els = told["els"].as_array().expect("els");
     let mut e = Engine::default();
     (e.dpr, e.window) = (n(&told["dpr"]), [n(&told["size"][0]), n(&told["size"][1])]);
     e.still = extra["still"] == true;
     let log = trace.log();
+    let start = log.iter().find(|l| l[1] == "state").expect("a state");
+    let els = start[2].as_array().expect("its slides");
     let first = n(&log[0][0]) / 1000.0;
     let words = |text: &str, el: &Value| {
         let line = &el["line"];
@@ -184,48 +185,24 @@ fn replay(path: &str) -> usize {
             shots.frame(controls::wordless(scene), &e, now, moving, None);
         }
     }
-    // What had been running before: the light over the label, the spinner's turn, the clock of the nudges.
-    let start = log.iter().find(|l| l[1] == "state").expect("a state");
+    // What had been running before: the light over the label.
     for (i, s) in slides.iter_mut().enumerate() {
-        let el = &start[2][i];
-        let shift = el["lit"]["transform"]
+        let shift = els[i]["lit"]["transform"]
             .as_str()
             .map(numbers)
             .and_then(|m| m.get(4).copied());
-        let band = shift.map_or(0.0, |x| (0.75 - x / s.label.size[0]) / 1.5 * 2.0);
-        let turn = el["spin"].as_str().map_or(0.0, |m| {
-            let m = numbers(m);
-            m.get(1)
-                .copied()
-                .unwrap_or(0.0)
-                .atan2(m.first().copied().unwrap_or(1.0))
-                .rem_euclid(std::f64::consts::TAU)
-        });
-        s.phases(band, turn / std::f64::consts::TAU * 0.8);
+        s.phases(
+            shift.map(|x| (0.75 - x / s.label.size[0]) / 1.5 * 2.0),
+            None,
+        );
     }
-    // The nudges: when each was due can be told by the thumb's first move that nobody made.
-    let mut hint = None;
-    for l in log {
-        if matches!(l[1].as_str(), Some("pointerdown" | "keydown")) {
-            break;
-        }
-        if l[1] == "state"
-            && hint.is_none()
-            && l[2]
-                .as_array()
-                .is_some_and(|a| a.iter().any(|el| translate(&el["thumb"]) != 0.0))
-        {
-            hint = Some(n(&l[0]) / 1000.0);
-        }
-    }
-    for s in &mut slides {
-        s.nudge_at(hint.unwrap_or(f64::INFINITY));
-    }
+    let nudges = nudges(log, els.len());
     let mut params = Check::default();
     params.show = true;
     let mut seen = Table::default();
     let mut now = first;
     let mut drawn = vec![false; slides.len()];
+    let mut turning = vec![false; slides.len()];
     let mut extra_draws = 0;
     for (k, entry) in log.iter().enumerate() {
         let t = n(&entry[0]) / 1000.0;
@@ -243,6 +220,10 @@ fn replay(path: &str) -> usize {
                 }
             }
             now = t;
+            for (s, due) in slides.iter_mut().zip(&nudges) {
+                let due = due.iter().any(|d| (d - t).abs() < 1e-6);
+                s.nudge_at(if due { t } else { f64::INFINITY });
+            }
             let moving = frame(&mut e, &mut slides, now);
             drawn.fill(false);
             if let Some(shots) = &mut shots {
@@ -273,6 +254,19 @@ fn replay(path: &str) -> usize {
                             s.succeed();
                         }
                     }
+                    // (With the time held, the recording's spinner stands until it is seen and turns on from there: in a
+                    // browser it goes on all the while. So only how fast it turns is compared.)
+                    let spins = s.look().spinner > 0.0;
+                    if spins && !std::mem::replace(&mut turning[i], spins) {
+                        let m = entry[2][i]["spin"]
+                            .as_str()
+                            .map(numbers)
+                            .unwrap_or_default();
+                        let at = |i: usize| m.get(i).copied().unwrap_or(0.0);
+                        let turn = at(1).atan2(at(0)).rem_euclid(std::f64::consts::TAU);
+                        s.phases(None, Some(turn / std::f64::consts::TAU * 0.8));
+                    }
+                    turning[i] = spins;
                     compare(&mut seen, ms, &entry[2][i], s);
                     s.paint(&e, &mut Scene::default());
                 }
@@ -299,6 +293,36 @@ fn replay(path: &str) -> usize {
         println!("{extra_draws} draws where ours has no glass");
     }
     seen.report() + params.bad + extra_draws
+}
+
+/// When each thumb moved with nobody touching it: on the frame after its interval had run out.
+fn nudges(log: &[Value], count: usize) -> Vec<Vec<f64>> {
+    let mut out = vec![Vec::new(); count];
+    // (For how many frames each has stood at the start: one that swings back passes it too.)
+    let mut rested = vec![11; count];
+    let mut quiet = true;
+    for l in log {
+        match l[1].as_str().unwrap_or("") {
+            "keydown" => quiet = false,
+            "keyup" => quiet = true,
+            "state" => {
+                for (i, rested) in rested.iter_mut().enumerate() {
+                    let x = translate(&l[2][i]["thumb"]);
+                    if quiet
+                        && *rested > 10
+                        && x > 0.0
+                        && l[2][i]["state"] == "idle"
+                        && l[2][i]["cursor"] != "grabbing"
+                    {
+                        out[i].push(n(&l[0]) / 1000.0);
+                    }
+                    *rested = if x == 0.0 { *rested + 1 } else { 0 };
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 fn translate(part: &Value) -> f64 {

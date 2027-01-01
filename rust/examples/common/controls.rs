@@ -180,9 +180,24 @@ pub fn computed(text: &str) -> [f64; 4] {
         return [rgb[0], rgb[1], rgb[2], get(3, 1.0)];
     }
     if text.starts_with("oklch(") || text.starts_with("oklab(") {
-        let l = get(0, 0.0);
-        let g = srgb(l * l * l);
-        return [g, g, g, get(3, 1.0)];
+        let (l, mut a, mut b) = (get(0, 0.0), get(1, 0.0), get(2, 0.0));
+        if text.starts_with("oklch(") {
+            let (sin, cos) = b.to_radians().sin_cos();
+            (a, b) = (a * cos, a * sin);
+        }
+        let cube = |v: f64| v * v * v;
+        let (x, y, z) = (
+            cube(l + 0.396_337_777_4 * a + 0.215_803_757_3 * b),
+            cube(l - 0.105_561_345_8 * a - 0.063_854_172_8 * b),
+            cube(l - 0.089_484_177_5 * a - 1.291_485_548 * b),
+        );
+        let rgb = [
+            4.076_741_662_1 * x - 3.307_711_591_3 * y + 0.230_969_929_2 * z,
+            -1.268_438_004_6 * x + 2.609_757_401_1 * y - 0.341_319_396_5 * z,
+            -0.004_196_086_3 * x - 0.703_418_614_7 * y + 1.707_614_701 * z,
+        ]
+        .map(srgb);
+        return [rgb[0], rgb[1], rgb[2], get(3, 1.0)];
     }
     if text.starts_with("color(srgb") {
         return [get(0, 0.0), get(1, 0.0), get(2, 0.0), get(3, 1.0)];

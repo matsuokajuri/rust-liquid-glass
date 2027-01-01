@@ -76,7 +76,10 @@ fn main() {
                     el["checked"].as_str().unwrap_or(""),
                     &s.is_on().to_string(),
                 );
-                seen.rect("whole", ms, &el["at"], &places.whole, 2e-3);
+                // (A column makes all of them as wide as the widest.)
+                let mut whole = places.whole;
+                whole.w = whole.w.max(n(&el["at"][2]));
+                seen.rect("whole", ms, &el["at"], &whole, 2e-3);
                 let shown = if s.disabled { 0.4 } else { 1.0 };
                 seen.same(
                     "opacity",

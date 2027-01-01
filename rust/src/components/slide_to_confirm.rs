@@ -353,6 +353,8 @@ pub struct SlideToConfirm {
 
     now: f64,
     still: bool,
+    /// The theme, the page's colour and the fill's as the last frame had them.
+    colors: Option<(bool, Rgb, Rgb)>,
     /// Since when the spinner turns, and since when the label shimmers.
     turning: Option<f64>,
     shimmering: Option<f64>,
@@ -440,6 +442,7 @@ impl SlideToConfirm {
             travel: 0.0,
             now: 0.0,
             still: false,
+            colors: None,
             turning: None,
             shimmering: None,
             ink: ([INK; 2], Transition::at(1.0)),
@@ -448,13 +451,14 @@ impl SlideToConfirm {
         }
     }
 
+    /// The action's state, as it was last told.
     pub fn state(&self) -> State {
-        self.state
+        self.next.map_or(self.state, |n| n.0)
     }
 
     /// The last action failed (`onConfirm` threw), and nothing has been slid since.
     pub fn failed(&self) -> bool {
-        self.failed
+        self.next.map_or(self.failed, |n| n.1)
     }
 
     /// True once after the thumb has reached the end: run the action, and say how it went with
@@ -463,19 +467,15 @@ impl SlideToConfirm {
         std::mem::take(&mut self.confirm)
     }
 
-    fn running(&self) -> bool {
-        self.next.map_or(self.state, |n| n.0) == State::Pending
-    }
-
     pub fn succeed(&mut self) {
-        if self.running() {
+        if self.state() == State::Pending {
             self.next = Some((State::Success, false));
         }
     }
 
     /// The thumb springs back to the start, and the label says what went wrong.
     pub fn fail(&mut self) {
-        if self.running() {
+        if self.state() == State::Pending {
             self.open(true);
         }
     }
@@ -511,9 +511,13 @@ impl SlideToConfirm {
 
     /// Where the band of light is on its way over the label and the spinner on its turn, in seconds from their
     /// beginning: what was on the page before this has its own.
-    pub fn phases(&mut self, shimmer: f64, spin: f64) {
-        self.shimmering = self.shimmering.map(|_| self.now - shimmer);
-        self.turning = Some(self.now - spin);
+    pub fn phases(&mut self, shimmer: Option<f64>, spin: Option<f64>) {
+        if let Some(t) = shimmer {
+            self.shimmering = self.shimmering.map(|_| self.now - t);
+        }
+        if let Some(t) = spin {
+            self.turning = Some(self.now - t);
+        }
     }
 
     /// When the next idle nudge is due, on the clock of the frames.
@@ -1236,7 +1240,8 @@ fn pill(
     bridge: Option<Bridge>,
     rise: &dyn Fn(f64) -> f64,
 ) -> String {
-    let steps = ((to - from) / 6.0 + 0.5).floor().max(least);
+    // (No more than an edge of 24 000 px has: a width somebody got wrong is not to take for ever.)
+    let steps = ((to - from) / 6.0 + 0.5).floor().max(least).min(4000.0);
     let (mut upper, mut lower) = (String::new(), String::new());
     for i in 0..=steps as usize {
         let at = from + ((to - from) * i as f64) / steps;
@@ -1686,8 +1691,8 @@ impl Component for SlideToConfirm {
                 engine.pointer_gone();
                 self.hover(None, engine);
             }
+            // (Only a move tells the light where the pointer is, as in engine.ts.)
             Event::Down(at) => {
-                engine.pointer(*at);
                 self.hover(Some(*at), engine);
                 if self.on_it(*at) {
                     engine.down(self.id, *at, None);
@@ -1695,7 +1700,6 @@ impl Component for SlideToConfirm {
                 self.down(*at, engine);
             }
             Event::Up(at) => {
-                engine.pointer(*at);
                 engine.up();
                 self.up(engine);
                 self.hover(Some(*at), engine);
@@ -1743,7 +1747,9 @@ impl Component for SlideToConfirm {
         // The idle nudge: a small push the spring returns, until the thumb has been touched.
         let due = *self.next_hint.get_or_insert(now + HINT_EVERY);
         if now >= due - 1e-9 {
-            self.next_hint = Some(now + HINT_EVERY);
+            // (As an interval keeps its beat; one that has slept begins again.)
+            let next = due + HINT_EVERY;
+            self.next_hint = Some(if next > now { next } else { now + HINT_EVERY });
             if self.hints() && self.input == Input::None {
                 self.x.v = 8.0 * self.thumb();
             }
@@ -1789,6 +1795,15 @@ impl Component for SlideToConfirm {
         }
         if let Some(view) = engine.views.get_mut(&self.id) {
             view.lens = lens.filter(|_| self.visible);
+        }
+        // Other colours: everything is measured again, and a thumb that has arrived stands at the end at once.
+        let colors = (self.dark, self.page, self.fill_color);
+        if self.colors.replace(colors).is_some_and(|c| c != colors)
+            && self.lens_on
+            && self.arrived
+            && self.input == Input::None
+        {
+            (self.x.x, self.tail.x) = (self.travel, self.travel);
         }
         let (goal, now) = (self.mark_goal(), self.now);
         let (ends, t) = &mut self.ink;
