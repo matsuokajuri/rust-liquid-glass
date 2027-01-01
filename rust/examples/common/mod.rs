@@ -24,7 +24,9 @@ pub struct Trace {
 
 impl Trace {
     pub fn load(path: &str) -> Self {
-        let told: Value = serde_json::from_str(&std::fs::read_to_string(path).expect("the recording")).expect("JSON");
+        let told: Value =
+            serde_json::from_str(&std::fs::read_to_string(path).expect("the recording"))
+                .expect("JSON");
         let log = told["log"].as_array().expect("log");
         // A draw belongs to the canvas that the picture is copied to next.
         let owner = log
@@ -40,13 +42,15 @@ impl Trace {
                     .iter()
                     .take(400)
                     .find(|x| {
-                        x[1] == "copy" && x[3] == l[2] && x[4].as_array().is_some_and(|c| {
-                            c.len() >= 8
-                                && n(&c[0]) >= n(&vp[0]) - 0.5
-                                && n(&c[1]) >= top - 0.5
-                                && n(&c[0]) + n(&c[2]) <= n(&vp[0]) + n(&vp[2]) + 0.5
-                                && n(&c[1]) + n(&c[3]) <= top + n(&vp[3]) + 0.5
-                        })
+                        x[1] == "copy"
+                            && x[3] == l[2]
+                            && x[4].as_array().is_some_and(|c| {
+                                c.len() >= 8
+                                    && n(&c[0]) >= n(&vp[0]) - 0.5
+                                    && n(&c[1]) >= top - 0.5
+                                    && n(&c[0]) + n(&c[2]) <= n(&vp[0]) + n(&vp[2]) + 0.5
+                                    && n(&c[1]) + n(&c[3]) <= top + n(&vp[3]) + 0.5
+                            })
                     })
                     .and_then(|x| x[2].as_u64())
                     .map(|x| x as u32)
@@ -73,7 +77,16 @@ pub struct Check {
 }
 
 /// Where the picture of the page lies: the painter's business, not the component's.
-const PLACED: [&str; 8] = ["uFrostPass", "uKeptAt", "uAroundBox", "uAroundScale", "uOrigin", "uAt", "uKept", "uNever"];
+const PLACED: [&str; 8] = [
+    "uFrostPass",
+    "uKeptAt",
+    "uAroundBox",
+    "uAroundScale",
+    "uOrigin",
+    "uAt",
+    "uKept",
+    "uNever",
+];
 /// A relative difference up to this is the rounding of 32-bit numbers on the way to the GPU.
 pub const SAME: f64 = 2e-4;
 
@@ -90,7 +103,10 @@ impl Check {
                 continue;
             }
             if base.starts_with("uNear")
-                && let Some(slot) = k[base.len()..].trim_matches(['[', ']']).parse::<usize>().ok()
+                && let Some(slot) = k[base.len()..]
+                    .trim_matches(['[', ']'])
+                    .parse::<usize>()
+                    .ok()
                 && slot >= count
             {
                 continue;
@@ -117,22 +133,40 @@ impl Check {
     }
 
     pub fn report(&self) {
-        println!("{} draws, {} with a parameter off by more than {SAME}", self.draws, self.bad);
-        let mut all: Vec<_> = self.worst.iter().filter(|(_, v)| v.0 > SAME / 10.0).collect();
+        println!(
+            "{} draws, {} with a parameter off by more than {SAME}",
+            self.draws, self.bad
+        );
+        let mut all: Vec<_> = self
+            .worst
+            .iter()
+            .filter(|(_, v)| v.0 > SAME / 10.0)
+            .collect();
         all.sort_by(|a, b| b.1.0.total_cmp(&a.1.0));
         for (k, v) in all.iter().take(24) {
-            println!("  {k:16} off {:.6} at {:.0} ms: theirs {:.5}, ours {:.5}", v.0, v.1, v.2, v.3);
+            println!(
+                "  {k:16} off {:.6} at {:.0} ms: theirs {:.5}, ours {:.5}",
+                v.0, v.1, v.2, v.3
+            );
         }
     }
 }
 
 /// The parameters by the names they have in the shader.
 pub fn named(u: &Uniforms) -> BTreeMap<String, Vec<f32>> {
-    fields(include_str!("../../src/lens.wgsl"), "struct Lens {", bytemuck::cast_slice(bytemuck::bytes_of(u)))
+    fields(
+        include_str!("../../src/lens.wgsl"),
+        "struct Lens {",
+        bytemuck::cast_slice(bytemuck::bytes_of(u)),
+    )
 }
 
 pub fn fields(source: &str, head: &str, values: &[f32]) -> BTreeMap<String, Vec<f32>> {
-    let body = source.split(head).nth(1).and_then(|s| s.split("\n}").next()).expect("the struct");
+    let body = source
+        .split(head)
+        .nth(1)
+        .and_then(|s| s.split("\n}").next())
+        .expect("the struct");
     let mut at = 0;
     let mut out = BTreeMap::new();
     for line in body.lines().map(|l| l.split("//").next().unwrap_or("")) {
@@ -149,13 +183,21 @@ pub fn fields(source: &str, head: &str, values: &[f32]) -> BTreeMap<String, Vec<
                 _ => (1, 1, 3),
             };
             for i in 0..count {
-                let k = if count > 1 { format!("{name}[{i}]") } else { name.clone() };
+                let k = if count > 1 {
+                    format!("{name}[{i}]")
+                } else {
+                    name.clone()
+                };
                 out.insert(k, values[at..at + len].to_vec());
                 at += len;
             }
             rest = &ty[cut..];
         }
     }
-    assert_eq!(at, values.len(), "the struct in Rust and the one in the shader");
+    assert_eq!(
+        at,
+        values.len(),
+        "the struct in Rust and the one in the shader"
+    );
     out
 }

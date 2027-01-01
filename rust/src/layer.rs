@@ -440,7 +440,8 @@ impl Layer {
             }
             (Some(true), _) => (self.covering, self.let_go) = (Some(true), None),
             (Some(false), Some(true)) => {
-                if self.now >= *self.let_go.get_or_insert(self.now + OVER_TEXT_AFTER) {
+                let at = *self.let_go.get_or_insert(self.now + OVER_TEXT_AFTER);
+                if self.now >= at {
                     (self.covering, self.let_go) = (Some(false), None);
                 }
             }

@@ -1,0 +1,536 @@
+//! `GlassActionButton` (glass-action-button.tsx): a button whose arrow is a drop of its own. Pressed, the drop melts
+//! into the button while the action runs; done, the glass swells once; and it splits off again on a reset.
+//!
+//! The action is the caller's: [`GlassActionButton::started`] says when to run it, [`GlassActionButton::finish`] says
+//! how it went. With [`GlassActionButton::sweep`] the caller turns the page (`sweepPage`) and finishes inside the turn.
+
+use super::button::{DISABLED, Glass, PILL, Placed, Pressing, ring};
+use super::{Component, Event, Tick};
+use crate::css::{Ease, LINEAR, SOFT_OUT, Transition, played};
+use crate::engine::{Engine, Id};
+use crate::layer::Drops;
+use crate::scene::{Group, Item, Matrix, Owner, Paint, Rect, Rgba, Scene, Words};
+use crate::spring::Tempo;
+use crate::swap::{Shown, letter, piece};
+use crate::view::Rgb;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ActionState {
+    #[default]
+    Idle,
+    Pending,
+    Success,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ActionSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+/// The sizes, in px: the button's height (the drop's too), the space before the label, an icon's size, the free space
+/// at the end with the drop apart (1.625 times the drop: the drop and the gap) and with it merged (the icon's slot).
+struct Measures {
+    tall: f64,
+    lead: f64,
+    icon: f64,
+    apart: f64,
+    merged: f64,
+}
+
+impl ActionSize {
+    const fn measures(self) -> Measures {
+        let [tall, lead, icon, apart, merged] = match self {
+            Self::Small => [32.0, 16.0, 14.0, 52.0, 30.0],
+            Self::Medium => [40.0, 20.0, 16.0, 65.0, 36.0],
+            Self::Large => [48.0, 24.0, 18.0, 78.0, 42.0],
+        };
+        Measures {
+            tall,
+            lead,
+            icon,
+            apart,
+            merged,
+        }
+    }
+    pub const fn icon(self) -> f64 {
+        self.measures().icon
+    }
+    /// The type its label is set in: font size and line height. Weight 600.
+    pub const fn font(self) -> [f64; 2] {
+        match self {
+            Self::Small => [13.0, 19.5],
+            Self::Medium => [14.0, 20.0],
+            Self::Large => [15.0, 22.5],
+        }
+    }
+}
+
+/// Merged, the icon moves this far in from the drop's middle, to sit by the label as an icon in a button does.
+const MERGED_SHIFT: f64 = 3.0;
+/// The label's own way in: a letter's time and the next one's wait; a piece's time; the check has drawn itself by `CHECK`.
+const LETTER: [f64; 2] = [0.25, 0.01];
+const RISE: f64 = 0.25;
+const CHECK: f64 = 0.54;
+/// On a success the glass stays swollen until the label and the check are in, and this much longer.
+const SUCCESS_WAIT: f64 = 0.6;
+/// What changes its width or place takes this long.
+const CHANGE: f64 = 0.3;
+/// The label's box is this much larger than the text on every side, and fades out over its outer `FADE` px.
+const ROOM: f64 = 16.0;
+const FADE: f64 = 8.0;
+/// One turn of the spinner; reduced motion: one breath.
+const TURN: f64 = 0.8;
+const BREATH: f64 = 1.6;
+
+pub struct GlassActionButton {
+    pub id: Id,
+    /// Where its top left corner is at rest.
+    pub at: [f64; 2],
+    pub size: ActionSize,
+    pub glass: Glass,
+    /// The colour of the page under it.
+    pub page: Rgb,
+    pub disabled: bool,
+    /// What it says: idle, while the action runs, after it succeeded, and after it failed. The last three are the
+    /// first one where they are not given.
+    pub label: Shown,
+    pub pending_label: Option<Shown>,
+    pub success_label: Option<Shown>,
+    pub error_label: Option<Shown>,
+    /// The drop's icon at rest. `None`: an arrow.
+    pub icon: Option<Words>,
+    /// Seconds after a success before the drop splits off again; 0 stays merged.
+    pub reset_after: f64,
+    /// The success is the turn of a page: see `sweepPage`. Nothing of it is drawn here; the caller reads it.
+    pub sweep: bool,
+    state: ActionState,
+    failed: bool,
+    /// Labels change out of a blur only after the first press.
+    touched: bool,
+    pressing: Pressing,
+    started: bool,
+    /// When this state's label and icon began to come in (`None`: on the next frame), and now.
+    since: Option<f64>,
+    now: f64,
+    still: bool,
+    /// When the success landed, for the reset.
+    landed: Option<f64>,
+    /// The label's width as its box has it (`None`: not measured yet, it is as wide as the text is).
+    wide: Option<Transition>,
+    /// A width measured on the last frame, which the box takes from the next one on.
+    measured: Option<f64>,
+    spacer: Transition,
+    shift: Transition,
+}
+
+impl GlassActionButton {
+    pub fn new(id: Id, size: ActionSize, label: Shown) -> Self {
+        let m = size.measures();
+        Self {
+            id,
+            at: [0.0; 2],
+            size,
+            glass: Glass::default(),
+            page: [1.0; 3],
+            disabled: false,
+            label,
+            pending_label: None,
+            success_label: None,
+            error_label: None,
+            icon: None,
+            reset_after: 0.0,
+            sweep: false,
+            state: ActionState::Idle,
+            failed: false,
+            touched: false,
+            pressing: Pressing::default(),
+            started: false,
+            since: None,
+            now: 0.0,
+            still: false,
+            landed: None,
+            wide: None,
+            measured: None,
+            spacer: Transition::at(m.apart - m.merged),
+            shift: Transition::at(0.0),
+        }
+    }
+
+    pub fn state(&self) -> ActionState {
+        self.state
+    }
+
+    /// The last action failed, and nothing has been pressed since.
+    pub fn failed(&self) -> bool {
+        self.failed
+    }
+
+    /// True once after every press that starts the action.
+    pub fn started(&mut self) -> bool {
+        std::mem::take(&mut self.started)
+    }
+
+    /// The action has ended, well or not. Said of an action that a [`reset`](Self::reset) has dropped, it does nothing.
+    pub fn finish(&mut self, well: bool, engine: &mut Engine) {
+        if self.state != ActionState::Pending {
+            return;
+        }
+        self.turn(if well {
+            ActionState::Success
+        } else {
+            ActionState::Idle
+        });
+        self.failed = !well;
+        if well {
+            engine.pulse(self.id, Some(self.swollen()));
+        }
+    }
+
+    /// Back to idle from wherever it is: the drop splits off again (`resetKey`).
+    pub fn reset(&mut self) {
+        self.turn(ActionState::Idle);
+        self.failed = false;
+    }
+
+    pub fn focus(&mut self, on: bool, ring: bool, engine: &mut Engine) {
+        self.pressing.focus(on, ring, engine);
+    }
+
+    fn turn(&mut self, state: ActionState) {
+        if self.state != state {
+            (self.state, self.since, self.landed) = (state, None, None);
+        }
+    }
+
+    fn shown(&self) -> &Shown {
+        match self.state {
+            ActionState::Pending => self.pending_label.as_ref(),
+            ActionState::Success => self.success_label.as_ref(),
+            ActionState::Idle if self.failed => self.error_label.as_ref(),
+            ActionState::Idle => None,
+        }
+        .unwrap_or(&self.label)
+    }
+
+    /// How long the success holds the glass swollen: the label's own way in (the check's, if longer), then the wait.
+    fn swollen(&self) -> f64 {
+        let entrance = match self.shown() {
+            _ if !self.touched => 0.0,
+            Shown::Text(w) => LETTER[0] + LETTER[1] * w.letters.len().saturating_sub(1) as f64,
+            _ => RISE,
+        };
+        entrance.max(if self.touched { CHECK } else { 0.0 }) + SUCCESS_WAIT
+    }
+
+    fn label_width(&self) -> f64 {
+        self.wide
+            .map_or(self.shown().size()[0], |w| w.value(self.now))
+    }
+
+    /// Its box at rest, in page px.
+    pub fn rect(&self) -> Rect {
+        let m = self.size.measures();
+        let wide = 2.0 * self.glass.border()
+            + m.lead
+            + self.label_width()
+            + self.spacer.value(self.now)
+            + m.merged;
+        Rect::new(self.at[0], self.at[1], wide, m.tall)
+    }
+
+    fn paint_label(&self, at: [f64; 2], color: Rgba, scene: &mut Scene) {
+        let for_ = self.now - self.since.unwrap_or(self.now);
+        match self.shown() {
+            Shown::Nothing => {}
+            Shown::Text(w) => {
+                for (i, one) in w.letters.iter().enumerate() {
+                    let how = if self.touched {
+                        letter(i, for_, Tempo::Quick, self.still).group()
+                    } else {
+                        Group::default()
+                    };
+                    let one = Words {
+                        letters: vec![*one],
+                        ..Words::default()
+                    };
+                    scene.group(how, |s| one.paint(at, color, s));
+                }
+            }
+            Shown::Piece(w) => scene.group(self.rising(for_), |s| w.paint(at, color, s)),
+        }
+    }
+
+    fn rising(&self, for_: f64) -> Group {
+        if self.touched {
+            piece(for_, Tempo::Quick, self.still).group()
+        } else {
+            Group::default()
+        }
+    }
+
+    /// The drop's icon, in the middle of its box.
+    fn paint_icon(&self, middle: [f64; 2], color: Rgba, scene: &mut Scene) {
+        let for_ = self.now - self.since.unwrap_or(self.now);
+        let size = self.size.icon();
+        scene.group(self.rising(for_), |s| match (self.state, &self.icon) {
+            (ActionState::Idle, Some(icon)) => {
+                let [w, h] = icon.size;
+                icon.paint([middle[0] - w / 2.0, middle[1] - h / 2.0], color, s);
+            }
+            (ActionState::Idle, None) => arrow(middle, size, color, s),
+            (ActionState::Pending, _) => spinner(middle, size, for_, self.still, color, s),
+            (ActionState::Success, _) => {
+                let drawn = if self.still {
+                    1.0
+                } else {
+                    played(for_, 0.0, 0.12, 0.42, Ease(0.65, 0.0, 0.35, 1.0))
+                };
+                check(middle, size, drawn, color, s);
+            }
+        });
+    }
+}
+
+impl Component for GlassActionButton {
+    fn event(&mut self, event: &Event, engine: &mut Engine) -> bool {
+        let [wanted, click] = self.pressing.event(event, engine, self.id, false);
+        if click && self.state == ActionState::Idle {
+            (self.touched, self.failed, self.started) = (true, false, true);
+            self.turn(ActionState::Pending);
+            // It takes no presses from now on, before any frame has shown it.
+            if let Some(view) = engine.views.get_mut(&self.id) {
+                view.disabled = true;
+            }
+        }
+        wanted
+    }
+
+    fn step(&mut self, tick: Tick, engine: &mut Engine) -> bool {
+        let m = self.size.measures();
+        (self.now, self.still) = (tick.now, tick.still);
+        if let Some(landed) = self.landed
+            && self.reset_after > 0.0
+            && tick.now >= landed + self.reset_after
+        {
+            self.turn(ActionState::Idle);
+        }
+        let since = *self.since.get_or_insert(tick.now);
+        if self.state == ActionState::Success {
+            self.landed.get_or_insert(since);
+        }
+        let time = if tick.still { 0.0 } else { CHANGE };
+        let idle = self.state == ActionState::Idle;
+        self.spacer.go(
+            if idle { m.apart - m.merged } else { 0.0 },
+            tick.now,
+            time,
+            SOFT_OUT,
+        );
+        self.shift.go(
+            if idle { 0.0 } else { -MERGED_SHIFT },
+            tick.now,
+            time,
+            SOFT_OUT,
+        );
+        // The box is told how wide its text is, in whole px, once the frame that shows the text has been laid out.
+        let mut waiting = false;
+        if let Some(to) = self.measured.take() {
+            match &mut self.wide {
+                Some(w) => w.go(to, tick.now, time, SOFT_OUT),
+                None => self.wide = Some(Transition::at(to)),
+            }
+        }
+        let wide = (self.shown().size()[0] + 0.5).floor();
+        if self.wide.is_none_or(|w| w.target() != wide) {
+            self.measured = Some(wide);
+            waiting = true;
+        }
+        let make = self.glass.make(self.pressing.over);
+        let refuses = self.disabled || !idle;
+        Placed {
+            make,
+            at: self.rect(),
+            corners: PILL,
+            page: self.page,
+            pull: true,
+            disabled: refuses,
+        }
+        .put(self.id, engine);
+        if let Some(view) = engine.views.get_mut(&self.id) {
+            view.layer.drops = if idle { Drops::Apart } else { Drops::Merged };
+        }
+        let for_ = tick.now - since;
+        let coming = self.touched && for_ < self.swollen() - SUCCESS_WAIT;
+        let counting = self.landed.is_some() && self.reset_after > 0.0;
+        waiting
+            || coming
+            || counting
+            || self.state == ActionState::Pending
+            || self.spacer.moving(tick.now)
+            || self.shift.moving(tick.now)
+            || self.wide.is_some_and(|w| w.moving(tick.now))
+    }
+
+    fn paint(&self, engine: &Engine, scene: &mut Scene) {
+        let Some(view) = engine.views.get(&self.id) else {
+            return;
+        };
+        let (m, at, ink, border) = (
+            self.size.measures(),
+            self.rect(),
+            self.glass.ink(view),
+            self.glass.border(),
+        );
+        let clear = Group {
+            opacity: if self.disabled { DISABLED } else { 1.0 },
+            ..Group::default()
+        };
+        let carried = Group {
+            matrix: view.carry(),
+            ..Group::default()
+        };
+        // When the glass swells by itself the label and the icon stretch with it.
+        let bend = view.layer.bend();
+        scene.within(Owner::Host(self.id), |s| {
+            s.group(clear, |s| {
+                s.glass(self.id);
+                s.group(carried, |s| {
+                    let text = self.shown().size();
+                    let wide = self.label_width();
+                    let left = at.x + border + m.lead;
+                    let label = Rect::new(
+                        left - ROOM,
+                        at.y + (at.h - text[1]) / 2.0 - ROOM,
+                        wide + 2.0 * ROOM,
+                        text[1] + 2.0 * ROOM,
+                    );
+                    let edge = |angle: f64, long: f64| Group {
+                        mask: Some((label, fade(angle, long))),
+                        ..Group::default()
+                    };
+                    let across = Group {
+                        matrix: Matrix::about(label.middle(), bend, [0.0; 2]),
+                        clip: Some((label, [0.0; 4])),
+                        ..edge(90.0, label.w)
+                    };
+                    s.group(across, |s| {
+                        s.group(edge(180.0, label.h), |s| {
+                            self.paint_label([left, label.y + ROOM], ink, s);
+                        });
+                    });
+                    // (The drop's box hangs on the host's padding box: a border moves it in.)
+                    let middle = [
+                        at.x + at.w - border - m.tall / 2.0,
+                        at.y + border + m.tall / 2.0,
+                    ];
+                    let drop = Group {
+                        matrix: Matrix::about(middle, bend, [self.shift.value(self.now), 0.0]),
+                        ..Group::default()
+                    };
+                    s.group(drop, |s| self.paint_icon(middle, ink, s));
+                    if self.pressing.ring {
+                        ring(at, PILL, s);
+                    }
+                });
+            });
+        });
+    }
+}
+
+/// The label's box fades out at its edges instead of cutting what is in it (a letter's blur).
+fn fade(angle: f64, long: f64) -> Paint {
+    let edge = (FADE / long.max(1.0)).min(0.5);
+    let (none, all) = ([0.0; 4], [0.0, 0.0, 0.0, 1.0]);
+    Paint::Linear(
+        angle,
+        vec![(0.0, none), (edge, all), (1.0 - edge, all), (1.0, none)],
+    )
+}
+
+/// Points of a picture drawn on 24 by 24, in a box of `size` about `middle`.
+fn at24([x, y]: [f64; 2], middle: [f64; 2], size: f64) -> [f64; 2] {
+    let k = size / 24.0;
+    [middle[0] + (x - 12.0) * k, middle[1] + (y - 12.0) * k]
+}
+
+fn stroke(
+    points: impl IntoIterator<Item = [f64; 2]>,
+    width: f64,
+    middle: [f64; 2],
+    size: f64,
+    color: Rgba,
+    scene: &mut Scene,
+) {
+    scene.items.push(Item::Stroke {
+        points: points.into_iter().map(|p| at24(p, middle, size)).collect(),
+        width: width * size / 24.0,
+        color,
+    });
+}
+
+/// Optically centred: the head carries the weight, so the arrow sits one unit left of the box's middle.
+fn arrow(middle: [f64; 2], size: f64, color: Rgba, scene: &mut Scene) {
+    stroke([[4.0, 12.0], [18.0, 12.0]], 2.0, middle, size, color, scene);
+    stroke(
+        [[11.0, 5.0], [18.0, 12.0], [11.0, 19.0]],
+        2.0,
+        middle,
+        size,
+        color,
+        scene,
+    );
+}
+
+/// Most of a circle that turns, or under reduced motion breathes.
+fn spinner(middle: [f64; 2], size: f64, for_: f64, still: bool, color: Rgba, scene: &mut Scene) {
+    let t = for_.max(0.0);
+    let mut how = Group::default();
+    if still {
+        let ease = crate::css::EASE_IN_OUT;
+        let half = (t / BREATH).fract() * 2.0;
+        // (Each half of the breath is eased by itself, as between two keyframes.)
+        how.opacity = if half < 1.0 {
+            1.0 - 0.65 * ease.at(half)
+        } else {
+            0.35 + 0.65 * ease.at(half - 1.0)
+        };
+    } else {
+        how.matrix = Matrix::turned(
+            middle,
+            std::f64::consts::TAU * LINEAR.at((t / TURN).fract()),
+        );
+    }
+    // M21 12a9 9 0 1 1-6.22-8.56: round the middle from the right, clockwise, to the top.
+    let end = (3.44_f64 - 12.0).atan2(14.78 - 12.0) + std::f64::consts::TAU;
+    scene.group(how, |s| {
+        let points = (0..=64).map(|i| {
+            let (y, x) = (end * f64::from(i) / 64.0).sin_cos();
+            [12.0 + 9.0 * x, 12.0 + 9.0 * y]
+        });
+        stroke(points, 2.5, middle, size, color, s);
+    });
+}
+
+/// The check, drawn this far (`stroke-dashoffset` from 25 to 0 on dashes of 25).
+fn check(middle: [f64; 2], size: f64, drawn: f64, color: Rgba, scene: &mut Scene) {
+    let path: [[f64; 2]; 3] = [[4.5, 12.75], [10.5, 18.75], [19.5, 5.25]];
+    let mut left = 25.0 * drawn;
+    if left <= 0.0 {
+        return;
+    }
+    let mut points = vec![path[0]];
+    for pair in path.windows(2) {
+        let [a, b] = [pair[0], pair[1]];
+        let long = (b[0] - a[0]).hypot(b[1] - a[1]);
+        let t = (left / long).min(1.0);
+        points.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+        left -= long;
+        if left <= 0.0 {
+            break;
+        }
+    }
+    stroke(points, 2.5, middle, size, color, scene);
+}
