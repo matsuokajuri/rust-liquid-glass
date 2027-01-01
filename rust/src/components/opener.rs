@@ -235,7 +235,9 @@ impl Opener {
         let Some((p, _)) = engine.popups.get_mut(&self.trigger) else {
             return;
         };
-        if !self.open && (p.gone || p.panel.is_none()) {
+        // (One that never leaves the page is hidden at once where nothing may move.)
+        let hidden = self.stays && engine.still;
+        if !self.open && (p.gone || p.panel.is_none() || hidden) {
             p.panel = None;
             // (The next one is a new surface: it starts without this one's light.)
             if let Some(v) = engine.views.get_mut(&self.panel) {
