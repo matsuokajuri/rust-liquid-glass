@@ -399,6 +399,7 @@ impl Tabs {
             pointer_light: true,
             screen: [root.x + self.mx.x, root.y + self.my.x],
             scale: 1.0,
+            stretched: [1.0; 2],
         })
     }
 }
