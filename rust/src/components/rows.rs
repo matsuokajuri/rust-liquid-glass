@@ -119,6 +119,11 @@ impl Row {
         !matches!(self.kind, Kind::Label | Kind::Line)
     }
 
+    /// Whether it opens a submenu.
+    pub const fn opens(&self) -> bool {
+        matches!(self.kind, Kind::Sub(..)) && !self.disabled
+    }
+
     pub fn height(&self) -> f64 {
         match self.kind {
             Kind::Line => LINE,
@@ -176,10 +181,7 @@ pub struct Look {
 pub fn size(rows: &[Row]) -> [f64; 2] {
     let wide = rows.iter().map(Row::width).fold(0.0, f64::max);
     let tall: f64 = rows.iter().map(Row::height).sum();
-    [
-        (wide + 2.0 * AROUND).max(MIN_WIDTH),
-        tall + 2.0 * AROUND,
-    ]
+    [(wide + 2.0 * AROUND).max(MIN_WIDTH), tall + 2.0 * AROUND]
 }
 
 /// The box of each row, from the top left of a list this wide.
@@ -224,11 +226,21 @@ pub fn step(rows: &[Row], here: Option<usize>, way: i32) -> Option<usize> {
 
 /// What an item of a list goes through as the surface arrives: it comes up into its place and out of nothing,
 /// one after the other. `base`: how opaque it is once there.
-pub fn arriving(scene: &mut Scene, k: &Carry, place: usize, base: f64, inside: impl FnOnce(&mut Scene)) {
-    let there = if k.arriving { arrived(k.items, place) } else { 1.0 };
+pub fn arriving(
+    scene: &mut Scene,
+    k: &Carry,
+    place: usize,
+    base: f64,
+    inside: impl FnOnce(&mut Scene),
+) {
+    let there = if k.arriving {
+        arrived(k.items, place)
+    } else {
+        1.0
+    };
     let how = Group {
         matrix: if there < 1.0 {
-            Matrix::shift([0.0, (1.0 - there) * RISE])
+            Matrix::shift(0.0, (1.0 - there) * RISE)
         } else {
             Matrix::ONE
         },
@@ -238,17 +250,15 @@ pub fn arriving(scene: &mut Scene, k: &Carry, place: usize, base: f64, inside: i
     scene.group(how, inside);
 }
 
-/// The rows, in a list whose top left is at `at`. `here`: the highlighted one; `open`: the one whose submenu is open.
-/// `carry`: how the surface they are in is coming.
-#[allow(clippy::too_many_arguments)]
+/// The rows, in a list whose top left is at `at`. `lit`: the highlighted one and the one whose submenu is open.
+/// `k`: how the surface they are in is coming.
 pub fn paint(
     scene: &mut Scene,
     rows: &[Row],
     at: [f64; 2],
     width: f64,
     look: Look,
-    here: Option<usize>,
-    open: Option<usize>,
+    lit: [Option<usize>; 2],
     k: &Carry,
 ) {
     let mut place = 0;
@@ -262,7 +272,7 @@ pub fn paint(
         };
         let turn = if look.counts_lines { i } else { place };
         place += usize::from(row.is_item());
-        let lit = here == Some(i) || open == Some(i);
+        let lit = lit.contains(&Some(i));
         if counted {
             arriving(scene, k, turn, base, |scene| one(scene, row, b, look, lit));
         } else {
@@ -346,7 +356,10 @@ mod tests {
             Row::line(),
             Row::item(words(150.0)).keys(words(40.0)).disabled(),
         ];
-        assert_eq!(size(&rows), [14.0 + 150.0 + 10.0 + 24.0 + 40.0 + 14.0 + 12.0, 129.0]);
+        assert_eq!(
+            size(&rows),
+            [14.0 + 150.0 + 10.0 + 24.0 + 40.0 + 14.0 + 12.0, 129.0]
+        );
         let b = boxes(&rows, 200.0);
         assert_eq!(b[0], Rect::new(0.0, 0.0, 200.0, 28.0));
         assert_eq!(b[2], Rect::new(14.0, 72.0, 172.0, 1.0));

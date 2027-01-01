@@ -12,6 +12,11 @@ use crate::spring::Tempo;
 use crate::surface::Surface;
 use crate::view::Rgb;
 
+/// What is written on a surface, by how dark that reads.
+pub const fn ink(dark: bool) -> Rgb {
+    if dark { WHITE } else { INK }
+}
+
 /// neutral-900 and white: the two colours of everything written on a surface.
 pub const INK: Rgb = [0x17 as f64 / 255.0; 3];
 pub const WHITE: Rgb = [1.0; 3];
@@ -40,7 +45,7 @@ impl Piece {
 /// `size-4`.
 pub const ICON: f64 = 16.0;
 /// `gap-2` between an icon and its text.
-const GAP: f64 = 8.0;
+pub const GAP: f64 = 8.0;
 
 /// How wide and how tall a row of pieces is.
 pub fn extent(face: &[Piece], gap: f64) -> [f64; 2] {
@@ -274,13 +279,18 @@ impl Opener {
         }
     }
 
-    /// A press anywhere but on the open surface. (The one that shuts it does nothing else on the page.)
-    pub fn down(&mut self, engine: &mut Engine, at: [f64; 2]) -> Turn {
+    /// A press on the open surface, or on one that came out of it: the pointer has the say again.
+    pub fn pointed(&mut self, engine: &mut Engine, at: [f64; 2]) {
         self.by_key = false;
         self.moved(engine, Some(at));
         if let Some((p, _)) = engine.popups.get_mut(&self.trigger) {
             p.by_key = false;
         }
+    }
+
+    /// A press anywhere but on the open surface. (The one that shuts it does nothing else on the page.)
+    pub fn down(&mut self, engine: &mut Engine, at: [f64; 2]) -> Turn {
+        self.pointed(engine, at);
         let on = !self.disabled && self.on_control(engine, at);
         if on {
             engine.down(self.trigger, at, None);
@@ -328,7 +338,7 @@ impl Opener {
     }
 
     pub fn ink(&self, engine: &Engine) -> Rgb {
-        if self.dark(engine) { WHITE } else { INK }
+        ink(self.dark(engine))
     }
 
     /// The control: its glass, and what `inside` paints on it, which swells and is pulled with it.
