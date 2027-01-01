@@ -84,6 +84,9 @@ pub fn color(v: &Value) -> Rgba {
 pub trait Part: Component {
     /// What the page did to it: a `state` or `focusin` entry, or one of the scene's own.
     fn told(&mut self, _entry: &[Value], _engine: &mut Engine) {}
+    /// Takes out of a scene what the recording's pictures do not show either, where it is no word and no icon: a line
+    /// in the text's colour.
+    fn bare(&self, _scene: &mut Scene) {}
 }
 
 /// What there is to build a part from.
@@ -402,7 +405,9 @@ pub fn run(
         let moving = frame(&mut engine, &mut parts, now);
         // (As long as a picture of the surroundings takes to come and to fade in.)
         if let Some(shots) = shots.as_mut().filter(|_| i >= 380) {
-            shots.frame(painted(&parts, &engine), &engine, now, moving, None);
+            let mut scene = painted(&parts, &engine);
+            parts.iter().for_each(|p| p.bare(&mut scene));
+            shots.frame(scene, &engine, now, moving, None);
         }
     }
     let mut out = Outcome {
@@ -428,8 +433,9 @@ pub fn run(
         match kind {
             "tick" => {
                 let moving = frame(&mut engine, &mut parts, ms / 1000.0);
-                let scene = painted(&parts, &engine);
+                let mut scene = painted(&parts, &engine);
                 (shown, ink) = (flat(&scene, &pictures), inks(&scene));
+                parts.iter().for_each(|p| p.bare(&mut scene));
                 if let Some(shots) = &mut shots {
                     let rest = log[i + 1..].iter().take_while(|l| l[1] != "tick");
                     let shot = rest.filter(|l| l[1] == "shot").find_map(|l| l[2].as_str());
@@ -475,7 +481,16 @@ pub fn run(
                 };
                 let name = l[3].as_str().unwrap_or("").to_owned();
                 if name == "host" {
-                    if let Some(c) = l[10].as_str().and_then(css_color) {
+                    // (Where the words are hidden for the pictures, the tone says what colour they would be.)
+                    let says = match (l[10].as_str().and_then(css_color), l[9].as_str()) {
+                        (Some([.., 0.0]), tone) => match tone {
+                            Some("dark") => Some([1.0; 4]),
+                            Some("light") => css_color("oklch(0.205 0 0)"),
+                            _ => None,
+                        },
+                        (c, _) => c,
+                    };
+                    if let Some(c) = says {
                         their_ink.insert(id, c);
                     }
                     continue;

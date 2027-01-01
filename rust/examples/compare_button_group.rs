@@ -17,7 +17,7 @@ use liquid_glass::components::button_group::{
 };
 use liquid_glass::components::{Component, Event, Tick};
 use liquid_glass::engine::{Engine, Id};
-use liquid_glass::scene::Scene;
+use liquid_glass::scene::{Item, Scene};
 use liquid_glass::spring::Tempo;
 use liquid_glass::swap::Shown;
 use replay::{Given, Part, Pictures};
@@ -155,6 +155,11 @@ impl Component for One {
 }
 
 impl Part for One {
+    fn bare(&self, scene: &mut Scene) {
+        // (The separators are in the text's colour.)
+        scene.items.retain(|i| !matches!(i, Item::Fill(..)));
+    }
+
     fn told(&mut self, entry: &[Value], engine: &mut Engine) {
         match entry[1].as_str() {
             Some("focusin") => {
