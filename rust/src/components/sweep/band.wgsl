@@ -70,7 +70,8 @@ fn modulo(a: f32, b: f32) -> f32 {
 fn pal(t: f32) -> vec3f {
   if (u.uStops < 0.5) { return u.uPalA.xyz + u.uPalB.xyz * cos(2.0 * PI * (u.uPalC.xyz * t + u.uPalD.xyz)); }
   // Four colours in a ring, each run into the next.
-  let f = fract(t) * 4.0;
+  // (A hair under nothing, fract() may come to a whole 1, which would be the start of the last colour and not its end.)
+  let f = min(fract(t), 0.99999994) * 4.0;
   let k = smoothstep(0.0, 1.0, fract(f));
   if (f < 1.0) { return mix(u.uC0.xyz, u.uC1.xyz, k); }
   if (f < 2.0) { return mix(u.uC1.xyz, u.uC2.xyz, k); }

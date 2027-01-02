@@ -249,7 +249,8 @@ fn dither(p: vec2f) -> f32 {
 
 fn paletteAt(at: f32) -> vec3f {
   let count = i32(u.uPalCount);
-  let x = fract(at) * u.uPalCount;
+  // (A hair under nothing, fract() may come to a whole 1, which would be the start of the last colour and not its end.)
+  let x = min(fract(at), 0.99999994) * u.uPalCount;
   let i = min(i32(x), count - 1);
   let j = select(i + 1, 0, i + 1 == count);
   var m = fract(x);
