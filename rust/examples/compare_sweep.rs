@@ -638,15 +638,20 @@ impl Seen {
             (there && alike(&picture(beside.join("99.png")).1, &page))
                 .then(|| picture(beside.join("319.png")).1)
         };
-        let old = (told["dpr"] != 1)
+        let own = folder.join("old.png");
+        let halves = (!own.exists())
             .then(|| half("right").zip(half("left")))
             .flatten();
-        let old = old.map(|(mut left, right)| {
+        let old = halves.map(|(mut left, right)| {
             let row = size[0] as usize * 4;
             for (to, from) in left.chunks_mut(row).zip(right.chunks(row)) {
                 to[row / 2..].copy_from_slice(&from[row / 2..]);
             }
             painter.picture(size, &left)
+        });
+        let old = old.or_else(|| {
+            let (size, data) = own.exists().then(|| load(&own.to_string_lossy()))?;
+            Some(painter.picture(size, &data))
         });
         Some(Self {
             gpu,
@@ -843,8 +848,12 @@ impl Seen {
                 }
             }
         }
-        self.screens
-            .add(&report(&format!("{since} the screen"), &theirs, &ours));
+        let it = report(&format!("{since} the screen"), &theirs, &ours);
+        self.screens.add(&it);
+        // (Not every one of a recording that has thirty a second.)
+        if it.most < 3 && self.times.len() > 20 {
+            return;
+        }
         save(&out(since, "ours"), size, &ours);
         let apart: Vec<u8> = theirs
             .as_chunks::<4>()
