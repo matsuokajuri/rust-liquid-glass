@@ -2,8 +2,8 @@
 //!
 //! `cargo run --release --example gallery [-- --light] [--still] [--font FILE] [--sheet NAME] [--picture FILE.png]`
 //!
-//! The tabs at the top turn to another sheet, as do Page Up and Page Down; F2 changes the theme. `--picture` opens no
-//! window: it writes the sheet as a PNG, two seconds after it was opened.
+//! The tabs at the top turn to another sheet, as do Page Up and Page Down; F2 changes the theme behind a
+//! sweep. `--picture` opens no window: it writes the sheet as a PNG, two seconds after it was opened.
 
 #[path = "../common/gpu.rs"]
 mod gpu;
@@ -16,11 +16,12 @@ use std::time::Instant;
 
 use letters::{Letters, icons};
 use liquid_glass::components::field::Write;
+use liquid_glass::components::sweep::{Call, Numbers, Picture, Place, Side, Sweep};
 use liquid_glass::components::tabs::{GlassTabs, TabOption, TabsSize};
 use liquid_glass::components::{Component, Event, Key};
 use liquid_glass::engine::{Engine, Id};
 use liquid_glass::painter::{Frame, Painter};
-use liquid_glass::scene::{PictureId, Rect, Rgba, Scene, Words, hex};
+use liquid_glass::scene::{Owner, PictureId, Rect, Rgba, Scene, Words, hex};
 use liquid_glass::view::Rgb;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -197,6 +198,8 @@ struct Book {
     sheet: Box<dyn Sheet>,
     shown: usize,
     light: bool,
+    /// What the theme changes behind.
+    sweep: Sweep,
 }
 
 const fn ground(light: bool) -> Rgba {
@@ -240,6 +243,7 @@ impl Book {
             sheet,
             shown: options.sheet,
             light,
+            sweep: Sweep::default(),
         }
     }
 
@@ -266,7 +270,32 @@ impl Book {
         self.shown = to;
     }
 
+    /// Has a band cross the page from the top, as where the original's own site changes its theme. True: it does, and will ask
+    /// for the other theme.
+    fn sweeps(&mut self, now: f64) -> bool {
+        let tabs = self.tabs.rect();
+        let [r, g, b, _] = ground(self.light);
+        let call = Call {
+            at: tabs.middle(),
+            keep: Some(Place {
+                at: tabs,
+                radius: tabs.h / 2.0,
+            }),
+            from: Some(Side::Top),
+            ground: [r, g, b],
+            dark: !self.light,
+            ..Call::default()
+        };
+        let numbers = Numbers::theme(self.light);
+        let plays = self.sweep.play(&mut self.engine, now, call, Some(numbers));
+        if plays {
+            self.sweep.done(now);
+        }
+        plays || self.sweep.playing()
+    }
+
     fn event(&mut self, event: &Event) {
+        self.sweep.event(event, &mut self.engine);
         if self.sheet.open().is_none() {
             self.tabs.event(event, &mut self.engine);
         }
@@ -289,19 +318,25 @@ impl Book {
         }
         let asks = self.sheet.live(now, &mut self.engine);
         let mut parts = self.sheet.parts_mut();
-        parts.push(&mut self.tabs);
+        parts.extend([&mut self.tabs as &mut dyn Component, &mut self.sweep]);
         let moving = self.engine.frame_with(now, &mut parts);
         let waits = self.tabs.waits() || self.sheet.parts().iter().any(|p| p.waits());
         let mut scene = Scene::default();
         self.scenery(&mut scene, window);
         let over = self.sheet.over();
-        if over {
-            self.tabs.paint(&self.engine, &mut scene);
-        }
-        self.sheet.paint(&self.engine, &mut scene);
         if !over {
+            self.sheet.paint(&self.engine, &mut scene);
+        }
+        // (What the page leans in towards is left out of the picture of it that leans.)
+        if self.sweep.playing() {
+            scene.within(Owner::Skip, |s| self.tabs.paint(&self.engine, s));
+        } else {
             self.tabs.paint(&self.engine, &mut scene);
         }
+        if over {
+            self.sheet.paint(&self.engine, &mut scene);
+        }
+        self.sweep.paint(&self.engine, &mut scene);
         let frame = Frame {
             scene: &scene,
             engine: &self.engine,
@@ -415,6 +450,18 @@ impl Showing {
         self.window.request_redraw();
     }
 
+    /// The other theme, and the sweep it comes behind, if there is one, goes on over it.
+    fn other_theme(&mut self, options: &mut Options, now: f64) {
+        options.light = !options.light;
+        options.sheet = self.book.shown;
+        let gather = std::mem::take(&mut self.book.engine.gather);
+        let mut sweep = std::mem::take(&mut self.book.sweep);
+        self.again(options, now);
+        self.book.engine.gather = gather;
+        sweep.turned(&mut self.book.engine, now, Picture::Painted);
+        self.book.sweep = sweep;
+    }
+
     fn draw(&mut self, now: f64) {
         use wgpu::CurrentSurfaceTexture::{Lost, Outdated, Suboptimal, Success};
         let (texture, again) = match self.surface.get_current_texture() {
@@ -455,7 +502,13 @@ impl ApplicationHandler for App {
         let Some(s) = &mut self.shown else { return };
         match event {
             WindowEvent::CloseRequested => events.exit(),
-            WindowEvent::RedrawRequested => s.draw(self.began.elapsed().as_secs_f64()),
+            WindowEvent::RedrawRequested => {
+                let now = self.began.elapsed().as_secs_f64();
+                if s.book.sweep.asks() {
+                    s.other_theme(&mut self.options, now);
+                }
+                s.draw(now);
+            }
             WindowEvent::Resized(size) => {
                 (s.config.width, s.config.height) = (size.width.max(1), size.height.max(1));
                 s.surface.configure(&s.device, &s.config);
@@ -493,9 +546,11 @@ impl ApplicationHandler for App {
                 let turn = match event.logical_key {
                     Pressed::Named(NamedKey::F2) => {
                         if down {
-                            self.options.light = !self.options.light;
-                            self.options.sheet = s.book.shown;
-                            s.again(&self.options, self.began.elapsed().as_secs_f64());
+                            let now = self.began.elapsed().as_secs_f64();
+                            if !s.book.sweeps(now) {
+                                s.other_theme(&mut self.options, now);
+                            }
+                            s.window.request_redraw();
                         }
                         return;
                     }

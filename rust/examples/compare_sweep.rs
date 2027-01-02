@@ -600,9 +600,13 @@ struct Seen {
     old: Option<u32>,
     /// What was pressed, which the caller would paint over a ring.
     keep: Rect,
+    /// (A slide moves, and is no part of the pages.)
+    slide: bool,
     size: [u32; 2],
     /// The offsets from the call at which there are pictures.
     times: Vec<f64>,
+    /// All screens together.
+    screens: Apart,
 }
 
 impl Seen {
@@ -634,13 +638,20 @@ impl Seen {
             (there && alike(&picture(beside.join("99.png")).1, &page))
                 .then(|| picture(beside.join("319.png")).1)
         };
-        let old = half("right").zip(half("left"));
-        let old = old.map(|(mut left, right)| {
+        let own = folder.join("old.png");
+        let halves = (!own.exists())
+            .then(|| half("right").zip(half("left")))
+            .flatten();
+        let old = halves.map(|(mut left, right)| {
             let row = size[0] as usize * 4;
             for (to, from) in left.chunks_mut(row).zip(right.chunks(row)) {
                 to[row / 2..].copy_from_slice(&from[row / 2..]);
             }
             painter.picture(size, &left)
+        });
+        let old = old.or_else(|| {
+            let (size, data) = own.exists().then(|| load(&own.to_string_lossy()))?;
+            Some(painter.picture(size, &data))
         });
         Some(Self {
             gpu,
@@ -650,9 +661,15 @@ impl Seen {
             under: [None, None],
             changed: false,
             old,
-            keep: rect(&told["keep"]),
+            keep: rect(if told["pulls"].is_array() {
+                &told["pulls"][2]
+            } else {
+                &told["keep"]
+            }),
+            slide: told["pulls"].is_array(),
             size,
             times,
+            screens: Apart::default(),
         })
     }
 
@@ -815,7 +832,7 @@ impl Seen {
         let page = self.painter.page().expect("the page");
         let (size, mut ours) = self.read(page, 0);
         let (_, theirs) = load(&self.folder.join(format!("{since}.png")).to_string_lossy());
-        if sweep.holds() {
+        if self.slide || sweep.holds() {
             let keep = self.keep;
             for (i, (a, b)) in ours.chunks_mut(4).zip(theirs.chunks(4)).enumerate() {
                 let (x, y) = (i as u32 % size[0], i as u32 / size[0]);
@@ -831,7 +848,12 @@ impl Seen {
                 }
             }
         }
-        report(&format!("{since} the screen"), &theirs, &ours);
+        let it = report(&format!("{since} the screen"), &theirs, &ours);
+        self.screens.add(&it);
+        // (Not every one of a recording that has thirty a second.)
+        if it.most < 3 && self.times.len() > 20 {
+            return;
+        }
         save(&out(since, "ours"), size, &ours);
         let apart: Vec<u8> = theirs
             .as_chunks::<4>()
@@ -853,13 +875,51 @@ impl Seen {
     }
 }
 
-/// How far two pictures are apart, in steps of 255.
-fn report(what: &str, theirs: &[u8], ours: &[u8]) {
+/// How far pictures are apart, in steps of 255.
+#[derive(Default)]
+struct Apart {
+    pictures: usize,
+    pixels: usize,
+    most: u8,
+    sum: u64,
+    /// How many pixels are off by more than 0, 1 and 4.
+    over: [usize; 3],
+}
+
+impl Apart {
+    fn add(&mut self, it: &Self) {
+        self.pictures += it.pictures;
+        self.pixels += it.pixels;
+        self.most = self.most.max(it.most);
+        self.sum += it.sum;
+        for (all, one) in self.over.iter_mut().zip(it.over) {
+            *all += one;
+        }
+    }
+}
+
+impl std::fmt::Display for Apart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            pixels, most, sum, ..
+        } = self;
+        let [any, one, four] = self.over;
+        let mean = *sum as f64 / (*pixels).max(1) as f64;
+        write!(
+            f,
+            "at most {most}, {mean:.5} on average; {any} of {pixels} px differ, {one} by more than 1, {four} by more than 4"
+        )
+    }
+}
+
+fn report(what: &str, theirs: &[u8], ours: &[u8]) -> Apart {
+    let mut it = Apart::default();
     if theirs.len() != ours.len() || theirs.is_empty() {
         println!("    {what}: {} and {} bytes", theirs.len(), ours.len());
-        return;
+        return it;
     }
-    let (mut most, mut sum, mut over) = (0, 0_u64, [0_usize; 3]);
+    it.pictures = 1;
+    it.pixels = theirs.len() / 4;
     for (a, b) in theirs
         .as_chunks::<4>()
         .0
@@ -867,20 +927,14 @@ fn report(what: &str, theirs: &[u8], ours: &[u8]) {
         .zip(ours.as_chunks::<4>().0.iter())
     {
         let d = (0..4).map(|i| a[i].abs_diff(b[i])).max().unwrap_or(0);
-        most = most.max(d);
-        sum += u64::from(d);
-        for (count, limit) in over.iter_mut().zip([0, 1, 4]) {
+        it.most = it.most.max(d);
+        it.sum += u64::from(d);
+        for (count, limit) in it.over.iter_mut().zip([0, 1, 4]) {
             *count += usize::from(d > limit);
         }
     }
-    let all = theirs.len() / 4;
-    println!(
-        "    {what}: at most {most}, {:.5} on average; {} of {all} px differ, {} by more than 1, {} by more than 4",
-        sum as f64 / all as f64,
-        over[0],
-        over[1],
-        over[2]
-    );
+    println!("    {what}: {it}");
+    it
 }
 
 fn points(check: &mut Check, ms: f64, theirs: &[[f64; 2]], ours: &[[f64; 2]], allowed: f64) {
@@ -961,12 +1015,12 @@ fn replay(path: &str) -> Replay {
         }
         let turning = now.iter().any(|e| e[1] == "vt");
         it.frame(ms, &draws, turning);
-        if let Some(seen) = it.seen.as_mut().filter(|_| it.called) {
+        if let Some(seen) = it.seen.as_mut().filter(|_| it.called || it.slide.is_some()) {
             seen.frame(
                 &it.engine,
                 &it.sweep,
                 ms / 1000.0,
-                (ms - called).round(),
+                (ms - called).round() + 0.0,
                 &draws,
                 turning,
             );
@@ -990,6 +1044,9 @@ fn main() {
             .into_owned();
         println!("{name}");
         let it = replay(&path);
+        if let Some(seen) = &it.seen {
+            println!("  {} screens: {}", seen.screens.pictures, seen.screens);
+        }
         let mut worst: Vec<_> = it
             .check
             .worst
