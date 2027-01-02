@@ -47,12 +47,12 @@ fn inside(p: vec2f) -> f32 {
       let slope = (low.x - top.x) / (low.y - top.y);
       for (var k = 0u; k < 4u; k++) {
         let at = places[k] / 16.0;
-        if (top.y <= at.y && low.y > at.y && top.x + (at.y - top.y) * slope > at.x) { odd[k] = !odd[k]; }
+        if (top.y <= at.y && low.y > at.y && top.x + (at.y - top.y) * slope > at.x) { odd = odd != (vec4u(0u, 1u, 2u, 3u) == vec4u(k)); }
       }
     }
     a = b;
   }
-  return dot(select(vec4f(), vec4f(0.25), odd), vec4f(1.0));
+  return dot(vec4f(odd), vec4f(0.25));
 }
 
 @fragment

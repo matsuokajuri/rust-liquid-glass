@@ -65,6 +65,11 @@ fn covered(m: vec4<f32>, p: vec2<f32>, box_: vec4<f32>, round: vec4<f32>) -> f32
     let e = edge(p, box_, round);
     return clamp(0.5 - e.far / along(m, e.out), 0.0, 1.0);
 }
+// Four numbers with another one at `i`. (Direct3D's older compiler unrolls a loop that writes to a place it is given, and
+// gives up on the larger ones.)
+fn placed(all_: vec4<f32>, i: i32, one: f32) -> vec4<f32> {
+    return select(all_, vec4(one), vec4(0, 1, 2, 3) == vec4(i));
+}
 // The same for a straight line that is drawn among others: four samples a pixel then, and Skia's box is made of two
 // parts, which meet along its very edge. Both smooth it by the distance from the pixel's middle, but the outer one never
 // covers more than half, and each of the samples is in one of them.
@@ -87,7 +92,7 @@ fn by_four(m: vec4<f32>, p: vec2<f32>, box_: vec4<f32>, round: vec4<f32>) -> vec
         let a = select(at.yx, at, lies);
         let b = 0.5 * (a.y + 1.0 - a.x);
         let inside = select((edge(q, box_, round).far < 0.0), (b * b < 0.996 - a.x), (a.x > 0.0));
-        all_[i] = select(min(here, 0.5), select(here, bent, (end && (far < 1.0))), inside);
+        all_ = placed(all_, i, select(min(here, 0.5), select(here, bent, (end && (far < 1.0))), inside));
     }
     return all_;
 }
@@ -156,7 +161,7 @@ fn cut(m: vec4<f32>, px: vec2<f32>, p: vec2<f32>, box_: vec4<f32>, round: vec4<f
                 a = b;
             }
         }
-        all_[i] = inside;
+        all_ = placed(all_, i, inside);
     }
     return all_;
 }
@@ -187,7 +192,7 @@ fn outlined(m: vec4<f32>, t: vec2<f32>, px: vec2<f32>, at: u32, count: u32) -> f
         wind -= select(vec4(0), vec4(1), !from_ & to & (turn < vec4(0.0)));
         a = b;
     }
-    return dot(select(vec4(0.0), vec4(0.25), wind != vec4(0)), vec4(1.0));
+    return dot(vec4<f32>(wind != vec4(0)), vec4(0.25));
 }
 // Chrome draws the edges of paths and of lines with four samples a pixel, where Direct3D has them: their x and y.
 fn spots(m: vec4<f32>, p: vec2<f32>) -> array<vec4<f32>, 2> {
