@@ -584,11 +584,13 @@ pub struct GlassCarousel {
     glide: Glide,
     places: Places,
     shown: Vec<Shown>,
-    /// Where the slides stood, and as what, when the glass pictured what is around it on this frame: its loop may run
-    /// before the one that moves them.
-    stood: Option<Vec<(Rect, Shown)>>,
+    /// Where the slides stood, and as what, before this frame moved them, and since when that loop runs (`looks`): glass
+    /// whose loop runs first pictures them so.
+    stood: Option<(f64, Vec<(Rect, Shown)>)>,
     /// On which frame the slides began to be read after a rest (s), while they are.
     looks: Option<f64>,
+    /// The pointer has done something since the last frame.
+    handed: bool,
     /// How far ahead the glass draws them, under a finger.
     lead: f64,
     begun: bool,
@@ -691,6 +693,7 @@ impl GlassCarousel {
             shown: Vec::new(),
             stood: None,
             looks: None,
+            handed: false,
             lead: 0.0,
             begun: false,
             until: 0.0,
@@ -1998,6 +2001,7 @@ impl GlassCarousel {
 impl Component for GlassCarousel {
     fn event(&mut self, event: &Event, engine: &mut Engine) -> bool {
         let now = self.time();
+        self.handed |= !matches!(event, Event::Key { .. });
         let wanted = match *event {
             Event::Move(at) => {
                 engine.pointer(at);
@@ -2115,11 +2119,15 @@ impl Component for GlassCarousel {
             engine.scrolled(self.id, self.places.window);
         }
         let looks = |c: &Self| c.rail.queue.contains(&Job::Look);
-        self.looks = self.looks.or(Some(tick.now)).filter(|_| looks(self));
-        let stood = self
-            .looks
-            .is_some_and(|since| engine.leads(since))
-            .then(|| self.stand_now());
+        // (The pointer wakes the glass first. Turning by itself and by key, the row is the first to move, and the glass only
+        // hears of it.)
+        let first = if std::mem::take(&mut self.handed) {
+            tick.now
+        } else {
+            tick.now - 1e-6
+        };
+        self.looks = self.looks.or(Some(first)).filter(|_| looks(self));
+        let stood = self.looks.map(|since| (since, self.stand_now()));
         for job in std::mem::take(&mut self.rail.queue) {
             match job {
                 Job::Look => self.look(now),
@@ -2128,7 +2136,7 @@ impl Component for GlassCarousel {
             self.heard(now);
         }
         self.looks = self.looks.filter(|_| looks(self));
-        self.stood = stood.filter(|all| *all != self.stand_now());
+        self.stood = stood.filter(|(_, all)| *all != self.stand_now());
         self.picture();
         let dots = self.step_dots(tick);
         if self.places.small != self.small() {
@@ -2417,7 +2425,7 @@ mod tests {
         let before = c.stand_now();
         let t = run(&mut c, &mut e, t, 0.01);
         assert!(before != c.stand_now());
-        assert_eq!(c.stood, Some(before));
+        assert_eq!(c.stood.as_ref().map(|s| &s.1), Some(&before));
         // Once nothing moves any more there is nothing to tell apart.
         run(&mut c, &mut e, t, 4.0);
         assert!(c.stood.is_none() && c.looks.is_none());

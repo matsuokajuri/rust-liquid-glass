@@ -220,6 +220,9 @@ pub struct Lens {
     /// How far the middle of the canvas is from `screen`, in CSS px. A host whose width is no whole number (one as wide
     /// as its words) has a canvas as wide as `offsetWidth`, rounded, that begins where the host does.
     pub aside: [f64; 2],
+    /// How much of that is because the body reaches up over a droplet: the glass mirrors what lies around its canvas, and
+    /// that is so much higher than one whose middle is the host's.
+    pub lifted: f64,
 }
 
 pub const DESIGN_HEIGHT: f64 = 120.0;

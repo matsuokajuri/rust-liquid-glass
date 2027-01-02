@@ -216,6 +216,10 @@ pub struct Group {
     pub corner: Option<[f64; 2]>,
     /// Who sees it.
     pub sight: Sight,
+    /// The box it is laid out in, in the px of what the group is in, where it has been carried out of that. The original's
+    /// pictures for glass leave out a box that lies outside them without a look at what is in it (`drawDom` in
+    /// dom-snapshot.ts).
+    pub housed: Option<Rect>,
     /// By how much its `translate` has carried it. What is in it says where it is now: a browser puts that on whole px where
     /// it is laid out, and moves it from there. (For things that say where they are laid out: `stands`.)
     pub moved: [f64; 2],
@@ -224,23 +228,28 @@ pub struct Group {
     pub loose: bool,
 }
 
-/// Who sees a group.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Who sees a group: for a thing that a frame loop of its own moves, which began to run at this time (s) and has not stopped
+/// since. A browser runs what waits for a frame in the order in which it was asked for, and a loop asks for its next frame
+/// in this one. So as long as the loop of the glass began before that, or with it, the pictures that glass takes show the
+/// thing where it was on the frame before: it is then painted twice, as it was and as it is now.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Sight {
     #[default]
     All,
-    /// The page alone.
-    Page,
-    /// The pictures alone that glass takes of what is behind it and around it. (In the original the glass and what moves
-    /// a thing each have a frame loop of their own, and where that of the glass runs first, its pictures show the thing
-    /// where it was on the frame before: such a thing is painted twice.)
-    Pictures,
+    /// As it was: only for such pictures.
+    Was(f64),
+    /// As it is now: for the page, and for pictures taken after it was moved.
+    Now(f64),
 }
 
 impl Sight {
-    /// Whether the page, or else a picture, goes without it.
-    pub(crate) fn hides(self, page: bool) -> bool {
-        self == if page { Self::Pictures } else { Self::Page }
+    /// Whether the page, or else a picture that glass takes, goes without it: the loop of the glass began at `began`.
+    pub(crate) fn hides(self, page: bool, began: f64) -> bool {
+        match self {
+            Self::All => false,
+            Self::Was(since) => page || began > since,
+            Self::Now(since) => !page && began <= since,
+        }
     }
 }
 
@@ -264,6 +273,7 @@ impl Default for Group {
             alone: false,
             corner: None,
             sight: Sight::All,
+            housed: None,
             moved: [0.0; 2],
             loose: false,
         }
@@ -526,5 +536,18 @@ mod tests {
             assert!(on(left, round, from) && on(left, round, to));
             assert!(!on(left, round, from - 0.1) && !on(left, round, to + 0.1));
         }
+    }
+
+    /// Of a thing painted twice, the page and a picture each see one.
+    #[test]
+    fn a_picture_sees_what_moved_as_its_own_loop_found_it() {
+        let (was, now) = (Sight::Was(2.0), Sight::Now(2.0));
+        for began in [1.0, 2.0, 3.0] {
+            assert!(was.hides(true, began) && !now.hides(true, began));
+            assert!(was.hides(false, began) != now.hides(false, began));
+            assert!(!Sight::All.hides(true, began) && !Sight::All.hides(false, began));
+        }
+        // The loop of the glass began first, or on the same frame: it has not seen the thing move.
+        assert!(!was.hides(false, 1.0) && !was.hides(false, 2.0) && was.hides(false, 3.0));
     }
 }

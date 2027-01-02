@@ -261,19 +261,27 @@ struct Canvas {
     laid: Laid,
 }
 
-/// How large a canvas is, and where in it the middle of its host is, in the page's CSS px.
+/// How large a canvas is, and where it begins as seen from its host's corner, in the page's CSS px.
 #[derive(Clone, Copy, Default)]
 struct Laid {
     size: [f64; 2],
-    middle: [f64; 2],
+    from: [f64; 2],
 }
 
 impl Laid {
     fn of(m: &Lens) -> Self {
         Self {
             size: [m.width, m.height],
-            middle: [m.cx + m.aside[0], m.cy + m.aside[1]],
+            from: [m.left, m.top],
         }
+    }
+    /// Where in it the middle of the host is that `m` has now. (One that is still as it was, while its host has another
+    /// size already, has gone with the host's corner.)
+    fn middle(&self, m: &Lens) -> [f64; 2] {
+        [
+            m.cx + m.aside[0] + m.left - self.from[0],
+            m.cy + m.aside[1] + m.top - self.from[1],
+        ]
     }
 }
 
@@ -316,6 +324,10 @@ pub struct Painter {
     buffers: [Option<wgpu::Buffer>; 3],
     count: u64,
     moved: bool,
+    /// The glass asks for the next frame: something moves, a rim goes over to what it mirrors now, or glass waits for its turn.
+    goes: bool,
+    /// The frame on which it began to, after a rest (s).
+    began: f64,
     /// Glass with room in its picture of the page takes one of its own in its turn.
     turns: Turns,
     scrolling: Scrolling,
@@ -628,7 +640,7 @@ impl Walk<'_> {
         if self.page_to.is_none() {
             return stands(m, laid);
         }
-        let ([w, h], [x, y]) = (laid.size, laid.middle.map(|v| v * m.scale));
+        let ([w, h], [x, y]) = (laid.size, laid.middle(m).map(|v| v * m.scale));
         Rect::new(m.screen[0] - x, m.screen[1] - y, w * m.scale, h * m.scale)
     }
 }
@@ -766,9 +778,10 @@ fn stands_alone(g: &Group, page: bool) -> bool {
 /// Where a glass's canvas is on the page, in the page's CSS px.
 fn stands(m: &Lens, laid: Laid) -> Rect {
     let [x, y] = [m.scale * m.stretched[0], m.scale * m.stretched[1]];
+    let middle = laid.middle(m);
     Rect::new(
-        m.screen[0] - laid.middle[0] * x,
-        m.screen[1] - laid.middle[1] * y,
+        m.screen[0] - middle[0] * x,
+        m.screen[1] - middle[1] * y,
         laid.size[0] * x,
         laid.size[1] * y,
     )
@@ -799,6 +812,8 @@ impl Painter {
             buffers: [None, None, None],
             count: 0,
             moved: false,
+            goes: false,
+            began: f64::NEG_INFINITY,
             turns: Turns::default(),
             scrolling: Scrolling::default(),
             seen: Default::default(),
@@ -963,6 +978,9 @@ impl Painter {
     fn glasses(&mut self, f: &Frame<'_>) -> bool {
         let busy = moves(f) || self.moved;
         self.moved = moves(f);
+        if !std::mem::replace(&mut self.goes, moves(f)) {
+            self.began = f.now;
+        }
         self.shut.retain(|id, _| f.engine.views.contains_key(id));
         self.glass.retain(|id, c| {
             let view = f.engine.views.get(id);
@@ -1004,7 +1022,9 @@ impl Painter {
             }
             (a.busy, a.due, a.at) = (false, true, f64::NEG_INFINITY);
             again |= drawn;
+            self.goes |= drawn;
         }
+        self.goes |= !self.scrolling.told.is_empty();
         again
     }
 
@@ -1349,6 +1369,7 @@ impl Painter {
             let (fading, waits) = self.mirror(id, m, reach, &mut c, f, [busy, asked, hushed]);
             stale |= fading;
             again |= waits;
+            self.goes |= fading;
             if let Some(a) = &c.around {
                 let unit = m.unit;
                 let wide = a.size.map(|v| f64::from(v) / AROUND_SCALE / unit);
@@ -1475,7 +1496,7 @@ impl Painter {
         if std::mem::replace(&mut a.fill, m.surface) != m.surface {
             a.due = true;
         }
-        let origin = [m.screen[0] - m.cx, m.screen[1] - m.cy];
+        let origin = [m.screen[0] - m.cx, m.screen[1] - m.cy - m.lifted];
         let k = AROUND_SCALE;
         let to = Matrix([
             k,
@@ -1765,7 +1786,7 @@ impl Painter {
                         continue;
                     }
                     // (Where an edge of it is one of the clip it is in, the two smooth that once.)
-                    let once = w.page && *corners == [0.0; 4] && matches!(paint, Paint::Flat(_));
+                    let once = *corners == [0.0; 4] && matches!(paint, Paint::Flat(_));
                     let of = match place.left.filter(|_| once) {
                         Some(left) => past(&of, &left, 2.0 / grown(&place.matrix).max(1e-6)),
                         None => of,
@@ -2142,7 +2163,13 @@ impl Painter {
         if icon.is_some() {
             self.owner.1 += 1;
         }
-        if g.sight.hides(w.page) || g.opacity * place.opacity < if w.page { 1e-4 } else { 0.01 } {
+        if g.sight.hides(w.page, self.began)
+            || g.opacity * place.opacity < if w.page { 1e-4 } else { 0.01 }
+        {
+            return;
+        }
+        let house = g.housed.filter(|_| !w.page);
+        if house.is_some_and(|r| empty(meet(around(&place.matrix, &r), place.room))) {
             return;
         }
         let mut matrix = place.matrix;
@@ -2297,7 +2324,7 @@ impl Painter {
             room: inner.room(),
             smooth: false,
             mixed: false,
-            left: None,
+            left: clipped.left.filter(|_| round),
         };
         self.walk(inside, w, at, &mut inner);
         self.flush(&mut inner, true);
@@ -2757,7 +2784,7 @@ impl Painter {
                 Item::Open(g) => {
                     let end = end_of(items, i, true);
                     let inner = matrix.then(&w.put(g)).then(&g.matrix);
-                    let found = (!g.sight.hides(w.page))
+                    let found = (!g.sight.hides(w.page, self.began))
                         .then_some(&items[i..end])
                         .and_then(|it| self.extent(it, &inner, w));
                     i = end + 1;

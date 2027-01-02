@@ -680,12 +680,8 @@ fn play(path: &str, show: usize) -> [usize; 6] {
             _ => start - held - back * 11.0,
         };
         let moving = step(&mut c, &mut engine, ms);
-        // (One whose controls are still to rise has pictured what is around them already, from where they rest.)
-        let seen = if comes.is_some() {
-            !engine.still && i == 2
-        } else {
-            i < 120
-        };
+        // (One that arrives has not been drawn yet.)
+        let seen = comes.is_none() && i < 120;
         if let Some(s) = shots.as_mut().filter(|_| seen) {
             s.frame(scene(&c, &engine), &engine, ms / 1e3, moving, None);
         }

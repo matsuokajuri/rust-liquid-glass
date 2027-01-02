@@ -157,15 +157,16 @@ impl GlassCarousel {
                         corner: Some([at.x - gone[0], at.y - gone[1]]),
                         layer: Some([0.0; 2]),
                         sight,
+                        housed: (shown.slid != 0.0).then_some(at),
                         ..Group::default()
                     };
                     s.group(how, |s| (slide.paint)(size, s));
                 }
             };
             let now = self.stand_now();
-            if let Some(stood) = &self.stood {
-                put(stood, Sight::Pictures, s);
-                put(&now, Sight::Page, s);
+            if let Some((since, stood)) = &self.stood {
+                put(stood, Sight::Was(*since), s);
+                put(&now, Sight::Now(*since), s);
             } else {
                 put(&now, Sight::All, s);
             }

@@ -292,8 +292,6 @@ pub struct Engine {
     pub last: Option<f64>,
     /// The last frame's time, also where all has been still since.
     rested: Option<f64>,
-    /// The frame on which it began to run after it had last come to rest.
-    began: f64,
     /// Nothing of the last frame moved: the next one is only asked for because a colour still changes or a timer runs,
     /// which in the original are the browser's affair and not its engine's.
     pub waits: bool,
@@ -599,9 +597,6 @@ impl Engine {
             .last
             .or(rested)
             .map_or(1.0 / 60.0, |last| since(last).min(1.0 / 30.0));
-        if self.last.is_none() && rested.is_none() {
-            self.began = now;
-        }
         self.rested = Some(now);
         self.last = Some(now);
         self.clock = now;
@@ -726,12 +721,6 @@ impl Engine {
         }
         self.waits = waiting && !running;
         running || waiting
-    }
-
-    /// Whether its frame comes before that of a loop which began to run at `began` (s) and has not stopped since. (A browser
-    /// runs what waits for a frame in the order in which it was asked for, and a loop asks for its next frame in this one.)
-    pub(crate) fn leads(&self, began: f64) -> bool {
-        self.began <= began
     }
 
     /// The shape of a control and its surface now. Called again when their place changes.
