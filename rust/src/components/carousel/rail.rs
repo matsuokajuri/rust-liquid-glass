@@ -1,7 +1,9 @@
 //! What moves the slides: the scroller that UI SDK's Carousel (`@ui-sdk/core`) is for GlassCarousel.
 //!
 //! The kit does not hold this code, only what it does: the numbers and the order of things here are read from the
-//! package as the website ships it. A row is a scroll offset in whole scroll steps, plus how far its content is
+//! package as the website ships it. So this file is a changed copy of its carousel code: rewritten in Rust from
+//! `@ui-sdk/core` 0.1.0-beta.13 (Copyright 2026 Vercel, Inc., Apache-2.0: see `LICENSE-APACHE`),
+//! and without what GlassCarousel does not use. A row is a scroll offset in whole scroll steps, plus how far its content is
 //! pulled past an end. A drag goes through a small state machine (idle, pending, dragging, settling), a release is
 //! thrown to a slide on a spring, and every change of page, whoever asks for it, ends in the same [`Rail::aim`].
 //!

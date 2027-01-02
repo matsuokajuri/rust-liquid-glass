@@ -5,7 +5,8 @@
 //! swiped away, closed from its corner, or leaves by itself.
 //!
 //! The queue and its timers, the measures of the stack and the swipe are UI SDK's in the original
-//! (`@ui-sdk/core/toast`, MIT); they are worked out here as it does, so that the same input gives the same stack.
+//! (its `toast`); they are worked out here as it does, so that the same input gives the same stack. Those parts are
+//! rewritten in Rust from `@ui-sdk/core` 0.1.0-beta.13 (Copyright 2026 Vercel, Inc., Apache-2.0: see `LICENSE-APACHE`).
 //!
 //! [`Toaster::show`] puts a toast on, [`Toaster::update`] changes one (a promise: show it as [`Kind::Loading`],
 //! then update it to what it came to), and [`Toaster::said`] tells what was pressed and what has gone.

@@ -69,3 +69,14 @@ The original says in its source what it owes to others. The same goes for this p
 ## Licence
 
 MIT, as the original. See [LICENSE](LICENSE); the frosted material carries the notices quoted in `src/surface.rs`.
+
+Part of the behaviour comes from `@ui-sdk/core` 0.1.0-beta.13 ([vercel-labs/ui](https://github.com/vercel-labs/ui), Copyright 2026 Vercel, Inc.), which is under the Apache License 2.0: see [LICENSE-APACHE](LICENSE-APACHE). These files come from it and were changed: its TypeScript was rewritten in Rust, and what the components here do not need was left out.
+
+* `src/components/carousel/rail.rs`: how the carousel is dragged, flung and snaps
+* `src/components/toast.rs`: the queue, the timers, the measures of the stack and the swipe
+* `src/components/date_reel.rs`: the value of the date and time input
+* `src/place.rs`: where an open surface is placed
+* `src/steps.rs`: the steps of a slider's value
+* `src/text.rs`: finding an item by what is typed
+
+The menus, Select, Popover and Search (`src/popup.rs` and `menu.rs`, `opener.rs`, `popover.rs`, `rows.rs`, `search.rs`, `select.rs` in `src/components/`) also follow it in what the pointer and the keys do.

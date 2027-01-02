@@ -1,6 +1,7 @@
 //! Where a surface that opens lies against its control: the sides, the alignment, and what happens when
-//! there is no room. The kit leaves this to UI SDK (MIT): its placement of an anchored box, and the CSS
-//! anchor positioning it writes where the browser has it.
+//! there is no room. The kit leaves this to UI SDK: its placement of an anchored box, and the CSS
+//! anchor positioning it writes where the browser has it. Rewritten in Rust from
+//! `@ui-sdk/core` 0.1.0-beta.13 (Copyright 2026 Vercel, Inc., Apache-2.0: see `LICENSE-APACHE`).
 
 use crate::scene::Rect;
 

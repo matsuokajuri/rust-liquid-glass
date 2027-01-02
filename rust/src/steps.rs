@@ -1,6 +1,7 @@
 //! The steps of a slider's value: how a place becomes a value and what a key adds to it. The kit
-//! takes this from UI SDK (`@ui-sdk/core/number`, MIT); the sums are its own, so that the same
-//! press and the same keys give the same numbers.
+//! takes this from UI SDK; the sums are its own, so that the same press and the same keys give the same numbers.
+//! Rewritten in Rust from the number code of `@ui-sdk/core` 0.1.0-beta.13 (Copyright 2026 Vercel, Inc., Apache-2.0: see
+//! `LICENSE-APACHE`).
 
 /// The range of a slider: its ends and its step, and what a large step is (Shift, Page Up, Page Down).
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -1,6 +1,7 @@
 //! Finding text by what was typed, as the original leaves it to UI SDK (its `fold`, `matches` and type-ahead): letters
 //! count as the same whatever their case and their accents, and letters typed one after the other look for what begins
-//! with them.
+//! with them. Rewritten in Rust from `@ui-sdk/core` 0.1.0-beta.13 (Copyright 2026 Vercel, Inc., Apache-2.0: see
+//! `LICENSE-APACHE`).
 
 /// The letters a browser takes for a plain one when it searches (`Intl.Collator`, sensitivity `base`): Latin, Greek
 /// and Cyrillic.

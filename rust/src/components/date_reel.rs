@@ -3,7 +3,8 @@
 //! The band is not glass: a flat fill, no engine, no picture of the page. Above it a sharp copy of the reels
 //! shows what the band holds. Every reel is a segment of UI SDK's Date Input (Time Input with [`Mode::Time`]): the
 //! arrow keys, typed digits, AM and PM, min and max and what cannot be chosen are that input's, and the reels turn
-//! to whatever value it has. The value is an ISO string (`2026-12-10T09:00`, `2026-12-10` or `09:00`).
+//! to whatever value it has. The value is an ISO string (`2026-12-10T09:00`, `2026-12-10` or `09:00`). That part is
+//! rewritten in Rust from `@ui-sdk/core` 0.1.0-beta.13 (Copyright 2026 Vercel, Inc., Apache-2.0: see `LICENSE-APACHE`).
 //!
 //! The motion was measured by the original frame by frame on Arc UI's Date reel: its drum (20° a row, a radius of
 //! 3.36 rows, a perspective four radii away, opacity cos^1.5), its drag, its flick (friction of e^-3t that lands on
