@@ -717,15 +717,9 @@ impl Component for GlassTabs {
             let pill = |r: &Rect| r.w.min(r.h) / 2.0;
             let all = self.option_rects();
             if let Some(r) = self.focus.filter(|f| f.1).and_then(|f| all.get(f.0)) {
-                s.items.push(Item::Shadow {
-                    of: of(r),
-                    corners: [pill(r); 4],
-                    by: [0.0; 2],
-                    blur: 0.0,
-                    spread: 2.0,
-                    color: RING,
-                    inset: false,
-                });
+                // (The ring is the option's, which has no ground: the highlight is a box of its own in it. By itself here, or the
+                // painter takes the highlight for the ground, and the page does not show between the two.)
+                s.within(Owner::Skip, |s| s.ring(of(r), pill(r), 2.0, RING));
             }
             let chosen = self.value.and_then(|i| all.get(i));
             let options = |s: &mut Scene, share: f64, ink: &dyn Fn(usize) -> f64| {
@@ -823,6 +817,20 @@ mod tests {
         assert_eq!(t.value(), Some(0));
         key(&mut t, &mut e, Key::Left);
         assert_eq!(t.value(), Some(2));
+    }
+
+    /// The highlight is not the ground of the option that has the ring: something lies between the two in the list.
+    #[test]
+    fn the_ring_stands_by_itself() {
+        let (mut t, e) = tabs(&[]);
+        t.focus(true, true);
+        let mut s = Scene::default();
+        t.paint(&e, &mut s);
+        let at = s
+            .items
+            .iter()
+            .position(|i| matches!(i, Item::Shadow { .. }));
+        assert!(matches!(s.items[at.unwrap() + 1], Item::Leave));
     }
 
     /// The owner keeps its value: the focus goes on, the choice does not.
