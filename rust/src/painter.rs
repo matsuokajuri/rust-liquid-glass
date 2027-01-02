@@ -2151,10 +2151,17 @@ impl Painter {
         }
         // What lies behind its box is blurred on its own, and the group put over that: both then go on the page as one.
         if let Some((r, corners, blur)) = g.backdrop.as_ref().filter(|_| w.page) {
-            let r = w.snapped(r);
             // (Chrome begins that on a whole device px, wherever its box does.)
-            let all = around(&matrix, &r);
+            let mut at = w.snapped(r);
+            let all = around(&matrix, &at);
             let [x, y] = [all[0], all[1]].map(|v| (v + 1e-3).floor() - v);
+            // (Where nothing scales it, it ends on one too: it is as large as the box is laid out, and the box may be
+            // painted larger than that.)
+            let dpr = w.f.dpr;
+            if matrix.0[..4] == [dpr, 0.0, 0.0, dpr] {
+                (at.w, at.h) = ((r.w * dpr).round() / dpr, (r.h * dpr).round() / dpr);
+            }
+            let r = at;
             let matrix = Matrix::shift(x, y).then(&matrix);
             let under = Place {
                 matrix,
