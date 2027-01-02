@@ -146,6 +146,10 @@ pub trait Sheet {
     fn open(&self) -> Option<usize> {
         None
     }
+    /// Whether it is painted over the tabs: something of it covers the whole window.
+    fn over(&self) -> bool {
+        self.open().is_some()
+    }
     /// The app's own part, before every frame: what was chosen, pressed or typed is answered here. True while it waits
     /// for something that time brings.
     fn live(&mut self, _now: f64, _engine: &mut Engine) -> bool {
@@ -285,7 +289,7 @@ impl Book {
         let waits = self.tabs.waits() || self.sheet.parts().iter().any(|p| p.waits());
         let mut scene = Scene::default();
         self.scenery(&mut scene, window);
-        let over = self.sheet.open().is_some();
+        let over = self.sheet.over();
         if over {
             self.tabs.paint(&self.engine, &mut scene);
         }
