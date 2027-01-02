@@ -232,12 +232,13 @@ impl Opener {
 
     /// The surface while it is on the page: from its opening until it is back in the control.
     pub fn show(&self, engine: &mut Engine, panel: Panel) {
+        let now = engine.clock;
         let Some((p, _)) = engine.popups.get_mut(&self.trigger) else {
             return;
         };
         // (One that never leaves the page is hidden at once where nothing may move.)
         let hidden = self.stays && engine.still;
-        if !self.open && (p.gone || p.panel.is_none() || hidden) {
+        if !self.open && (p.gone || p.panel.is_none() || hidden || p.let_go(now)) {
             p.panel = None;
             // (The next one is a new surface: it starts without this one's light.)
             if let Some(v) = engine.views.get_mut(&self.panel) {

@@ -940,6 +940,12 @@ impl Popup {
         }
     }
 
+    /// Only what still changed in the surface held it on the page, and that has ended since the last frame: a browser says
+    /// so before this one is drawn.
+    pub(crate) fn let_go(&self, now: f64) -> bool {
+        !self.gone && !self.wanted && self.leaving >= LEAVING && self.busy <= now
+    }
+
     /// The letters of its label are on their way back, or the surface is still to leave, which needs frames though nothing
     /// of the glass moves any more.
     pub fn waits(&self) -> bool {
@@ -1885,6 +1891,9 @@ mod tests {
             !p.gone
         });
         assert_eq!(frames.count(), 5);
+        // Its component sees to it on the very frame on which that has ended.
+        p.gone = false;
+        assert!(!p.let_go(0.05) && p.let_go(0.06));
         // By key, without reduced motion, it does not wait.
         (p.wanted, p.by_key) = (true, true);
         p.step(0.01, false, false);
