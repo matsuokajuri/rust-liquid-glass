@@ -7,6 +7,7 @@
 //!
 //! Times in here are in milliseconds and speeds in px per millisecond, as they are there.
 
+use crate::components::sweep::model::bezier;
 use std::f64::consts::PI;
 
 /// A spring to a slide: its response in ms, its damping, and that of a fast throw.
@@ -353,6 +354,8 @@ pub struct Rail {
     by_touch: bool,
     rolling: bool,
     rested: bool,
+    /// The browser's own way to a slide after a wheel: from, to, when it began, how long it takes.
+    coming: Option<[f64; 4]>,
     /// How far the last slide's face is shown past the slide's own end, as it was last drawn.
     pub past: f64,
 }
@@ -391,6 +394,7 @@ impl Rail {
             by_touch: false,
             rolling: false,
             rested: false,
+            coming: None,
             past: 0.0,
         }
     }
@@ -604,7 +608,7 @@ impl Rail {
             let first = self.first();
             self.rotate(None, false);
             // (A row that rests at a slide is kept there by the browser when its slides take turns.)
-            if first != self.first() && self.snapping {
+            if first != self.first() && self.snapping && !self.rules.drag_free {
                 let at = self.pages.get(self.page - 1).map_or(self.scroll, |p| p.at);
                 self.scroll = (at.clamp(0.0, self.most) / self.grain).round() * self.grain;
                 self.note();
@@ -983,12 +987,7 @@ impl Rail {
         let speed = if lost { 0.0 } else { self.track.speed(now) };
         match self.phase {
             Phase::Pending { .. } => self.phase = Phase::Idle,
-            Phase::Dragging {
-                anchor,
-                anchored,
-                last,
-            } if self.rules.drag_free => {
-                let _ = (anchor, anchored, last);
+            Phase::Dragging { .. } if self.rules.drag_free => {
                 let to = (self.extent + coast(-speed, RATE_FREE)).clamp(0.0, self.most);
                 let target = Self::nearest(&self.places(), to);
                 let from = self.extent;
@@ -1121,6 +1120,51 @@ impl Rail {
         self.rolling = true;
         self.scroll = (to.clamp(0.0, self.most) / self.grain).round() * self.grain;
         self.note();
+    }
+
+    /// A wheel turns over the row: it is there at once, and what snaps goes on from there to the nearest slide. (Measured:
+    /// a browser without smooth scrolling. One that has it also takes some time over the first part.)
+    pub fn wheeled(&mut self, by: f64, now: f64) {
+        self.rolled(self.scroll + by);
+        if !self.rolling {
+            return;
+        }
+        let all: Vec<f64> = self.pages.iter().map(|p| p.at).collect();
+        let to = match all.get(Self::nearest(&all, self.scroll)) {
+            Some(to) if self.snapping && !self.rules.drag_free => to.clamp(0.0, self.most),
+            _ => self.scroll,
+        };
+        // (Chromium's `ScrollOffsetAnimationCurve`, its inverse delta: 200 ms up to 120 px, 100 from 480 on.)
+        let takes = (14.0 - (to - self.scroll).abs() / 60.0).clamp(6.0, 12.0) * 1e3 / 60.0;
+        let takes = if to == self.scroll { 0.0 } else { takes };
+        self.coming = Some([self.scroll, to, now, takes]);
+    }
+
+    /// Where the browser has it by now.
+    pub fn come(&mut self, now: f64) {
+        let Some([from, to, start, takes]) = self.coming else {
+            return;
+        };
+        if self.spring.is_some() || self.dragging || !self.rolling {
+            self.coming = None;
+            return;
+        }
+        let over = now - start >= takes;
+        let t = if over {
+            1.0
+        } else {
+            bezier([0.42, 0.0, 0.58, 1.0], (now - start) / takes)
+        };
+        self.rolled(from + (to - from) * t);
+        if over {
+            self.coming = None;
+            self.rolled_out(now);
+        }
+    }
+
+    /// Whether the browser still moves it.
+    pub fn is_coming(&self) -> bool {
+        self.coming.is_some()
     }
 
     /// That scrolling has come to rest.

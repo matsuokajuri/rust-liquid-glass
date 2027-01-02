@@ -41,13 +41,14 @@ fn edge(p: vec2<f32>, box_: vec4<f32>, round: vec4<f32>) -> Edge {
     let r = array(round.x, round.y, round.z, round.w);
     let c = array(r[0] - lo, r[1] - vec2(hi.x, lo.y), r[2] - hi, r[3] - vec2(lo.x, hi.y));
     let s = array(vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
+    let near = min(lo, hi);
     for (var i = 0; i < 4; i++) {
         if all(c[i] > vec2(0.0)) {
             let l = length(c[i]);
-            return Edge(l - r[i], s[i] * c[i] / max(l, 1e-6));
+            // (A corner that is as large as the box may be nearer to the side across from it.)
+            if l - r[i] >= -min(near.x, near.y) { return Edge(l - r[i], s[i] * c[i] / max(l, 1e-6)); }
         }
     }
-    let near = min(lo, hi);
     let way = select(vec2(-1.0), vec2(1.0), lo > hi);
     if near.x < near.y { return Edge(-near.x, vec2(way.x, 0.0)); }
     return Edge(-near.y, vec2(0.0, way.y));
@@ -295,10 +296,12 @@ fn turned(angle: f32) -> vec2<f32> {
 fn fine(p: vec2<f32>) -> vec2<f32> {
     return round(p * 256.0) / 256.0;
 }
-// Which of the samples are on the inside of an edge that goes round clockwise, as seen with y downwards.
+// Which of the samples are on the inside of an edge that goes round clockwise, as seen with y downwards. One that lies
+// right on it is inside only of what is below it or to the right of it, as a GPU has it (the top-left rule).
 fn within(s: array<vec4<f32>, 2>, a: vec2<f32>, b: vec2<f32>) -> vec4<bool> {
     let e = b - a;
-    return e.x * (s[1] - a.y) - e.y * (s[0] - a.x) >= vec4(0.0);
+    let side = e.x * (s[1] - a.y) - e.y * (s[0] - a.x);
+    return select(side > vec4(0.0), side >= vec4(0.0), vec4(e.y < 0.0 || (e.y == 0.0 && e.x > 0.0)));
 }
 
 fn three(s: array<vec4<f32>, 2>, a: vec2<f32>, b: vec2<f32>, c: vec2<f32>) -> vec4<bool> {
@@ -327,10 +330,12 @@ fn loosely(m: vec4<f32>, p: vec2<f32>, box_: vec4<f32>, round: vec4<f32>) -> f32
 }
 
 // What the clips and masks around a shape leave of it. Each is four vec4: matrix; shift, kind, the next one; box;
-// corners; kind -1 is a `clip-path`. A path (1) has where its points stand and how many in place of the box. A mask (2) has the numbers of its
+// corners; kind -1 is a `clip-path`, and from -2 down a canvas's `clip()`, its corners in so many chords as it is below that. A path (1) has where its points stand and how many in place of the box. A mask (2) has the numbers of its
 // paint in place of the corners, and a fifth: the kind of paint, where its stops stand, how many.
-fn clipped(first: f32, px: vec2<f32>) -> f32 {
+fn clipped(first: f32, px: vec2<f32>, four: bool) -> f32 {
     var left = 1.0;
+    // (A canvas clipped twice paints the samples that both let through.)
+    var kept = vec4(1.0);
     var next = first;
     for (var i = 0; i < 16 && next > 0.0; i++) {
         let at = u32(next);
@@ -341,8 +346,24 @@ fn clipped(first: f32, px: vec2<f32>) -> f32 {
             let more = d[at + 4u];
             left *= covered(m, p, d[at + 2u], vec4(0.0)) * painted(more.x, p, d[at + 2u], d[at + 3u], u32(more.y), u32(more.z)).a;
         } else if t.z > 0.5 { left *= outlined(m, t.xy, px, u32(d[at + 2u].x), u32(d[at + 2u].y)); }
+        else if four && t.z < 0.5 { left *= 1.0; }
+        else if t.z < -1.5 { kept *= cut(m, px, p, d[at + 2u], d[at + 3u], -2.0 - t.z); }
         else if t.z < -0.5 { left *= loosely(m, p, d[at + 2u], d[at + 3u]); }
         else { left *= covered(m, p, d[at + 2u], d[at + 3u]); }
+        next = t.w;
+    }
+    return left * dot(kept, vec4(0.25));
+}
+
+// Which samples the boxes that a canvas is clipped to let through.
+fn let_through(first: f32, px: vec2<f32>) -> vec4<f32> {
+    var left = vec4(1.0);
+    var next = first;
+    for (var i = 0; i < 16 && next > 0.0; i++) {
+        let at = u32(next);
+        let m = d[at];
+        let t = d[at + 1u];
+        if t.z < 0.5 { left *= cut(m, px, own(m, t.xy, px), d[at + 2u], d[at + 3u], max(-2.0 - t.z, 0.0)); }
         next = t.w;
     }
     return left;
@@ -416,6 +437,27 @@ fn blurred(p: vec2<f32>, box_: vec4<f32>, round: vec4<f32>, sigma: f32) -> f32 {
 
 @fragment
 fn fs(q: Quad) -> @location(0) vec4<f32> {
+    return shown(q, false);
+}
+
+// The same on a canvas that has four samples of its own: what lies on what is then told apart in every one of them.
+struct Four {
+    @location(0) color: vec4<f32>,
+    @builtin(sample_mask) mask: u32,
+}
+@fragment
+fn fs_four(q: Quad) -> Four {
+    let m = drawn[q.at];
+    let t = drawn[q.at + 1u];
+    let px = q.place.xy + drawn[q.at + 7u].zw;
+    var all_ = let_through(t.w, px);
+    let chords = drawn[q.at + 5u].x;
+    if t.z < 0.5 && chords >= 0.0 { all_ *= cut(m, px, own(m, t.xy, px), drawn[q.at + 2u], drawn[q.at + 3u], chords); }
+    return Four(shown(q, true), u32(dot(all_, vec4(1.0, 2.0, 4.0, 8.0)) + 0.5));
+}
+
+// `four`: the samples of boxes, and of the clips they are in, are cut out by `fs_four`.
+fn shown(q: Quad, four: bool) -> vec4<f32> {
     let m = drawn[q.at];
     let t = drawn[q.at + 1u];
     let box_ = drawn[q.at + 2u];
@@ -425,7 +467,7 @@ fn fs(q: Quad) -> @location(0) vec4<f32> {
     let extra = drawn[q.at + 7u];
     let px = q.place.xy + extra.zw;
     let p = own(m, t.xy, px);
-    let keep = clipped(t.w, px);
+    let keep = clipped(t.w, px, four);
     if keep <= 0.0 { return vec4(0.0); }
     let kind = u32(t.z);
     switch kind {
@@ -434,7 +476,8 @@ fn fs(q: Quad) -> @location(0) vec4<f32> {
         // box, corners and colour), and the two are blended sample by sample before the pixel is made of them.
         case 0u: {
             var here: f32;
-            if more.x > 0.0 {
+            if four && more.x >= 0.0 { here = 1.0;
+            } else if more.x > 0.0 {
                 let lower = cut(m, px, p, box_, round, more.x);
                 here = dot(lower, vec4(0.25));
                 if more.y > 0.0 {

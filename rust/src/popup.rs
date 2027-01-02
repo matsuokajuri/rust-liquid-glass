@@ -1521,6 +1521,7 @@ impl Popup {
             scale: 1.0,
             stretched: [1.0; 2],
             aside: [0.0; 2],
+            lifted: 0.0,
             face,
         }
     }

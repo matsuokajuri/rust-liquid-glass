@@ -13,6 +13,7 @@ mod rail;
 use std::rc::Rc;
 use std::time::Instant;
 
+pub use super::button::{Colors, Glass};
 use super::{Component, Event, Key, Tick};
 use crate::css::{EASE, Ease, Transition, played};
 use crate::engine::{Engine, Id, View};
@@ -54,6 +55,9 @@ const PART: f64 = 0.15;
 const ICON: [f64; 4] = [0.7, 0.99, 0.4, 7.0];
 /// How long after the body's end goes back a droplet comes out (`BUD.wait`).
 const BUD_WAIT: f64 = 0.117;
+/// Once they have arrived their glass is told to read the page again, twice, this far apart (ms): each pictured it while
+/// the other was unseen or on its way.
+const TELLS: (f64, u8) = (240.0, 2);
 /// The most of the controls that must be on the screen for them to arrive.
 const SEEN: f64 = 0.6;
 /// With reduced motion they only fade in, over the first of these, and are there after the second.
@@ -90,15 +94,6 @@ pub struct Slide {
 pub struct Fade {
     pub edge: Length,
     pub blur: f64,
-}
-
-/// The glass of a control.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Disc {
-    /// Clear glass: how much tint covers the page behind it (0 to 1).
-    pub tint: Option<f64>,
-    /// `material="tinted"`: painted in this colour, and what it shows in this one.
-    pub paint: Option<(Rgb, Rgba)>,
 }
 
 /// A control, and where the keyboard's focus can be.
@@ -161,9 +156,13 @@ pub struct Options {
     /// itself. (`SOFT.on`, off in the original too.)
     pub soft: bool,
     pub controls: Controls,
-    pub play: Disc,
-    pub dots: Disc,
-    pub steps: Disc,
+    /// The glass of each control.
+    pub play: Glass,
+    pub dots: Glass,
+    pub previous: Glass,
+    pub next: Glass,
+    /// What all around it is made of (`GlassSurfaceProvider`). None: the buttons are `hybrid`, the pill is `liquid`.
+    pub surface: Option<Surface>,
     /// What previous and next show in place of their arrows.
     pub icons: [Option<Words>; 2],
     /// The ring round the slides' window while the keyboard is on it: the page's own (`:focus-visible`), not the kit's.
@@ -189,9 +188,11 @@ impl Options {
             bend: None,
             soft: false,
             controls: Controls::default(),
-            play: Disc::default(),
-            dots: Disc::default(),
-            steps: Disc::default(),
+            play: Glass::default(),
+            dots: Glass::default(),
+            previous: Glass::default(),
+            next: Glass::default(),
+            surface: None,
             icons: [None, None],
             ring: RING,
         }
@@ -262,13 +263,15 @@ struct Sizes {
     gap: f64,
     pill: f64,
     dot: f64,
+    /// Round the pill.
+    border: f64,
     small: bool,
 }
 
 impl Sizes {
     /// `small`: at 32 px. `short`: little room. (Where a row is both, the styles of the small size stand later in the
     /// sheet and win; in a column those of the little room do.)
-    fn of(small: bool, short: bool, vertical: bool) -> Self {
+    fn of(small: bool, short: bool, vertical: bool, border: f64) -> Self {
         let close = short && (vertical || !small);
         Self {
             disc: if small { 32.0 } else { 48.0 },
@@ -283,6 +286,7 @@ impl Sizes {
                 (_, true) => 6.0,
                 _ => 8.0,
             },
+            border,
             small,
         }
     }
@@ -295,7 +299,7 @@ impl Sizes {
     }
     /// The pill's length, with dots this long.
     fn long(&self, dots: &[f64]) -> f64 {
-        2.0 + 2.0 * self.pill + dots.iter().map(|d| d + 2.0 * self.dot).sum::<f64>()
+        2.0 * (self.border + self.pill) + dots.iter().map(|d| d + 2.0 * self.dot).sum::<f64>()
     }
 }
 
@@ -411,6 +415,8 @@ struct Fill {
     of: Option<usize>,
     time: f64,
     runs: bool,
+    /// Until when that is counted.
+    until: f64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -578,6 +584,13 @@ pub struct GlassCarousel {
     glide: Glide,
     places: Places,
     shown: Vec<Shown>,
+    /// Where the slides stood, and as what, before this frame moved them, and since when that loop runs (`looks`): glass
+    /// whose loop runs first pictures them so.
+    stood: Option<(f64, Vec<(Rect, Shown)>)>,
+    /// On which frame the slides began to be read after a rest (s), while they are.
+    looks: Option<f64>,
+    /// The pointer has done something since the last frame.
+    handed: bool,
     /// How far ahead the glass draws them, under a finger.
     lead: f64,
     begun: bool,
@@ -594,16 +607,18 @@ pub struct GlassCarousel {
     pressed: Option<Part>,
     over: Option<Part>,
     hovered: bool,
+    /// Where the pointer was last heard of.
+    pointer: Option<[f64; 2]>,
     focus: Option<Part>,
     ring: bool,
     key: Option<Key>,
-    /// When a wheel last turned over the row.
-    wheel: Option<f64>,
     dots: Vec<Dot>,
     fill: Fill,
     /// Since when the play button's icon comes in: none, not shown yet, or then.
     swap: Option<f64>,
     swapped: bool,
+    /// How often that has changed: each time another `<svg>` takes the place of the last.
+    swaps: u32,
     /// The row of controls does not fit in at 48 px: they are 32 px.
     tight: bool,
     /// Something has been put into that row or taken out of it since it was last looked at, at this width.
@@ -612,6 +627,8 @@ pub struct GlassCarousel {
     /// It is to be as it comes to rest, from the first frame on.
     settled: bool,
     arrivals: [Arrival; 2],
+    /// When their glass is told to read the page again, and how often yet.
+    tells: [(f64, u8); 2],
     /// The time events are at, in ms: what was told, or the last frame's and what has passed since.
     told: Option<f64>,
     ticked: (f64, Option<Instant>),
@@ -674,6 +691,9 @@ impl GlassCarousel {
             glide: Glide::default(),
             places: Places::default(),
             shown: Vec::new(),
+            stood: None,
+            looks: None,
+            handed: false,
             lead: 0.0,
             begun: false,
             until: 0.0,
@@ -685,19 +705,21 @@ impl GlassCarousel {
             pressed: None,
             over: None,
             hovered: false,
+            pointer: None,
             focus: None,
             ring: false,
             key: None,
-            wheel: None,
             dots: Vec::new(),
             fill: Fill::default(),
             swap: None,
             swapped: options.playing,
+            swaps: 0,
             tight: false,
             unfit: false,
             settled: false,
             fitted: -1.0,
             arrivals: [Arrival::new(), Arrival::new()],
+            tells: [(0.0, 0); 2],
             told: None,
             ticked: (0.0, None),
             now: 0.0,
@@ -1064,6 +1086,12 @@ impl GlassCarousel {
         (self.was, self.seen) = (at, Some(now));
     }
 
+    /// Every slide's box on the page, and what its face wears.
+    fn stand_now(&self) -> Vec<(Rect, Shown)> {
+        let all = self.shown.iter().enumerate();
+        all.map(|(i, shown)| (self.home(i), *shown)).collect()
+    }
+
     /// The kit's own frame.
     fn look(&mut self, now: f64) {
         self.place(now);
@@ -1313,7 +1341,7 @@ impl GlassCarousel {
         }
         self.size_dots(now, still);
         let short = self.short();
-        let sizes = Sizes::of(false, short, false);
+        let sizes = Sizes::of(false, short, false, self.options.dots.border());
         let dots: Vec<f64> = self.dots.iter().map(|d| d.now(now)).collect();
         let needs = self.content(&sizes, &dots);
         let slide = laid((self.options.slide)([self.width, self.screen[1]])).max(0.0);
@@ -1360,7 +1388,12 @@ impl GlassCarousel {
         let vertical = self.options.vertical;
         let (root, window) = (self.places.root, self.places.window);
         let short = self.short();
-        let sizes = Sizes::of(self.places.small, short, vertical);
+        let sizes = Sizes::of(
+            self.places.small,
+            short,
+            vertical,
+            self.options.dots.border(),
+        );
         let groups = self.written().map(|(parts, _)| parts);
         let whole = |parts: &[Part]| {
             parts
@@ -1425,7 +1458,7 @@ impl GlassCarousel {
                     Part::Next => p.next = here,
                     _ => {
                         p.pill = here;
-                        let mut x = at + 1.0 + sizes.pill;
+                        let mut x = at + sizes.border + sizes.pill;
                         for dot in &dots {
                             let button = dot + 2.0 * sizes.dot;
                             let thick = sizes.across();
@@ -1476,6 +1509,7 @@ impl GlassCarousel {
         // (The icon of the play button changes as every glass button's does.)
         if self.swapped != self.rail.playing {
             (self.swapped, self.swap) = (self.rail.playing, Some(now));
+            self.swaps = self.swaps.wrapping_add(1);
             self.unfit = true;
         }
         let count = self.rail.count();
@@ -1512,6 +1546,17 @@ impl GlassCarousel {
             let tone = TONES[usize::from(over == Some(i))];
             d.tone.go(tone, now, TONE.0, TONE.1);
         }
+        let of = (self.rail.playing && !still).then(|| self.rail.page.saturating_sub(1));
+        if of != self.fill.of {
+            self.fill = Fill {
+                of,
+                ..Fill::default()
+            };
+        } else if self.fill.runs {
+            self.fill.time += now - self.fill.until;
+        }
+        self.fill.until = now;
+        self.fill.runs = of.is_some() && !self.rail.paused();
     }
 
     /// Every dot on its way to the length its style says.
@@ -1524,42 +1569,30 @@ impl GlassCarousel {
         }
     }
     /// The dots on this frame. True while one changes.
-    fn step_dots(&mut self, tick: Tick, dt: f64) -> bool {
+    fn step_dots(&mut self, tick: Tick) -> bool {
         self.restyle(tick.now, tick.still);
         let now = tick.now;
         let mut moving = self.dots.iter();
         let moving = moving.any(|d| d.long.moving(now) || d.tone.moving(now));
-        let page = self.rail.page;
-        let of = (self.rail.playing && !tick.still).then(|| page.saturating_sub(1));
-        if of != self.fill.of {
-            self.fill = Fill {
-                of,
-                ..Fill::default()
-            };
-        } else if self.fill.runs {
-            self.fill.time += dt;
-        }
-        self.fill.runs = of.is_some() && !self.rail.paused();
         moving || self.fill.runs
-    } // ── The glass of the controls ───────────────────────────────────────────
-
-    fn make(disc: &Disc, body: bool) -> Make {
-        // (A button is `hybrid` unless it has a tint of its own; the pill is `liquid`.)
-        let liquid = body || disc.tint.is_some();
-        Make {
-            surface: if liquid {
-                Surface::Liquid
-            } else {
-                Surface::Hybrid
-            },
-            paint: disc.paint.map(|p| p.0),
-            tint: disc.tint.unwrap_or(0.6),
-            covers: liquid && disc.tint.is_none(),
-            swell: !body,
-            ..Make::default()
-        }
     }
 
+    // ── The glass of the controls ───────────────────────────────────────────
+
+    fn make(&self, glass: &Glass, part: Option<Part>) -> Make {
+        // (A button is `hybrid` unless it has a tint of its own; the pill, and what the steps arrive in, are bare glass:
+        // `liquid`.)
+        let bare = part.is_none();
+        let surface = glass.surface.or(self.options.surface);
+        let made = Glass {
+            surface: surface.or(bare.then_some(Surface::Liquid)),
+            ..*glass
+        };
+        Make {
+            swell: !bare,
+            ..made.make(!bare && self.over == part)
+        }
+    }
     /// Hands the glass of every control its place.
     fn dress(&mut self, engine: &mut Engine) {
         let p = &self.places;
@@ -1587,11 +1620,16 @@ impl GlassCarousel {
             .filter(|_| steps != Drops::None)
             .map(|(g, s)| Rect::new(g.x + s.body.x, g.y + s.body.y, s.body.w, s.body.h));
         let parts = [
-            (PLAY, p.play, 0, Self::make(&o.play, false)),
-            (DOTS, p.pill, 0, Self::make(&o.dots, true)),
-            (PREVIOUS, p.previous, second, Self::make(&o.steps, false)),
-            (NEXT, p.next, second, Self::make(&o.steps, false)),
-            (TWIN, twin, 1, Self::make(&Disc::default(), true)),
+            (PLAY, p.play, 0, self.make(&o.play, Some(Part::Play))),
+            (DOTS, p.pill, 0, self.make(&o.dots, None)),
+            (
+                PREVIOUS,
+                p.previous,
+                second,
+                self.make(&o.previous, Some(Part::Previous)),
+            ),
+            (NEXT, p.next, second, self.make(&o.next, Some(Part::Next))),
+            (TWIN, twin, 1, self.make(&Glass::default(), None)),
         ];
         for (k, at, group, mut make) in parts {
             let id = self.id + k;
@@ -1613,6 +1651,7 @@ impl GlassCarousel {
             view.make = make;
             view.visible = true;
             view.through = k == TWIN;
+            view.blind = true;
             view.disabled = match k {
                 PREVIOUS => !self.rail.can(-1.0),
                 NEXT => !self.rail.can(1.0),
@@ -1622,11 +1661,19 @@ impl GlassCarousel {
             view.stack = i32::from(o.vertical && matches!(k, PLAY | PREVIOUS));
             let whole = Host::of(host, [PILL; 4], self.page);
             view.host = Some(whole);
-            (view.wide, view.tall) = (Some(at.w), Some(at.h));
+            // (The pill grows and shrinks with its dots, by their transitions. Controls that become small are another class of
+            // theirs, which their glass is told at once.)
+            let thick = |w: Option<f64>, h: Option<f64>| w.zip(h).map(|(w, h)| w.min(h));
+            let size = (Some(at.w), Some(at.h));
+            if thick(view.wide, view.tall) != thick(size.0, size.1) {
+                view.again();
+            }
+            (view.wide, view.tall) = size;
+            view.late = true;
             let layer = &mut view.layer;
             layer.side = side;
             let (is, stand, border) = match k {
-                DOTS => (drops(0), stands[0], 1.0),
+                DOTS => (drops(0), stands[0], o.dots.border()),
                 TWIN => (steps, stands[1], 0.0),
                 _ => (Drops::None, None, 0.0),
             };
@@ -1636,6 +1683,25 @@ impl GlassCarousel {
                 .map(|s| s.bud(whole.w, whole.h, border))
                 .into_iter()
                 .collect();
+        }
+    }
+
+    /// The glass of these controls reads the page again.
+    fn reread(&self, group: usize, engine: &mut Engine) {
+        let parts = [
+            (PLAY, Part::Play),
+            (DOTS, Part::Pill),
+            (PREVIOUS, Part::Previous),
+            (NEXT, Part::Next),
+            (TWIN, Part::Next),
+        ];
+        for (k, part) in parts {
+            if self.group_of(part) != group {
+                continue;
+            }
+            if let Some(v) = engine.views.get_mut(&(self.id + k)) {
+                v.read = v.read.wrapping_add(1);
+            }
         }
     }
 
@@ -1673,6 +1739,9 @@ impl GlassCarousel {
             let stand = Stand::of([group.x, group.y], body, now(drop, k));
             let was = self.stands(i);
             self.arrivals[i].stand = Some(stand);
+            if let Some(v) = engine.views.get_mut(&(self.id + [DOTS, TWIN][i])) {
+                v.read = v.read.wrapping_add(1);
+            }
             // (The glass of this frame was drawn for the old box, and lies in the new one as it lay in that.)
             let view = engine.views.get_mut(&(self.id + TWIN)).filter(|_| i == 1);
             if let (Some([a, _]), Some([b, _]), Some(m)) =
@@ -1686,7 +1755,12 @@ impl GlassCarousel {
     /// The boxes as the controls are first laid out: at 48 px, as a row only then is measured for a smaller size (`Fit`).
     fn stand(&mut self) {
         let vertical = self.options.vertical;
-        let sizes = Sizes::of(vertical && self.places.small, self.short(), vertical);
+        let sizes = Sizes::of(
+            vertical && self.places.small,
+            self.short(),
+            vertical,
+            self.options.dots.border(),
+        );
         let (d, next) = (sizes.disc, sizes.disc + sizes.gap);
         let to = |k: f64| if vertical { [0.0, k] } else { [k, 0.0] };
         for a in self.arrivals.iter_mut().filter(|a| a.stand.is_none()) {
@@ -1759,6 +1833,7 @@ impl GlassCarousel {
     }
 
     fn hover(&mut self, at: Option<[f64; 2]>, engine: &mut Engine, now: f64) -> bool {
+        self.pointer = at;
         // (Dragged, the row has the pointer wherever it is.)
         let over = match at {
             _ if self.rail.dragging => Some(Part::Row),
@@ -1911,25 +1986,22 @@ impl GlassCarousel {
         true
     }
 
-    /// A wheel over the row scrolls it, along its way only. It comes to rest at a slide once the wheel has stopped.
+    /// A wheel over the row scrolls it, along its way only. From there it comes to rest at a slide.
     fn wheeled(&mut self, [x, y]: [f64; 2], now: f64) -> bool {
         let by = if self.options.vertical { y } else { x };
         if by == 0.0 || self.rail.dragging || !self.options.drag {
             return false;
         }
-        self.wheel = Some(now);
-        self.rail.rolled(self.rail.scroll + by);
+        self.rail.wheeled(by, now);
         self.touch(now);
         true
     }
 }
 
-/// How long a wheel has to stand still before the row comes to rest at a slide (ms).
-const WHEEL_REST: f64 = 100.0;
-
 impl Component for GlassCarousel {
     fn event(&mut self, event: &Event, engine: &mut Engine) -> bool {
         let now = self.time();
+        self.handed |= !matches!(event, Event::Key { .. });
         let wanted = match *event {
             Event::Move(at) => {
                 engine.pointer(at);
@@ -2010,7 +2082,6 @@ impl Component for GlassCarousel {
 
     fn step(&mut self, tick: Tick, engine: &mut Engine) -> bool {
         let now = tick.now * 1e3;
-        let since = if self.begun { tick.now - self.now } else { 0.0 };
         self.now = tick.now;
         self.ticked = (
             now,
@@ -2023,6 +2094,7 @@ impl Component for GlassCarousel {
         (self.screen, self.dpr) = (engine.window, engine.dpr);
         self.rail.still = tick.still;
         self.rail.rules = self.options.rules();
+        let small = self.places.small;
         self.lay_slides(now);
         if !self.begun {
             self.begun = true;
@@ -2039,15 +2111,23 @@ impl Component for GlassCarousel {
         self.rail.hold(Hold::Offscreen, !seen, now);
         self.rail.tick(now);
         self.heard(now);
-        if self.wheel.is_some_and(|t| now - t >= WHEEL_REST) {
-            self.wheel = None;
-            self.rail.rolled_out(now);
-            self.heard(now);
-        }
+        self.rail.come(now);
+        self.heard(now);
         if self.scrolled != self.rail.scroll {
             self.scrolled = self.rail.scroll;
             self.touch(now);
+            engine.scrolled(self.id, self.places.window);
         }
+        let looks = |c: &Self| c.rail.queue.contains(&Job::Look);
+        // (The pointer wakes the glass first. Turning by itself and by key, the row is the first to move, and the glass only
+        // hears of it.)
+        let first = if std::mem::take(&mut self.handed) {
+            tick.now
+        } else {
+            tick.now - 1e-6
+        };
+        self.looks = self.looks.or(Some(first)).filter(|_| looks(self));
+        let stood = self.looks.map(|since| (since, self.stand_now()));
         for job in std::mem::take(&mut self.rail.queue) {
             match job {
                 Job::Look => self.look(now),
@@ -2055,8 +2135,10 @@ impl Component for GlassCarousel {
             }
             self.heard(now);
         }
+        self.looks = self.looks.filter(|_| looks(self));
+        self.stood = stood.filter(|(_, all)| *all != self.stand_now());
         self.picture();
-        let dots = self.step_dots(tick, since);
+        let dots = self.step_dots(tick);
         if self.places.small != self.small() {
             self.lay_slides(now);
         }
@@ -2070,7 +2152,16 @@ impl Component for GlassCarousel {
         for (i, buds) in buds.into_iter().enumerate() {
             let done = self.arrivals[i].stage == Stage::Done;
             glass |= self.arrivals[i].step(tick, buds);
-            self.unfit |= !done && self.arrivals[i].stage == Stage::Done;
+            if !done && self.arrivals[i].stage == Stage::Done {
+                self.unfit = true;
+                self.tells[i] = (now + TELLS.0, TELLS.1);
+                self.reread(i, engine);
+            }
+            let (at, left) = self.tells[i];
+            if left > 0 && now >= at {
+                self.tells[i] = (now + TELLS.0, left - 1);
+                self.reread(i, engine);
+            }
             // (Seen on this frame: it moves from the next one on.)
             if self.arrivals[i].stage == Stage::Waiting
                 && !self.held_back
@@ -2086,19 +2177,28 @@ impl Component for GlassCarousel {
             }
         }
         self.dress(engine);
+        if small != self.places.small && self.pointer.is_some() {
+            // (A browser looks again at what is under a pointer that rests once the page has been laid out anew.)
+            self.hover(self.pointer, engine, now);
+        }
         let mut dots = dots;
         if self.unfit && !self.options.vertical {
-            // (Found out after the glass was drawn: on this frame it still lies where the controls were.)
+            // (Found out after the glass was drawn: on this frame everything still lies where it was.)
             self.restyle(tick.now, tick.still);
-            self.lay_slides(now);
-            self.lay_controls();
             dots = true;
         }
         let waits = self.arrivals.iter().zip(&self.places.groups);
         let unseen = waits.fold(false, |a, (b, g)| {
             a || (g.is_some() && b.stage == Stage::Waiting && self.held_back)
         });
-        self.moves = begins || dots || swaps || self.rail.busy() || unseen || self.wheel.is_some();
+        let telling = self.tells.iter().any(|t| t.1 > 0);
+        self.moves = begins
+            || telling
+            || dots
+            || swaps
+            || self.rail.busy()
+            || unseen
+            || self.rail.is_coming();
         glass
     }
 
@@ -2124,4 +2224,340 @@ fn share(r: Rect, [w, h]: [f64; 2]) -> f64 {
         return 0.0;
     }
     (x * y) / (r.w * r.h).max(1e-9)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn slides(count: usize) -> Vec<Slide> {
+        let one = || Slide {
+            paint: Rc::new(|_, _: &mut Scene| {}),
+            tall: Rc::new(|w| w + 44.09375),
+        };
+        (0..count).map(|_| one()).collect()
+    }
+
+    fn carousel(change: impl FnOnce(&mut Options), width: f64) -> (GlassCarousel, Engine) {
+        let mut o = Options::row();
+        (o.page, o.interval) = (2, Some(3.0));
+        change(&mut o);
+        let mut c = GlassCarousel::new(1, o, slides(7));
+        (c.at, c.width) = ([200.0, 64.0], width);
+        let mut e = Engine::default();
+        (e.dpr, e.window) = (1.5, [1200.0, 900.0]);
+        (c, e)
+    }
+
+    /// At rest, its controls there from the start.
+    fn ready(change: impl FnOnce(&mut Options)) -> (GlassCarousel, Engine, f64) {
+        let (mut c, mut e) = carousel(change, 736.0);
+        c.arrived();
+        let t = run(&mut c, &mut e, 0.0, 0.3);
+        (c, e, t)
+    }
+
+    fn run(c: &mut GlassCarousel, e: &mut Engine, from: f64, seconds: f64) -> f64 {
+        let frames = (seconds / 0.01).round() as usize;
+        for i in 1..=frames {
+            let now = from + i as f64 * 0.01;
+            e.frame_with(now, &mut [c]);
+            c.at_time(now);
+        }
+        from + seconds
+    }
+
+    fn press(c: &mut GlassCarousel, e: &mut Engine, at: [f64; 2]) {
+        for event in [Event::Move(at), Event::Down(at), Event::Up(at)] {
+            c.event(&event, e);
+        }
+    }
+
+    fn middle(c: &GlassCarousel, part: Part) -> [f64; 2] {
+        c.part(part).expect("a control").middle()
+    }
+
+    /// Drags the row by `by` px in steps of 10 ms, waits for `hold` seconds and lets it go.
+    fn drag(c: &mut GlassCarousel, e: &mut Engine, mut t: f64, by: f64, hold: f64) -> f64 {
+        let [x, y] = c.window().middle();
+        c.event(&Event::Move([x, y]), e);
+        c.event(&Event::Down([x, y]), e);
+        for i in 1..=10 {
+            t = run(c, e, t, 0.01);
+            c.event(&Event::Move([x + by * f64::from(i) / 10.0, y]), e);
+        }
+        t = run(c, e, t, hold);
+        c.event(&Event::Up([x + by, y]), e);
+        t
+    }
+
+    fn stands(c: &GlassCarousel, part: Part) -> [f64; 4] {
+        let r = c.part(part).expect("a control");
+        [r.x, r.y, r.w, r.h]
+    }
+
+    #[test]
+    fn it_lies_where_the_page_lays_it() {
+        // (Numbers of the original, measured in a browser.)
+        let (c, ..) = ready(|_| {});
+        assert_eq!(c.window(), Rect::new(200.0, 64.0, 736.0, 352.09375));
+        assert_eq!(c.scroll(), [324.0, 1944.0]);
+        assert_eq!(
+            c.slide(1).expect("a slide").0,
+            Rect::new(414.0, 64.0, 308.0, 352.09375)
+        );
+        assert_eq!(stands(&c, Part::Play), [379.0, 432.09375, 48.0, 48.0]);
+        assert_eq!(stands(&c, Part::Pill), [435.0, 432.09375, 210.0, 48.0]);
+        assert_eq!(stands(&c, Part::Next), [709.0, 432.09375, 48.0, 48.0]);
+        assert_eq!(stands(&c, Part::Dot(1)), [472.0, 432.09375, 40.0, 48.0]);
+        assert_eq!(
+            c.bar(1).expect("a dot").0,
+            Rect::new(480.0, 452.09375, 24.0, 8.0)
+        );
+    }
+
+    #[test]
+    fn a_narrow_one_has_small_controls() {
+        let (mut c, mut e) = carousel(|_| {}, 360.0);
+        c.held_back = true;
+        run(&mut c, &mut e, 0.0, 0.5);
+        assert_eq!(c.scroll(), [275.0, 1651.0]);
+        let part = |p| c.part(p).expect("a control");
+        assert_eq!((part(Part::Play).x, part(Part::Play).w), (242.0, 32.0));
+        assert_eq!((part(Part::Pill).x, part(Part::Pill).w), (282.0, 156.0));
+        assert_eq!((part(Part::Next).x, part(Part::Next).w), (486.0, 32.0));
+    }
+
+    #[test]
+    fn next_goes_on_by_one_and_stops_at_the_end() {
+        let (mut c, mut e, mut t) = ready(|_| {});
+        let next = middle(&c, Part::Next);
+        for page in 3..=7 {
+            press(&mut c, &mut e, next);
+            assert_eq!(c.page(), page);
+            t = run(&mut c, &mut e, t, 2.5);
+            let (r, scale, opacity, _) = c.slide(page - 1).expect("a slide");
+            assert!((r.x - 414.0).abs() <= 0.5, "{page}: {}", r.x);
+            assert!(
+                scale > 0.999 && opacity > 0.999,
+                "{page}: {scale} {opacity}"
+            );
+        }
+        press(&mut c, &mut e, next);
+        assert_eq!((c.page(), c.progress()), (7, 1.0));
+    }
+
+    #[test]
+    fn a_throw_takes_one_slide_and_a_slow_drag_what_is_nearest() {
+        let (mut c, mut e, t) = ready(|_| {});
+        let t = drag(&mut c, &mut e, t, -120.0, 0.0);
+        let t = run(&mut c, &mut e, t, 1.5);
+        assert_eq!(c.page(), 3);
+        // Held still first, it has no speed: what is nearest comes to the middle.
+        let t = drag(&mut c, &mut e, t, -120.0, 0.3);
+        let t = run(&mut c, &mut e, t, 1.5);
+        assert_eq!(c.page(), 3);
+        drag(&mut c, &mut e, t, 260.0, 0.3);
+        run(&mut c, &mut e, t, 1.5);
+        assert_eq!(c.page(), 2);
+    }
+
+    #[test]
+    fn pulled_past_its_end_it_gives_way_and_comes_back() {
+        let (mut c, mut e, t) = ready(|o| o.page = 1);
+        assert_eq!(c.slide(0).expect("a slide").0.x, 414.0);
+        let [x, y] = c.window().middle();
+        c.event(&Event::Down([x, y]), &mut e);
+        c.event(&Event::Move([x + 20.0, y]), &mut e);
+        c.event(&Event::Move([x + 300.0, y]), &mut e);
+        let t = run(&mut c, &mut e, t, 0.05);
+        let pulled = c.slide(0).expect("a slide").0.x - 414.0;
+        assert!(pulled > 20.0 && pulled < 300.0, "{pulled}");
+        c.event(&Event::Up([x + 300.0, y]), &mut e);
+        run(&mut c, &mut e, t, 2.0);
+        assert_eq!((c.page(), c.slide(0).expect("a slide").0.x), (1, 414.0));
+    }
+
+    #[test]
+    fn a_loop_goes_on_from_the_last_to_the_first() {
+        let (mut c, mut e, t) = ready(|o| (o.loops, o.page) = (true, 7));
+        assert!(c.step_by(1));
+        assert_eq!(c.page(), 1);
+        let before = c.slide(0).expect("a slide").0.x;
+        let t = run(&mut c, &mut e, t, 0.05);
+        // (It comes from the right, where the slides after it stand.)
+        assert!(c.slide(0).expect("a slide").0.x < before.max(900.0));
+        run(&mut c, &mut e, t, 1.5);
+        assert!((c.slide(0).expect("a slide").0.x - 414.0).abs() <= 0.5);
+    }
+
+    #[test]
+    fn it_turns_by_itself_unless_the_pointer_is_over_it() {
+        let (mut c, mut e, t) = ready(|o| o.playing = true);
+        let t = run(&mut c, &mut e, t, 2.5);
+        assert_eq!(c.page(), 2);
+        let t = run(&mut c, &mut e, t, 0.5);
+        assert_eq!(c.page(), 3);
+        let over = c.window().middle();
+        c.event(&Event::Move(over), &mut e);
+        assert!(c.paused() && c.playing());
+        let t = run(&mut c, &mut e, t, 5.0);
+        assert_eq!(c.page(), 3);
+        c.event(&Event::Gone, &mut e);
+        let t = run(&mut c, &mut e, t, 3.2);
+        assert_eq!(c.page(), 4);
+        // Previous stops it for good.
+        let at = middle(&c, Part::Previous);
+        press(&mut c, &mut e, at);
+        assert!(!c.playing());
+        run(&mut c, &mut e, t, 0.1);
+        assert_eq!(c.page(), 3);
+    }
+
+    #[test]
+    fn glass_pictures_the_slides_where_they_stood_before_its_own_loop_ran() {
+        let (mut c, mut e, t) = ready(|_| ());
+        assert!(c.stood.is_none());
+        let at = middle(&c, Part::Next);
+        press(&mut c, &mut e, at);
+        // (The press has the glass run first: it then goes first as long as both go on.)
+        let t = run(&mut c, &mut e, t, 0.1);
+        let before = c.stand_now();
+        let t = run(&mut c, &mut e, t, 0.01);
+        assert!(before != c.stand_now());
+        assert_eq!(c.stood.as_ref().map(|s| &s.1), Some(&before));
+        // Once nothing moves any more there is nothing to tell apart.
+        run(&mut c, &mut e, t, 4.0);
+        assert!(c.stood.is_none() && c.looks.is_none());
+    }
+
+    #[test]
+    fn each_press_of_play_puts_another_icon_in_its_place() {
+        let (mut c, mut e, mut t) = ready(|o| o.playing = false);
+        for swaps in 1..=3 {
+            let at = middle(&c, Part::Play);
+            press(&mut c, &mut e, at);
+            t = run(&mut c, &mut e, t, 0.1);
+            assert_eq!((c.swaps, c.rail.playing), (swaps, swaps % 2 == 1));
+        }
+    }
+
+    #[test]
+    fn a_wheel_moves_it_at_once_and_then_it_comes_to_a_slide() {
+        // (Numbers of the original, measured in a browser.)
+        let (mut c, mut e, t) = ready(|_| {});
+        let at = c.window().middle();
+        assert!(!c.event(&Event::Wheel(at, [0.0, 100.0]), &mut e));
+        assert!(c.event(&Event::Wheel(at, [100.0, 0.0]), &mut e));
+        assert_eq!(c.scroll()[0], 424.0);
+        let t = run(&mut c, &mut e, t, 0.1);
+        assert!((c.scroll()[0] - 374.0).abs() <= 1.0);
+        let t = run(&mut c, &mut e, t, 0.15);
+        assert_eq!((c.scroll()[0], c.page()), (324.0, 2));
+        c.event(&Event::Wheel(at, [200.0, 0.0]), &mut e);
+        let t = run(&mut c, &mut e, t, 0.25);
+        assert_eq!((c.scroll()[0], c.page()), (648.0, 3));
+        c.event(&Event::Wheel(at, [3000.0, 0.0]), &mut e);
+        run(&mut c, &mut e, t, 0.02);
+        assert_eq!((c.scroll()[0], c.page()), (1944.0, 7));
+    }
+
+    #[test]
+    fn the_keys_go_through_the_slides_and_the_dots() {
+        let (mut c, mut e, t) = ready(|_| {});
+        let key = |c: &mut GlassCarousel, e: &mut Engine, key| {
+            for down in [true, false] {
+                let shift = false;
+                c.event(&Event::Key { key, down, shift }, e);
+            }
+        };
+        c.focus(Some(Part::Row), true, &mut e);
+        key(&mut c, &mut e, Key::Right);
+        assert_eq!(c.page(), 3);
+        key(&mut c, &mut e, Key::End);
+        assert_eq!(c.page(), 7);
+        // The dots take every arrow, and go round.
+        c.focus(Some(Part::Dot(6)), true, &mut e);
+        key(&mut c, &mut e, Key::Down);
+        assert_eq!((c.page(), c.focused()), (1, Some(Part::Dot(0))));
+        key(&mut c, &mut e, Key::Left);
+        assert_eq!((c.page(), c.focused()), (7, Some(Part::Dot(6))));
+        c.focus(Some(Part::Play), true, &mut e);
+        key(&mut c, &mut e, Key::Space);
+        assert!(c.playing());
+        run(&mut c, &mut e, t, 0.1);
+    }
+
+    #[test]
+    fn a_tap_on_a_neighbour_brings_it_to_the_middle() {
+        let (mut c, mut e, t) = ready(|_| {});
+        let [x, y] = c.window().middle();
+        press(&mut c, &mut e, [x + 300.0, y]);
+        assert_eq!(c.page(), 3);
+        run(&mut c, &mut e, t, 0.1);
+    }
+
+    #[test]
+    fn the_controls_come_up_once_they_are_seen() {
+        let (mut c, mut e) = carousel(|_| {}, 736.0);
+        let t = run(&mut c, &mut e, 0.0, 0.02);
+        assert!(c.clear(false) < 0.1);
+        let t = run(&mut c, &mut e, t, 0.1);
+        let low = c.part(Part::Pill).expect("the pill").y;
+        assert!(low > 432.09375 + 10.0);
+        // Play comes as one body with the pill, and buds off it.
+        assert!(c.rider(false, &e).is_some());
+        assert_eq!(c.opacity(Part::Play, false, &e), 0.0);
+        run(&mut c, &mut e, t, 2.0);
+        assert_eq!(c.part(Part::Pill).expect("the pill").y, 432.09375);
+        assert!(c.rider(false, &e).is_none());
+        assert_eq!(c.opacity(Part::Play, false, &e), 1.0);
+    }
+
+    #[test]
+    fn with_reduced_motion_nothing_glides() {
+        let (mut c, mut e) = carousel(|_| {}, 736.0);
+        e.still = true;
+        let t = run(&mut c, &mut e, 0.0, 0.1);
+        assert_eq!(c.part(Part::Pill).expect("the pill").y, 432.09375);
+        assert!(c.clear(false) < 1.0);
+        let t = run(&mut c, &mut e, t, 0.4);
+        assert_eq!(c.clear(false), 1.0);
+        assert!(c.step_by(1));
+        run(&mut c, &mut e, t, 0.03);
+        assert_eq!(c.slide(2).expect("a slide").0.x, 414.0);
+    }
+
+    #[test]
+    fn it_takes_any_number_of_slides_and_any_size() {
+        for count in 0..4 {
+            for width in [0.0, 1.0, 120.0, 4000.0] {
+                for (loops, vertical) in [(false, false), (true, false), (true, true)] {
+                    let o = if vertical {
+                        Options::column()
+                    } else {
+                        Options::row()
+                    };
+                    let o = Options {
+                        loops,
+                        interval: Some(0.2),
+                        playing: true,
+                        bend: Some(Bend::default()),
+                        ..o.fading()
+                    };
+                    let mut c = GlassCarousel::new(1, o, slides(count));
+                    c.width = width;
+                    let mut e = Engine::default();
+                    (e.dpr, e.window) = (1.0, [600.0, 600.0]);
+                    let t = run(&mut c, &mut e, 0.0, 0.5);
+                    let _ = (c.step_by(1), c.step_by(-1), c.set_page(9));
+                    let t = drag(&mut c, &mut e, t, -500.0, 0.0);
+                    run(&mut c, &mut e, t, 0.5);
+                    let mut scene = Scene::default();
+                    c.paint(&e, &mut scene);
+                    let _ = (c.ends(), c.stops(), c.cursor());
+                }
+            }
+        }
+    }
 }

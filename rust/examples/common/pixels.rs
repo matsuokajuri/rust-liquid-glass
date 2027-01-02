@@ -261,6 +261,13 @@ impl Shots {
             }
         }
         let Some(name) = shot else { return };
+        // SHEET=1: the sheets of pictures that components draw with.
+        if std::env::var_os("SHEET").is_some() {
+            for (i, sheet) in self.painter.sheets().enumerate() {
+                let (size, rgba) = self.gpu.read(sheet);
+                save(&format!("{}/sheet-{i}.png", self.folder), size, &rgba);
+            }
+        }
         let (size, ours) = self.gpu.read(self.painter.page().expect("a page"));
         let (theirs_size, theirs) = load(&format!("{}/{name}", self.folder));
         assert_eq!(size, theirs_size, "the pictures' sizes");

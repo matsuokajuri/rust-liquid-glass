@@ -1187,6 +1187,7 @@ impl SlideToConfirm {
             corners: None,
             body_x: 0.0,
             aside: [0.0; 2],
+            lifted: 0.0,
             droplet: Droplet::default(),
             droplets: Vec::new(),
             blob: None,

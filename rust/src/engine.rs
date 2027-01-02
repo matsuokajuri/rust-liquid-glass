@@ -202,8 +202,9 @@ impl View {
 
     /// By how much the host stands beside where it is laid out, in CSS px, with all that is in it. A browser puts the corner
     /// of an element it scales on whole px and forgets what was left over (`PaintOffsetTranslation`), so a host that
-    /// stands at a fraction of a px moves over as soon as it swells. `grid`: px for each CSS px. `None`: it is not scaled.
-    pub fn beside(&self, grid: f64) -> Option<[f64; 2]> {
+    /// stands at a fraction of a px moves over as soon as it swells. `grid`: px for each CSS px. `from`: by how much what it
+    /// is in stands beside its own place. `None`: it is not scaled.
+    pub fn beside(&self, grid: f64, from: [f64; 2]) -> Option<[f64; 2]> {
         let (host, c) = (self.host?, self.carried());
         if c.sx == 1.0 && c.sy == 1.0 {
             return None;
@@ -211,7 +212,7 @@ impl View {
         let (middle, size) = (host.middle(), self.laid(&host));
         Some([0, 1].map(|i| {
             let at = middle[i] - size[i] / 2.0;
-            (at * grid + 0.5 + 1e-6).floor() / grid - at
+            ((at + from[i]) * grid + 0.5 + 1e-6).floor() / grid - at
         }))
     }
 
@@ -332,6 +333,8 @@ pub struct Engine {
     pub gather: Gather,
     /// The last toast that arrived anywhere on the page: see [`News`].
     pub news: News,
+    /// The boxes that have scrolled since the last frame: see [`Engine::scrolled`].
+    pub(crate) scrolls: Vec<(Id, Rect)>,
 }
 
 /// One place on the page has news at a time: how many toasts have arrived so far, and the toaster and the place of
@@ -373,6 +376,13 @@ impl Engine {
     /// The pointer is over the page.
     pub fn points(&self) -> bool {
         self.active
+    }
+
+    /// A box has scrolled: `who` is any number that stays its own, `window` is where it shows on the page. Glass beside it
+    /// that mirrors it takes no picture of its surroundings until it has come to rest, and then a new one (AROUND_REST). To be
+    /// said in [`Component::step`], on the frame after the one that scrolled it: that is when a browser tells.
+    pub fn scrolled(&mut self, who: Id, window: Rect) {
+        self.scrolls.push((who, window));
     }
 
     /// Its light is another one on this frame: every glass it falls on is drawn again.
@@ -616,6 +626,7 @@ impl Engine {
         self.rested = Some(now);
         let calm = self.last.replace(now).is_none();
         self.clock = now;
+        self.scrolls.clear();
         let still = self.still;
         let target = f64::from(u8::from(self.active && !still));
         let before = self.pointer.mix;
@@ -672,7 +683,8 @@ impl Engine {
                 }
                 let size = v.laid(&host);
                 v.resized = v.was.replace(size).is_some_and(|was| was != size);
-                running |= v.resized;
+                // (It asks for one more frame, and is no motion that a picture of the surroundings waits for.)
+                waiting |= v.resized;
                 v.layer.at(now);
                 v.stirs = v.layer.step(&v.make, &host, dt, still, v.visible);
                 if std::mem::take(&mut v.layer.poked) {

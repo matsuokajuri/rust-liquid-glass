@@ -16,11 +16,12 @@ use std::rc::Rc;
 
 use common::{Check, Trace, n};
 use liquid_glass::components::carousel::{
-    Bend, BendUniforms, Controls, Cursor, Fade, GlassCarousel, Options, Part, Slide,
+    Bend, BendUniforms, Colors, Controls, Cursor, Fade, Glass, GlassCarousel, Options, Part, Slide,
 };
 use liquid_glass::components::{Component, Event, Key};
 use liquid_glass::engine::Engine;
 use liquid_glass::scene::{Group, Item, Matrix, Paint, Rect, Rgba, Scene, hex};
+use liquid_glass::surface::Surface;
 use serde_json::Value;
 
 /// How far two things may be apart: a box by the 64ths of a px a browser lays out in, and what it makes of them; a
@@ -138,6 +139,23 @@ fn numbers(s: &str) -> Vec<f64> {
 
 // ── The demo's slides ───────────────────────────────────────────────────────
 
+/// `border-radius` of a box that is round all the way: as much as its box takes, once that is on whole px.
+const ROUND: f64 = 9999.0;
+
+thread_local! {
+    /// The slides are being painted on the page, and not for the picture of them that the ends bend.
+    static ON_PAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// What the carousel paints on the page.
+fn scene(c: &GlassCarousel, engine: &Engine) -> Scene {
+    let mut scene = Scene::default();
+    ON_PAGE.set(true);
+    c.paint(engine, &mut scene);
+    ON_PAGE.set(false);
+    scene
+}
+
 /// The melon on the wall: what the demo shows, painted with boxes of one colour.
 fn melon([w, h]: [f64; 2], [wall, table, plate]: [Rgba; 3], s: &mut Scene) {
     let pic = Rect::new(0.0, 0.0, w, h);
@@ -150,20 +168,24 @@ fn melon([w, h]: [f64; 2], [wall, table, plate]: [Rgba; 3], s: &mut Scene) {
         let share = |x: f64| (x * 64.0).floor() / 64.0;
         let tall = share(h * 0.3);
         s.fill(Rect::new(0.0, h - tall, w, tall), 0.0, table);
-        // An ellipse is a circle of its height, drawn wider.
+        // An ellipse is a circle drawn wider, in a box that the page has on whole px.
         let (pw, ph) = (share(w * 0.72), share(h * 0.1));
-        let at = Rect::new(share(w * 0.14), h - share(h * 0.19) - ph, pw, ph);
+        let (x, y) = (share(w * 0.14), h - share(h * 0.19) - ph);
+        let whole = |v: f64| if ON_PAGE.get() { v.round() } else { v };
+        let [left, top, right, bottom] = [x, y, x + pw, y + ph].map(whole);
         let wide = Group {
-            matrix: Matrix::about(at.middle(), [pw / ph, 1.0], [0.0; 2]),
+            matrix: Matrix([
+                (right - left) / 100.0,
+                0.0,
+                0.0,
+                (bottom - top) / 100.0,
+                left,
+                top,
+            ]),
             ..Group::default()
         };
-        let [x, y] = at.middle();
         s.group(wide, |s| {
-            s.fill(
-                Rect::new(x - ph / 2.0, y - ph / 2.0, ph, ph),
-                ph / 2.0,
-                plate,
-            )
+            s.fill(Rect::new(0.0, 0.0, 100.0, 100.0), 50.0, plate)
         });
         let (mw, mh) = (share(w * 0.78), share(share(w * 0.78) / 2.0));
         let (left, top) = (share(w * 0.11), h - share(h * 0.24) - mh);
@@ -175,11 +197,10 @@ fn melon([w, h]: [f64; 2], [wall, table, plate]: [Rgba; 3], s: &mut Scene) {
         ] {
             let x = share(mw * x);
             let (w, h) = (mw - 2.0 * x, mh - share(mh * bottom));
-            let r = h.min(w / 2.0);
             let at = Rect::new(left + x, top, w, h);
             s.items.push(Item::Fill(
                 at,
-                [0.0, 0.0, r, r],
+                [0.0, 0.0, ROUND, ROUND],
                 Paint::Flat(hex(color, 1.0)),
             ));
         }
@@ -195,7 +216,7 @@ fn melon([w, h]: [f64; 2], [wall, table, plate]: [Rgba; 3], s: &mut Scene) {
         ] {
             let (w, h) = (share(mw * 0.03), share(mh * 0.09));
             let at = Rect::new(left + share(mw * x), top + share(mh * y), w, h);
-            s.fill(at, w / 2.0, hex(0x1B_1B_1D, 1.0));
+            s.fill(at, ROUND, hex(0x1B_1B_1D, 1.0));
         }
     });
 }
@@ -244,7 +265,7 @@ fn build(name: &str, first: &Value, stage: [f64; 3]) -> GlassCarousel {
     o.loops = name.contains("loop");
     o.drag_free = name.starts_with("free");
     o.skip_snaps = name.starts_with("skip");
-    if name.contains("fade") {
+    if name.contains("fade") || name.contains("flat") {
         o = o.fading();
     }
     if name.contains("flat") {
@@ -262,6 +283,24 @@ fn build(name: &str, first: &Value, stage: [f64; 3]) -> GlassCarousel {
             middle: true,
             before: false,
         };
+    }
+    o.surface = match name {
+        n if n.contains("frosted") => Some(Surface::Frosted),
+        n if n.contains("liquid") => Some(Surface::Liquid),
+        _ => None,
+    };
+    if name.contains("own") {
+        o.controls = Controls::Written {
+            parts: vec![Part::Play, Part::Pill, Part::Previous, Part::Next],
+            middle: false,
+            before: false,
+        };
+        let red = Glass::tinted(Colors::new(hex(0xb5_30_2f, 1.0), [1.0; 4]));
+        let tint = |t| Glass {
+            tint: Some(t),
+            ..Glass::default()
+        };
+        (o.play, o.dots, o.previous, o.next) = (red, tint(0.2), tint(0.9), red);
     }
     let mut c = GlassCarousel::new(1, o, slides());
     (c.at, c.width, c.page) = ([root.x, root.y], root.w, stage);
@@ -377,6 +416,10 @@ fn hold(s: &mut Styles, ms: f64, o: &Value, c: &GlassCarousel, engine: &Engine) 
             n(&h["op"]),
             c.opacity(*part, i == 4, engine),
         );
+        // (Nobody sees what the droplet is like before the controls begin to come.)
+        if n(&h["op"]) == 0.0 && c.opacity(*part, i == 4, engine) == 0.0 {
+            continue;
+        }
         let drop = &h["drop"];
         let ours = c.rider(i == 4, engine);
         if matches!(i, 1 | 4) && drop.is_null() != ours.is_none() {
@@ -544,6 +587,9 @@ fn key(name: &str) -> Option<Key> {
     })
 }
 
+/// How long the recorder holds the clock before it begins (ms).
+const HELD: f64 = 900.0;
+
 fn play(path: &str, show: usize) -> [usize; 6] {
     let trace = Trace::load(path);
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
@@ -561,10 +607,15 @@ fn play(path: &str, show: usize) -> [usize; 6] {
     engine.window = [n(&trace.told["view"][0]), n(&trace.told["view"][1])];
     engine.still = trace.told["still"] == true;
     // When the controls begin to come: the frame before the first one that has them on their way.
-    let arrives = |s: &Value| s["arrive"].as_array().is_some_and(|a| !a.is_empty());
+    // (With reduced motion they only fade in.)
+    let fades = first[2]["hosts"][0]["op"] == 0;
+    let arrives = |s: &Value| fades || s["arrive"].as_array().is_some_and(|a| !a.is_empty());
     let comes = arrives(&first[2]).then(|| {
         let moved = snaps.iter().find(|l| {
             let a = &l[2]["arrive"][0];
+            if a.is_null() {
+                return n(&l[2]["hosts"][0]["op"]) > 0.0;
+            }
             a[1].as_str()
                 .is_some_and(|o| !o.is_empty() && number(&a[1], 0.0) > 0.0)
                 || a[3].as_str().is_some_and(|o| o != "0")
@@ -572,8 +623,19 @@ fn play(path: &str, show: usize) -> [usize; 6] {
         moved.map_or(f64::MAX, |l| n(&l[0]))
     });
     c.held_back = comes.is_some();
-    // (What lies under the pointer as the recording begins swells once its glass is there, after the first frame.)
-    let begins = n(&log[0][0]);
+    // (What lies under the pointer as the recording begins swells once its glass is there: after the first frame, where that
+    // is the frame that makes its programs, and its canvases have no size yet.)
+    let cold = log
+        .iter()
+        .skip_while(|l| l[1] != "tick")
+        .skip(1)
+        .take_while(|l| l[1] != "tick")
+        .any(|l| l[1] == "draw" && l[5]["uSize"][0] == 0);
+    let begins = if cold {
+        n(&log[0][0])
+    } else {
+        f64::NEG_INFINITY
+    };
     let mut early: Vec<&Value> = Vec::new();
     if comes.is_none() {
         c.arrived();
@@ -582,6 +644,17 @@ fn play(path: &str, show: usize) -> [usize; 6] {
     let step = |c: &mut GlassCarousel, engine: &mut Engine, ms: f64| {
         engine.frame_with(ms / 1e3, &mut [c as &mut dyn Component])
     };
+    // (How long the page had stood still before a recording: how old the pictures of the surroundings are as it begins.)
+    let held = trace.told["held"].as_f64().unwrap_or(HELD);
+    let mut shots = pixels::Shots::beside(path, dpr);
+    if let Some(s) = &mut shots {
+        s.bare = false;
+        // The carousel's own box, and where its row reaches past it.
+        let of = |v: &Value| Rect::new(n(&v[0]), n(&v[1]), n(&v[2]), n(&v[3]));
+        s.around = ["root", "frame"]
+            .map(|k| of(&first[2][k]).grown(20.0))
+            .to_vec();
+    }
     for i in (1..200).rev() {
         // (The page has seen them before its first frame.)
         let first = log
@@ -591,7 +664,27 @@ fn play(path: &str, show: usize) -> [usize; 6] {
         if i == 1 && comes.is_some_and(|t| t <= first) {
             c.held_back = false;
         }
-        step(&mut c, &mut engine, start - f64::from(i) * 11.0);
+        // (The glass last pictured its surroundings as the recorder began to hold the clock: it then let the page stand for
+        // `HELD`, which is less than such a picture is kept for while something moves.)
+        if i == 40 && comes.is_none() {
+            for view in engine.views.values_mut() {
+                view.read = view.read.wrapping_add(1);
+            }
+        }
+        let back = f64::from(i);
+        // (One that arrives has been put on the page as the clock stood still.)
+        let ms = match i {
+            _ if comes.is_some() => start - back * 1e-4,
+            ..20 => start - back * 11.0,
+            20..=40 => start - held - back * 0.1,
+            _ => start - held - back * 11.0,
+        };
+        let moving = step(&mut c, &mut engine, ms);
+        // (One that arrives has not been drawn yet.)
+        let seen = comes.is_none() && i < 120;
+        if let Some(s) = shots.as_mut().filter(|_| seen) {
+            s.frame(scene(&c, &engine), &engine, ms / 1e3, moving, None);
+        }
     }
     let mut glass = Check::default();
     glass.show = show > 0;
@@ -605,11 +698,6 @@ fn play(path: &str, show: usize) -> [usize; 6] {
             ..Ends::default()
         },
     );
-    let mut shots = pixels::Shots::beside(path, dpr);
-    if let Some(s) = &mut shots {
-        s.bare = false;
-        s.around = vec![Rect::new(0.0, 0.0, engine.window[0], engine.window[1])];
-    }
     // The canvases of the hosts, by the order they have on the page.
     let order: Vec<u64> = snaps
         .iter()
@@ -653,10 +741,15 @@ fn play(path: &str, show: usize) -> [usize; 6] {
         match kind {
             "tick" => {
                 let next = log[i + 1..].iter().find(|l| l[1] == "tick");
+                let late = c.held_back;
                 if comes.is_some_and(|t| next.is_none_or(|l| n(&l[0]) >= t)) {
                     c.held_back = false;
                 }
                 let moving = step(&mut c, &mut engine, ms);
+                if late && !c.held_back {
+                    // (The original's engine was awake on that frame: it had just made the glass's programs.)
+                    engine.last = Some(ms / 1e3);
+                }
                 for l in early.drain(..) {
                     c.event(&Event::Move([n(&l[2]), n(&l[3])]), &mut engine);
                     c.restyle(ms / 1e3, engine.still);
@@ -669,9 +762,7 @@ fn play(path: &str, show: usize) -> [usize; 6] {
                         .take_while(|l| l[1] != "tick")
                         .find(|l| l[1] == "shot")
                         .and_then(|l| l[2].as_str());
-                    let mut scene = Scene::default();
-                    c.paint(&engine, &mut scene);
-                    s.frame(scene, &engine, ms / 1e3, moving, shot);
+                    s.frame(scene(&c, &engine), &engine, ms / 1e3, moving, shot);
                 }
             }
             "snap" => shown = l[2].clone(),

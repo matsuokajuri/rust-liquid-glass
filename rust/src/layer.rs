@@ -1047,6 +1047,7 @@ impl Layer {
             stretched: [1.0; 2],
             // (The body that reaches up over a droplet has its middle over the host's; the canvas stays.)
             aside: [0.0, rise / 2.0],
+            lifted: rise / 2.0,
         })
     }
 }

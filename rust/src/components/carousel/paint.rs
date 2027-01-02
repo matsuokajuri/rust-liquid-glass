@@ -4,106 +4,70 @@ use std::rc::Rc;
 
 use super::bend::{Cut, Ends, LAYERS};
 use super::{
-    DISABLED, DOTS, Disc, GLYPH, GlassCarousel, ICON, NEXT, PLAY, PREVIOUS, Part, RING, TWIN,
+    DISABLED, DOTS, GLYPH, Glass, GlassCarousel, ICON, NEXT, PLAY, PREVIOUS, Part, RING, Shown,
+    TWIN,
 };
+use crate::components::button::ring_on;
 use crate::engine::{Engine, Id, View};
 use crate::layer::Drops;
-use crate::scene::{CLEAR, Group, Item, Matrix, Owner, Paint, Rect, Rgba, Scene, hex};
+use crate::scene::{CLEAR, Group, Item, Matrix, Owner, Paint, Rect, Rgba, Scene, Sight};
 use crate::spring::unit;
 
 const BLACK: Rgba = [0.0, 0.0, 0.0, 1.0];
-/// Text on dark glass, and on light glass (`neutral-900`).
-const ON_DARK: Rgba = [1.0; 4];
-const ON_LIGHT: Rgba = hex(0x17_17_17, 1.0);
 
-/// An icon on a box of 24: its outlines, and how thick they are drawn.
-type Glyph = (Vec<Vec<[f64; 2]>>, f64);
+/// An icon on a box of 24: its paths, and how thick they are drawn.
+type Glyph = (&'static [&'static str], f64);
 
 /// The arrow of a step: to the slide before or the one after, up and down in a vertical carousel.
-fn chevron(vertical: bool, after: bool) -> Glyph {
-    let points = match (vertical, after) {
-        (false, false) => [[15.0, 18.0], [9.0, 12.0], [15.0, 6.0]],
-        (false, true) => [[9.0, 18.0], [15.0, 12.0], [9.0, 6.0]],
-        (true, false) => [[18.0, 15.0], [12.0, 9.0], [6.0, 15.0]],
-        (true, true) => [[6.0, 9.0], [12.0, 15.0], [18.0, 9.0]],
+const fn chevron(vertical: bool, after: bool) -> Glyph {
+    let path = match (vertical, after) {
+        (false, false) => &["m15 18-6-6 6-6"],
+        (false, true) => &["m9 18 6-6-6-6"],
+        (true, false) => &["m18 15-6-6-6 6"],
+        (true, true) => &["m6 9 6 6 6-6"],
     };
-    (vec![points.to_vec()], 1.75)
+    (path, 1.75)
 }
 
-// Play and pause are Hugeicons' PlayIcon and PauseIcon (the free set, MIT): where each begins, and its curves.
-const PLAY_AT: [f64; 2] = [18.8906, 12.846];
-const PLAY_CURVES: [[f64; 6]; 9] = [
-    [18.5371, 14.189, 16.8667, 15.138, 13.5257, 17.0361],
-    [10.296, 18.8709, 8.6812, 19.7884, 7.37983, 19.4196],
-    [6.8418, 19.2671, 6.35159, 18.9776, 5.95624, 18.5787],
-    [5.0, 17.6139, 5.0, 15.7426, 5.0, 12.0],
-    [5.0, 8.2574, 5.0, 6.3861, 5.95624, 5.42132],
-    [6.35159, 5.02245, 6.8418, 4.73288, 7.37983, 4.58042],
-    [8.6812, 4.21165, 10.296, 5.12907, 13.5257, 6.96393],
-    [16.8667, 8.86197, 18.5371, 9.811, 18.8906, 11.154],
-    [19.0365, 11.7084, 19.0365, 12.2916, 18.8906, 12.846],
+// Play and pause are Hugeicons' PlayIcon and PauseIcon (the free set, MIT), drawn here as that set
+// draws them, an outline 1.5 wide on a 24 box.
+const PLAY_ICON: [&str; 1] = [
+    "M18.8906 12.846C18.5371 14.189 16.8667 15.138 13.5257 17.0361C10.296 18.8709 8.6812 19.7884 7.37983 19.4196C6.8418 19.2671 6.35159 18.9776 5.95624 18.5787C5 17.6139 5 15.7426 5 12C5 8.2574 5 6.3861 5.95624 5.42132C6.35159 5.02245 6.8418 4.73288 7.37983 4.58042C8.6812 4.21165 10.296 5.12907 13.5257 6.96393C16.8667 8.86197 18.5371 9.811 18.8906 11.154C19.0365 11.7084 19.0365 12.2916 18.8906 12.846Z",
 ];
-const PAUSE_AT: [f64; 2] = [4.0, 7.0];
-const PAUSE_CURVES: [[f64; 6]; 9] = [
-    [4.0, 5.58579, 4.0, 4.87868, 4.43934, 4.43934],
-    [4.87868, 4.0, 5.58579, 4.0, 7.0, 4.0],
-    [8.41421, 4.0, 9.12132, 4.0, 9.56066, 4.43934],
-    [10.0, 4.87868, 10.0, 5.58579, 10.0, 7.0],
-    // (A straight side.)
-    [10.0, 7.0, 10.0, 17.0, 10.0, 17.0],
-    [10.0, 18.4142, 10.0, 19.1213, 9.56066, 19.5607],
-    [9.12132, 20.0, 8.41421, 20.0, 7.0, 20.0],
-    [5.58579, 20.0, 4.87868, 20.0, 4.43934, 19.5607],
-    [4.0, 19.1213, 4.0, 18.4142, 4.0, 17.0],
+const PAUSE_ICON: [&str; 2] = [
+    "M4 7C4 5.58579 4 4.87868 4.43934 4.43934C4.87868 4 5.58579 4 7 4C8.41421 4 9.12132 4 9.56066 4.43934C10 4.87868 10 5.58579 10 7V17C10 18.4142 10 19.1213 9.56066 19.5607C9.12132 20 8.41421 20 7 20C5.58579 20 4.87868 20 4.43934 19.5607C4 19.1213 4 18.4142 4 17V7Z",
+    "M14 7C14 5.58579 14 4.87868 14.4393 4.43934C14.8787 4 15.5858 4 17 4C18.4142 4 19.1213 4 19.5607 4.43934C20 4.87868 20 5.58579 20 7V17C20 18.4142 20 19.1213 19.5607 19.5607C19.1213 20 18.4142 20 17 20C15.5858 20 14.8787 20 14.4393 19.5607C14 19.1213 14 18.4142 14 17V7Z",
 ];
-
-/// A closed outline of curves, cut into short lines.
-fn outline(from: [f64; 2], curves: &[[f64; 6]], right: f64) -> Vec<[f64; 2]> {
-    const CUTS: usize = 16;
-    let mut at = from;
-    let mut points = vec![[from[0] + right, from[1]]];
-    for [ax, ay, bx, by, x, y] in curves {
-        for i in 1..=CUTS {
-            let t = i as f64 / CUTS as f64;
-            let s = 1.0 - t;
-            let (a, b, c, d) = (s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t);
-            points.push([
-                a * at[0] + b * ax + c * bx + d * x + right,
-                a * at[1] + b * ay + c * by + d * y,
-            ]);
-        }
-        at = [*x, *y];
-    }
-    points.push(points[0]);
-    points
-}
 
 /// What the play button shows while the carousel stands still, and while it turns.
-fn glyph(playing: bool) -> Glyph {
-    let all = if playing {
-        vec![
-            outline(PAUSE_AT, &PAUSE_CURVES, 0.0),
-            outline(PAUSE_AT, &PAUSE_CURVES, 10.0),
-        ]
+const fn glyph(playing: bool) -> Glyph {
+    if playing {
+        (&PAUSE_ICON, 1.5)
     } else {
-        vec![outline(PLAY_AT, &PLAY_CURVES, 0.0)]
-    };
-    (all, 1.5)
+        (&PLAY_ICON, 1.5)
+    }
 }
 
-/// Draws an icon with its middle at `at`.
-fn draw((lines, width): &Glyph, at: [f64; 2], color: Rgba, scene: &mut Scene) {
-    let k = GLYPH / 24.0;
-    for line in lines {
-        scene.items.push(Item::Stroke {
-            points: line
-                .iter()
-                .map(|[x, y]| [at[0] + (x - 12.0) * k, at[1] + (y - 12.0) * k])
-                .collect(),
-            width: width * k,
-            color,
-        });
-    }
+/// Draws an icon with its middle at `middle`: it is an `<svg>` of its own, which a browser puts on whole px.
+/// (`which`: see [`Group::which`].)
+fn draw(&(paths, width): &Glyph, which: u32, middle: [f64; 2], color: Rgba, scene: &mut Scene) {
+    let (at, scale) = (middle.map(|v| v - GLYPH / 2.0), GLYPH / 24.0);
+    let svg = Group {
+        svg: Some(Rect::new(at[0], at[1], GLYPH, GLYPH)),
+        which,
+        ..Group::default()
+    };
+    scene.group(svg, |s| {
+        for &d in paths {
+            s.items.push(Item::Drawn {
+                d: d.into(),
+                at,
+                scale,
+                width: width * scale,
+                color,
+            });
+        }
+    });
 }
 
 /// The same with its opacity put on all of it at once.
@@ -163,29 +127,48 @@ impl GlassCarousel {
             ..Group::default()
         };
         let size = self.face();
+        let gone = self.rail.pulled() - self.rail.scroll;
+        let gone = if self.options.vertical {
+            [0.0, gone]
+        } else {
+            [gone, 0.0]
+        };
         scene.group(window, |s| {
-            for (i, (slide, shown)) in self.slides.iter().zip(&self.shown).enumerate() {
-                let at = self.home(i);
-                let slid = if self.options.vertical {
-                    [0.0, shown.slid]
-                } else {
-                    [shown.slid, 0.0]
-                };
-                let face = Matrix::about(at.middle(), [shown.scale; 2], slid);
-                let reach = Rect::new(at.x + slid[0], at.y + slid[1], at.w, at.h);
-                if reach.x >= w.x + w.w
-                    || reach.y >= w.y + w.h
-                    || reach.x + reach.w <= w.x
-                    || reach.y + reach.h <= w.y
-                {
-                    continue;
+            let put = |stand: &[(Rect, Shown)], sight, s: &mut Scene| {
+                for (slide, &(at, shown)) in self.slides.iter().zip(stand) {
+                    let slid = if self.options.vertical {
+                        [0.0, shown.slid]
+                    } else {
+                        [shown.slid, 0.0]
+                    };
+                    let face = Matrix::about(at.middle(), [shown.scale; 2], slid);
+                    let reach = Rect::new(at.x + slid[0], at.y + slid[1], at.w, at.h);
+                    if reach.x >= w.x + w.w
+                        || reach.y >= w.y + w.h
+                        || reach.x + reach.w <= w.x
+                        || reach.y + reach.h <= w.y
+                    {
+                        continue;
+                    }
+                    let how = Group {
+                        matrix: face.then(&Matrix::shift(at.x, at.y)),
+                        opacity: shown.opacity,
+                        // (`will-change:scale,opacity`. It is laid out in the row before that scrolls, or is pulled past its end.)
+                        corner: Some([at.x - gone[0], at.y - gone[1]]),
+                        layer: Some([0.0; 2]),
+                        sight,
+                        housed: (shown.slid != 0.0).then_some(at),
+                        ..Group::default()
+                    };
+                    s.group(how, |s| (slide.paint)(size, s));
                 }
-                let how = Group {
-                    matrix: face.then(&Matrix::shift(at.x, at.y)),
-                    opacity: shown.opacity,
-                    ..Group::default()
-                };
-                s.group(how, |s| (slide.paint)(size, s));
+            };
+            let now = self.stand_now();
+            if let Some((since, stood)) = &self.stood {
+                put(stood, Sight::Was(*since), s);
+                put(&now, Sight::Now(*since), s);
+            } else {
+                put(&now, Sight::All, s);
             }
         });
         // (Under the glass the window's mask takes the ring away.)
@@ -247,10 +230,17 @@ impl GlassCarousel {
             if parts.is_empty() || clarity <= 0.0 {
                 continue;
             }
+            let gone = self.risen(group);
             // (Where the first buds off the second, that one's glass draws both until they are at rest.)
             let budding = *buds && self.budding(group);
             let steps = group == 1;
-            scene.group(clear(clarity), |s| {
+            // (As it comes it has a `translate`, and after that none.)
+            let coming = arrival.stage == super::Stage::Coming;
+            let how = Group {
+                moved: if coming { gone } else { [0.0; 2] },
+                ..clear(clarity)
+            };
+            scene.group(how, |s| {
                 // (In a column the upper of two lies over the lower one's shadow.)
                 let mut order: Vec<Part> = parts.clone();
                 if self.options.vertical {
@@ -271,42 +261,44 @@ impl GlassCarousel {
         }
     }
 
-    /// `currentColor` in a control.
-    fn ink(view: &View, disc: &Disc) -> Rgba {
-        match (disc.paint, view.host) {
-            (Some((_, ink)), _) => ink,
-            (_, Some(h)) if view.layer.tone(&view.make, h.surface) => ON_DARK,
-            _ => ON_LIGHT,
-        }
-    }
-
     fn paint_button(&self, part: Part, engine: &Engine, scene: &mut Scene) {
-        let (k, disc): (Id, &Disc) = match part {
+        let (k, glass): (Id, &Glass) = match part {
             Part::Play => (PLAY, &self.options.play),
-            Part::Previous => (PREVIOUS, &self.options.steps),
-            _ => (NEXT, &self.options.steps),
+            Part::Previous => (PREVIOUS, &self.options.previous),
+            _ => (NEXT, &self.options.next),
         };
         let id = self.id + k;
         let (Some(view), Some(at)) = (engine.views.get(&id), self.part(part)) else {
             return;
         };
-        let (ink, middle) = (Self::ink(view, disc), at.middle());
+        let (ink, middle) = (glass.ink(view), at.middle());
         let how = clear(if view.disabled { DISABLED } else { 1.0 });
         scene.within(Owner::Host(id), |s| {
             s.group(how, |s| {
                 s.glass(id);
+                // (On a host that swells or is pulled, as on one that rises, its picture is stretched: it is not painted anew.)
+                let stretched = view.carry() != Matrix::ONE;
                 let carried = Group {
                     matrix: view.carry(),
+                    layer: self
+                        .rising(part, at)
+                        .or(stretched.then_some(middle.map(|v| v - GLYPH / 2.0))),
                     ..Group::default()
                 };
-                s.group(carried, |s| {
-                    self.paint_icon(part, middle, ink, engine, s);
-                    if self.ring && self.focus == Some(part) {
-                        s.line(at.grown(4.0), at.h.min(at.w) / 2.0 + 4.0, 2.0, RING);
-                    }
-                });
+                s.group(carried, |s| self.paint_icon(part, middle, ink, engine, s));
+                if self.ring && self.focus == Some(part) {
+                    ring_on(at, at.h.min(at.w) / 2.0, view.carry(), s);
+                }
             });
         });
+    }
+
+    /// The corner of what a browser keeps as a layer of its own in previous and next (the icon): as the controls come, it is
+    /// painted once, on whole px, and laid between them where it is. (As measured: the icon of play is painted with its row.)
+    fn rising(&self, part: Part, at: Rect) -> Option<[f64; 2]> {
+        let comes = |a: &super::Arrival| a.stage == super::Stage::Coming;
+        let layer = part != Part::Play && self.arrivals.iter().any(comes);
+        layer.then_some([at.x, at.y])
     }
 
     fn paint_icon(
@@ -321,14 +313,20 @@ impl GlassCarousel {
         if part == Part::Play {
             let icon = glyph(self.rail.playing);
             let how = self.swapping(engine);
-            return scene.group(how, |s| draw(&icon, middle, ink, s));
+            return scene.group(how, |s| draw(&icon, self.swaps, middle, ink, s));
         }
         match &self.options.icons[usize::from(after)] {
             Some(w) => {
                 let at = [middle[0] - w.size[0] / 2.0, middle[1] - w.size[1] / 2.0];
-                w.paint(at, ink, scene);
+                w.paint_icon(at, ink, scene);
             }
-            None => draw(&chevron(self.options.vertical, after), middle, ink, scene),
+            None => draw(
+                &chevron(self.options.vertical, after),
+                0,
+                middle,
+                ink,
+                scene,
+            ),
         }
     }
 
@@ -338,7 +336,7 @@ impl GlassCarousel {
         let Some(view) = engine.views.get(&id) else {
             return;
         };
-        let ink = Self::ink(view, &self.options.dots);
+        let ink = self.options.dots.ink(view);
         let upright = self.options.vertical;
         scene.within(Owner::Host(id), |s| {
             s.glass(id);
@@ -359,6 +357,7 @@ impl GlassCarousel {
                     };
                     let run = Group {
                         matrix: Matrix::about([bar.x, bar.y], scale, [0.0; 2]),
+                        stands: Some([bar.x, bar.y]),
                         ..Group::default()
                     };
                     let inside = Group {
@@ -368,13 +367,21 @@ impl GlassCarousel {
                     s.group(inside, |s| s.group(run, |s| s.fill(bar, round, ink)));
                 }
                 if self.ring && self.focus == Some(Part::Dot(i)) {
-                    s.line(button, button.w.min(button.h) / 2.0, 2.0, RING);
+                    s.items.push(Item::Shadow {
+                        of: button,
+                        corners: [button.w.min(button.h) / 2.0; 4],
+                        by: [0.0; 2],
+                        blur: 0.0,
+                        spread: 2.0,
+                        color: RING,
+                        inset: true,
+                    });
                 }
             }
             let play = self.stands(0).filter(|_| view.layer.drops != Drops::None);
             if let Some([_, at]) = play {
                 let icon = glyph(self.rail.playing);
-                self.paint_rider(view, at, &icon, ink, s);
+                self.paint_rider(view, (Part::Play, at), &icon, ink, s);
             }
         });
     }
@@ -385,18 +392,32 @@ impl GlassCarousel {
         let (Some(view), Some([after, before])) = (engine.views.get(&id), self.stands(1)) else {
             return;
         };
-        let (ink, upright) = (Self::ink(view, &Disc::default()), self.options.vertical);
+        let (ink, upright) = (Glass::default().ink(view), self.options.vertical);
         scene.within(Owner::Skip, |s| {
             s.within(Owner::Host(id), |s| {
                 s.glass(id);
-                draw(&chevron(upright, true), after.middle(), ink, s);
-                self.paint_rider(view, before, &chevron(upright, false), ink, s);
+                let layer = Group {
+                    layer: self.rising(Part::Next, after),
+                    ..Group::default()
+                };
+                s.group(layer, |s| {
+                    draw(&chevron(upright, true), 0, after.middle(), ink, s)
+                });
+                let first = (Part::Previous, before);
+                self.paint_rider(view, first, &chevron(upright, false), ink, s);
             });
         });
     }
 
     /// How an icon comes with its droplet: it fades up, grows and clears as that comes to its place.
-    fn paint_rider(&self, view: &View, at: Rect, icon: &Glyph, ink: Rgba, scene: &mut Scene) {
+    fn paint_rider(
+        &self,
+        view: &View,
+        (part, at): (Part, Rect),
+        icon: &Glyph,
+        ink: Rgba,
+        scene: &mut Scene,
+    ) {
         let Some(ride) = view.layer.rides().first().copied() else {
             return;
         };
@@ -409,10 +430,11 @@ impl GlassCarousel {
             matrix: Matrix::about(middle, [ride.size * scale; 2], [0.0; 2]),
             opacity: focus,
             blur,
+            layer: self.rising(part, at),
             ..Group::default()
         };
         scene.within(Owner::Skip, |s| {
-            s.group(how, |s| draw(icon, middle, ink, s))
+            s.group(how, |s| draw(icon, 0, middle, ink, s))
         });
     }
 }
