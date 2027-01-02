@@ -478,10 +478,24 @@ fn fs(q: Quad) -> @location(0) vec4<f32> {
         }
         // A picture; more: its mip level, whether it is drawn in `color`, whether an upright one has a hard edge, and how
         // many px to each of its box the picture in between has that it is laid on first (none: it is laid here straight).
+        // round: that picture is its host's, with texels this large, the first of which begins there.
         case 4u: {
             let uv = (p - box_.xy) / box_.zw;
-            var c = textureSampleLevel(pic, smooth_, uv, more.x);
-            if more.w > 0.0 { c = between(uv, floor(box_.zw * more.w + 0.5)); }
+            var c: vec4<f32>;
+            if round.x > 0.0 {
+                let on = (p - round.zw) / round.xy - 0.5;
+                let u = on - floor(on);
+                for (var i = 0; i < 4; i++) {
+                    let k = vec2(f32(i & 1), f32(i >> 1));
+                    let way = mix(1.0 - u, u, k);
+                    let at = round.zw + (floor(on) + k + 0.5) * round.xy;
+                    c += textureSampleLevel(pic, smooth_, (at - box_.xy) / box_.zw, more.x) * (way.x * way.y);
+                }
+            } else if more.w > 0.0 {
+                c = between(uv, floor(box_.zw * more.w + 0.5));
+            } else {
+                c = textureSampleLevel(pic, smooth_, uv, more.x);
+            }
             var here = covered(m, p, box_, vec4(0.0)) * keep;
             if more.z > 0.5 && m.y == 0.0 && m.z == 0.0 {
                 here = select(0.0, keep, all(p >= box_.xy) && all(p < box_.xy + box_.zw));

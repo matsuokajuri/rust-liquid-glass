@@ -349,6 +349,12 @@ impl Shots {
         let n = self.found.len();
         let all = Sum::over(self.found.iter().map(|f| f.near));
         println!("{n} pictures, around the glass: {all}");
+        let share = |f: &Found| f.near.off as f64 / f.near.count.max(1) as f64 * 100.0;
+        let worst = self.found.iter().map(share).fold(0.0, f64::max);
+        println!(
+            "  {} px of them off by more than 4; {worst:.2} % in the worst picture",
+            all.off
+        );
         if self.found.iter().any(|f| f.page.is_some()) {
             let all = Sum::over(self.found.iter().filter_map(|f| f.page));
             println!("  over the whole page: {all}");

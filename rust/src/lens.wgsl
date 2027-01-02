@@ -519,7 +519,9 @@ fn fs(spot: Spot) -> @location(0) vec4<f32> {
     let place = spot.place;
     let at = vec2(place.x, select(place.y, g.uGrow.w - place.y, g.uGrow.w > 0.0));
     let seen = drawn((at - g.uAt) / g.uGrow.xy, (vec2<u32>(place.xy) & vec2(1u)) == vec2(1u)) * g.uGrow.z;
-    return select(vec4(0.0), seen, all(place.xy > spot.start));
+    // (Left as it is, not cleared: another piece of the glass may have been drawn there.)
+    if !all(place.xy > spot.start) { discard; }
+    return seen;
 }
 
 // `fwidth` as the original gets it. A browser on Direct3D takes both its slopes once for all four pixels of a square of two by

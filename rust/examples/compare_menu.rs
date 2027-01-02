@@ -11,16 +11,12 @@ mod pixels;
 use liquid_glass::components::menu::GlassMenu;
 use liquid_glass::components::opener::{Opener, Piece};
 use liquid_glass::components::rows::{Kind, Marks, Row};
-use liquid_glass::components::{Component, Event, Tick};
-use liquid_glass::engine::Engine;
 use liquid_glass::place::{Align, Side};
 use liquid_glass::popup::Opening;
-use liquid_glass::scene::{PictureId, Scene};
+use liquid_glass::scene::PictureId;
 use liquid_glass::spring::Tempo;
 use liquid_glass::surface::Surface;
 use opened::{Given, Opens, PANEL, Pictures, SUBS, TRIGGER};
-
-struct One(GlassMenu);
 
 fn build(g: &Given, p: &mut Pictures) -> Box<dyn Opens> {
     let mark = p.id("i:row");
@@ -60,6 +56,9 @@ fn build(g: &Given, p: &mut Pictures) -> Box<dyn Opens> {
     };
     let mut opener = Opener::new(TRIGGER, PANEL, g.host, Opening::Grow);
     opener.behind = g.page();
+    opener.button = (g.name == "menu_group")
+        .then(|| g.inner("button", 1))
+        .flatten();
     let mut m = GlassMenu::out_of(opener, face, rows);
     m.dark = g.dark;
     m.marks = Marks {
@@ -85,33 +84,36 @@ fn build(g: &Given, p: &mut Pictures) -> Box<dyn Opens> {
         _ => {}
     }
     m.opener.focus(g.name == "menu_keys", true);
-    Box::new(One(m))
+    Box::new(m)
 }
 
-impl Component for One {
-    fn event(&mut self, event: &Event, engine: &mut Engine) -> bool {
-        self.0.event(event, engine)
+impl Opens for GlassMenu {
+    fn faint(&self, says: &str) -> f64 {
+        if ["View", "Sort by"].contains(&says) {
+            0.55
+        } else {
+            1.0
+        }
     }
-    fn step(&mut self, tick: Tick, engine: &mut Engine) -> bool {
-        self.0.step(tick, engine)
-    }
-    fn shape(&mut self, engine: &mut Engine) {
-        self.0.shape(engine);
-    }
-    fn paint(&self, engine: &Engine, scene: &mut Scene) {
-        self.0.paint(engine, scene);
-    }
-}
 
-impl Opens for One {
     fn opener(&self) -> &Opener {
-        &self.0.opener
+        &self.opener
     }
     fn rows(&self) -> Vec<PictureId> {
-        let items = self.0.rows.iter().filter(|r| r.kind != Kind::Line);
-        let items = items.filter(|r| r.is_item());
-        items.map(|r| r.label.letters[0].0).collect()
+        labels(&self.rows)
     }
+    fn inner(&self) -> Vec<PictureId> {
+        let inner = self.rows.iter().find_map(|r| match &r.kind {
+            Kind::Sub(_, inner) => Some(labels(inner)),
+            _ => None,
+        });
+        inner.unwrap_or_default()
+    }
+}
+
+fn labels(rows: &[Row]) -> Vec<PictureId> {
+    let items = rows.iter().filter(|r| r.is_item());
+    items.map(|r| r.label.letters[0].0).collect()
 }
 
 fn main() {

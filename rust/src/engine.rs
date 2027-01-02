@@ -54,6 +54,9 @@ pub struct View {
     /// Nobody watches what surrounds it: its rim goes on mirroring an older picture of the page until it is read again
     /// (the original has no observer on this one).
     pub blind: bool,
+    /// The original makes it anew each time it is shown (a surface that opens out of a control): its rim starts from a
+    /// new picture of the page then.
+    pub anew: bool,
     /// Only this part is drawn (`true`), or all but this part (`false`): the seam between a control
     /// and the surface it opens.
     pub cut: Option<(Rect, bool)>,
@@ -77,6 +80,11 @@ pub struct View {
     /// `stretchGlass` is there to have the glass drawn as long as that instead, but the engine writes `pulled` anew
     /// (`stepPull`) after the owner did and before the glass is drawn.
     pub stretched: Option<Stretch>,
+    /// How far its host goes once the glass is drawn and before the frame is shown: the canvas goes along with it (a
+    /// surface whose control moves with the glass that holds the two).
+    pub slip: [f64; 2],
+    /// How its host is moved and scaled, where that shows in the picture (the control of a popup).
+    pub borne: Option<Borne>,
     /// The glass whose host holds this one's: a button on a card. The two never melt together, and a press on this one
     /// is not the other's.
     pub inside: Option<Id>,
@@ -140,6 +148,7 @@ impl View {
             late: false,
             measured: None,
             blind: false,
+            anew: false,
             cut: None,
             light_of: None,
             disabled: false,
@@ -149,6 +158,8 @@ impl View {
             share: None,
             choices: true,
             stretched: None,
+            slip: [0.0; 2],
+            borne: None,
             inside: None,
             dialog: None,
             through: false,
@@ -268,6 +279,18 @@ impl View {
     }
 }
 
+/// A host that its style moves and scales, with a canvas in it that undoes both.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Borne {
+    /// The style's `translate`. The canvas is laid out on a fraction of a px that undoes it: a browser paints it from a
+    /// whole one on.
+    pub to: [f64; 2],
+    /// The style's `scale`.
+    pub by: [f64; 2],
+    /// Its top left on the page, scaled.
+    pub at: [f64; 2],
+}
+
 #[derive(Default)]
 pub struct Engine {
     pub views: BTreeMap<Id, View>,
@@ -291,6 +314,8 @@ pub struct Engine {
     pub last: Option<f64>,
     /// The last frame's time, also where all has been still since.
     rested: Option<f64>,
+    /// One more frame was asked for during the last one ([`Engine::wake`]).
+    woken: bool,
     /// Nothing of the last frame moved: the next one is only asked for because a colour still changes or a timer runs,
     /// which in the original are the browser's affair and not its engine's.
     pub waits: bool,
@@ -488,7 +513,7 @@ impl Engine {
         p.press([at[0] - home[0], at[1] - home[1]], [host.w, host.h]);
         v.light.press_at(at, m);
         for _ in 0..(held * 60.0).round() as usize {
-            p.step(1.0 / 60.0, self.still);
+            p.step(1.0 / 60.0, self.still, false);
             v.light.step(1.0 / 60.0, self.still);
         }
         (p.pressed, v.light.press) = (false, false);
@@ -581,14 +606,15 @@ impl Engine {
         let since = |last: f64| (now * 1000.0 - last * 1000.0) / 1000.0;
         // (Glass that read something new as it was drawn on the last frame asked for this one before that was over: the
         // loop has not stopped in between.)
-        let answers = self.views.values().any(|v| v.layer.answers());
+        let woken = std::mem::take(&mut self.woken);
+        let answers = woken || self.views.values().any(|v| v.layer.answers());
         let rested = self.rested.filter(|at| answers && since(*at) <= 1.0 / 30.0);
         let dt = self
             .last
             .or(rested)
             .map_or(1.0 / 60.0, |last| since(last).min(1.0 / 30.0));
         self.rested = Some(now);
-        self.last = Some(now);
+        let calm = self.last.replace(now).is_none();
         self.clock = now;
         let still = self.still;
         let target = f64::from(u8::from(self.active && !still));
@@ -605,12 +631,18 @@ impl Engine {
             waiting |= part.waits();
         }
         running |= self.gather.step(now, self.window);
+        let all = self.popups.iter_mut();
+        let changed = all.filter_map(|(id, (p, _))| p.rereads().then_some(*id));
+        for id in changed.collect::<Vec<_>>() {
+            self.reread(id);
+        }
         for (id, (p, _)) in &mut self.popups {
             let Some(v) = self.views.get_mut(id) else {
                 continue;
             };
-            (p.host, p.held) = (v.host, v.pulled.held());
-            running |= p.step(dt, still);
+            (p.now, p.host, p.held) = (now, v.host, v.pulled.held());
+            running |= p.step(dt, still, calm);
+            waiting |= p.waits();
             v.pull = p.shut();
             if !v.pull {
                 v.pulled.let_go();
@@ -708,7 +740,23 @@ impl Engine {
             self.last = None;
         }
         self.waits = waiting && !running;
-        running || waiting
+        running || waiting || self.woken
+    }
+
+    /// Asks for one more frame while one is being worked out, as a host does that has its glass measured again
+    /// (`glass-measure`): the loop does not stop in between, so what begins on the next frame goes on from this one.
+    pub fn wake(&mut self) {
+        self.woken = true;
+    }
+
+    /// The glass of a control and its surface is read again.
+    fn reread(&mut self, id: Id) {
+        let panel = self.popups.get(&id).map(|(_, panel)| *panel);
+        for id in [Some(id), panel].into_iter().flatten() {
+            if let Some(v) = self.views.get_mut(&id) {
+                v.read = v.read.wrapping_add(1);
+            }
+        }
     }
 
     /// The shape of a control and its surface now. Called again when their place changes.
@@ -723,14 +771,19 @@ impl Engine {
         p.settle(v.stretch, self.window, self.dpr);
         let shape = p.measure(v.stretch);
         if let Some(s) = &shape {
-            self.carries.insert(id, p.carry(s, self.dpr));
+            if !p.left || !self.carries.contains_key(&id) {
+                self.carries.insert(id, p.carry(s, self.dpr));
+            }
+            p.follow(s, self.window, self.dpr);
         }
         let drawn = shape.as_ref().and_then(|s| p.trigger(s, self.dpr));
         v.cut = drawn.as_ref().and_then(|(_, cut)| cut.map(|c| (c, true)));
+        v.borne = p.borne(v.stretch);
         v.lens = drawn.map(|(m, _)| m);
         let Some(v) = self.views.get_mut(panel) else {
             return;
         };
+        let was = v.host;
         v.host = p.panel.zip(p.host).map(|(panel, host)| Host {
             x: panel.at.x,
             y: panel.at.y,
@@ -739,6 +792,22 @@ impl Engine {
             corners: [panel.radius; 4],
             ..host
         });
+        // (The lag of `--anchor-height` is a fraction of a px, and the browser lays the canvas on whole ones without it.)
+        v.slip = p.slip;
+        // The surface's glass is drawn while the surface moves, and not for the light of a press alone: once the surface
+        // is there, that stays on it as it was until something has it drawn again. It goes where its host does.
+        let read = v.read;
+        if let (Some(m), Some(from), Some(to)) = (&mut v.lens, was, v.host)
+            && !(p.moves || p.again || v.stirs || self.relit || p.read != read)
+        {
+            let by = [to.x - from.x, to.y - from.y];
+            (m.screen[0], m.screen[1]) = (m.screen[0] + by[0], m.screen[1] + by[1]);
+            if let Some((r, _)) = &mut v.cut {
+                (r.x, r.y) = (r.x + by[0], r.y + by[1]);
+            }
+            return;
+        }
+        p.read = read;
         let drawn = shape.as_ref().and_then(|s| p.panel(s, self.dpr));
         v.cut = drawn.as_ref().and_then(|(_, cut)| cut.map(|c| (c, false)));
         v.light_of = shape.is_some_and(|s| s.together()).then_some(id);

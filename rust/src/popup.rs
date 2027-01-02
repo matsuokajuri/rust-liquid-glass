@@ -5,6 +5,7 @@
 use std::f64::consts::TAU;
 
 use super::css::{EASE_OUT, QUICK_OUT};
+use super::engine::Borne;
 use super::layer::{Host, fixed};
 use super::place::{Side, Spot};
 use super::press::Stretch;
@@ -190,6 +191,10 @@ pub struct Popup {
     /// `data-glass-fill`: the control is painted in this colour, and the surface follows it.
     pub fill: Option<Rgb>,
     pub host: Option<Host>,
+    /// How far down the control lies in an element of its component's own (a field under its label).
+    pub down: f64,
+    /// The part of the control the surface is placed against, at rest: in a button group the item that opens it.
+    pub item: Option<Rect>,
     pub panel: Option<Panel>,
     /// `data-open`: it is open, or on its way.
     pub wanted: bool,
@@ -242,6 +247,12 @@ pub struct Popup {
     out: f64,
     /// Back in the control: the surface may leave the page.
     pub gone: bool,
+    /// For how many frames a surface that shut at once has been on its way out ([`LEAVING`]), and until when something in
+    /// it still changes, for which it waits (seconds).
+    leaving: u32,
+    pub busy: f64,
+    /// The shadow under the surface as it was last drawn ([`Carry::shadow`]).
+    cast: Option<(Rect, f64, f64)>,
     /// The control's box as it is now, and the height it had on the frame before: UI SDK writes that one on the
     /// surface (`--anchor-height`) after the glass has been drawn.
     anchor: Option<Rect>,
@@ -249,10 +260,33 @@ pub struct Popup {
     /// The side the surface landed on.
     pub side: Side,
     /// How far the surface on the page is from where its glass was worked out (the lag of `--anchor-height`).
-    pub slip: f64,
-    /// `data-glass-label=in`: seconds since the letters of a morphing control's label began to come back.
+    pub slip: [f64; 2],
+    /// `--glass-sway-…` as they were last written ([`nod_styles`]).
+    nodded: Option<[f64; 3]>,
+    /// `data-glass-label=in`: when the letters of a morphing control's label began to come back, and what time it is.
     spelt: Option<f64>,
+    pub now: f64,
+    /// It has come to rest on this frame, and the content is still where the last one has carried it.
+    pub left: bool,
+    /// The surface itself is on its way: its glass is drawn on every frame.
+    pub moves: bool,
+    /// Its control stood elsewhere on the last frame than on the one before it. That changes the style of the surface
+    /// (`--anchor-height` and so on), for which its glass is drawn once more; and the same of this frame.
+    pub again: bool,
+    shifted: bool,
+    /// How often that had been read again when it was last drawn (`View::read`).
+    pub read: u32,
+    still: bool,
+    /// How many choices were made in the list.
+    picks: u32,
+    told: Told,
 }
+
+/// What has the original read its two glasses again (`dirty`) as it changes: a press or a hover begins or ends, the
+/// surface opens, shuts, lands, comes, goes, is another size or on another side, a choice is made in it, the control is
+/// made of something else.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Told([bool; 5], Option<[f64; 2]>, Side, Surface, u32);
 
 /// How the control's label and the surface's list move with the glass.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -278,6 +312,9 @@ pub struct Carry {
     pub arriving: bool,
     /// `data-glass-morphing`: the label is on its way out or gone, its letters and icons at once.
     pub morphing: bool,
+    /// Reduced motion: the letters and icons of a control are never hidden, and its icons are fully opaque
+    /// (`opacity:1!important`).
+    pub still: bool,
     /// The shadow under the surface: its box, its corners, its opacity.
     pub shadow: Option<(Rect, f64, f64)>,
 }
@@ -299,8 +336,16 @@ impl Default for Carry {
             items: 0.0,
             arriving: false,
             morphing: false,
+            still: false,
             shadow: None,
         }
+    }
+}
+
+impl Carry {
+    /// Whether the label goes through a `filter`. (A browser makes the canvas below it a layer by itself then.)
+    pub(crate) fn filters(&self) -> bool {
+        self.morphing || lit(self.label_lit).is_some()
     }
 }
 
@@ -317,6 +362,13 @@ pub fn lit(a: f64) -> Option<(f64, [f64; 2])> {
     })
 }
 
+/// With reduced motion a surface that shuts leaves the page this many frames later: UI SDK first has a look at whether
+/// anything in it still moves. (Else that waits for an animation of the kit's own, which ends as the glass has landed.)
+const LEAVING: u32 = 3;
+
+/// Sixty letters have come back by then.
+const SPELLING: f64 = 1.0;
+
 /// `glass-char`: the opacity, the blur and the brightness of the letter at this place of a label that
 /// has been coming back for `t` seconds. `delay`: its `--glass-at`.
 pub fn letter(t: f64, place: usize, delay: f64, quick: bool) -> [f64; 3] {
@@ -328,11 +380,6 @@ pub fn letter(t: f64, place: usize, delay: f64, quick: bool) -> [f64; 3] {
     };
     let k = curve.at((t - place as f64 * 0.01) / long);
     [k, 10.0 * (1.0 - k), k]
-}
-
-/// How long the letters take, the last one of `count` with them.
-pub fn spelling(count: usize, delay: f64, quick: bool) -> f64 {
-    delay + count.saturating_sub(1) as f64 * 0.01 + if quick { 0.25 } else { 0.4 }
 }
 
 /// `--glass-in` of an item of a stretching list: how far it has come in, by its place in the queue
@@ -465,6 +512,7 @@ impl Popup {
 
     /// A press on an item in the list, at this place on the page.
     pub fn pick_at(&mut self, at: [f64; 2]) {
+        self.picks = self.picks.wrapping_add(1);
         let Some([x, y]) = self.host.map(|h| h.middle()) else {
             return;
         };
@@ -507,10 +555,9 @@ impl Popup {
             self.spelt = None;
             return false;
         }
-        self.spelt = self.spelt.map(|t| t + dt);
         if shut && self.not_shut {
             if self.morphs() {
-                self.spelt = Some(0.0);
+                self.spelt = Some(self.now);
             } else {
                 self.settle = SETTLE;
             }
@@ -616,12 +663,14 @@ impl Popup {
             self.step_items(goal, dt, true, None);
             self.rec.clear();
             self.rewind = None;
-            self.gone = !goal;
+            self.leaving = if goal { 0 } else { self.leaving + 1 };
+            let rested = self.leaving >= LEAVING && self.now >= self.busy;
+            self.gone = !goal && (rested || !self.still);
             self.moving = false;
             return false;
         }
         if goal {
-            self.gone = false;
+            (self.gone, self.leaving) = (false, 0);
         }
         if goal && self.open.x == 0.0 && !self.pushed {
             if !self.pressed && self.glow_hold == 0.0 && self.glow.x < 0.08 {
@@ -861,27 +910,70 @@ impl Popup {
     }
 
     /// One step; true while anything still moves.
-    pub fn step(&mut self, dt: f64, still: bool) -> bool {
+    /// `calm`: nothing at all has moved on the last one.
+    pub fn step(&mut self, dt: f64, still: bool, calm: bool) -> bool {
+        self.still = still;
         self.tall = self.anchor.map_or(self.tall, |a| a.h);
         let snap = still || (self.wanted != self.was_open && self.by_key);
         self.was_open = self.wanted;
         if std::mem::take(&mut self.late) {
             self.advance(1.0 / 60.0, snap);
         }
-        let morphing = self.advance(dt, snap);
-        self.step_swell(dt, snap) || morphing
+        let moved = std::mem::replace(&mut self.moves, false);
+        self.moves = self.advance(dt, snap);
+        self.again = std::mem::take(&mut self.shifted);
+        let swells = self.step_swell(dt, snap);
+        // (The control's glass is what carries the content, and it is drawn no more once nothing moves. The pictures of
+        // the surroundings that are taken then have it drawn again on the next frame.)
+        self.left = self.wanted && !snap && !swells && !self.moves && (moved || self.left && !calm);
+        swells || self.moves
+    }
+
+    /// How far down a surface over its control is moved by a `transform`, by any part of a px. It is laid out at the
+    /// control's edge, on a whole one.
+    pub fn transform(&self, sheet: &Rect) -> f64 {
+        let over = self.panel.and_then(|p| p.spot).and_then(|s| s.over);
+        match (self.anchor, over) {
+            (Some(at), Some(_)) if self.side == Side::Top => sheet.bottom() - at.y.round(),
+            (Some(at), Some(_)) => sheet.y - at.bottom().round(),
+            _ => 0.0,
+        }
+    }
+
+    /// Only what still changed in the surface held it on the page, and that has ended since the last frame: a browser says
+    /// so before this one is drawn.
+    pub(crate) fn let_go(&self, now: f64) -> bool {
+        !self.gone && !self.wanted && self.leaving >= LEAVING && self.busy <= now
+    }
+
+    /// The letters of its label are on their way back, or the surface is still to leave, which needs frames though nothing
+    /// of the glass moves any more.
+    pub fn waits(&self) -> bool {
+        self.left
+            || self.spelt.is_some_and(|since| self.now < since + SPELLING)
+            || self.panel.is_some() && !self.wanted
+    }
+
+    /// Whether the two glasses are to be read again on this frame ([`Told`]).
+    pub fn rereads(&mut self) -> bool {
+        let states = [
+            self.wanted,
+            self.gone,
+            self.hovered,
+            self.pressed,
+            self.panel_drawn,
+        ];
+        let size = self.panel.map(|p| [p.at.w, p.at.h]);
+        let now = Told(states, size, self.side, self.kind, self.picks);
+        std::mem::replace(&mut self.told, now) != now
     }
 
     /// The control as it stands on the page: swollen, pulled.
     pub fn anchor(&self, stretch: Stretch) -> Option<Rect> {
         let h = self.host?;
         let [x, y] = h.middle();
-        let even = stretch.sx == 1.0 && stretch.sy == 1.0;
-        let scale = |k: f64| {
-            let g = self.grow();
-            if even { fixed(g, 4) } else { fixed(g * k, 5) }
-        };
-        let (w, t) = (h.w * scale(stretch.sx), h.h * scale(stretch.sy));
+        let [kx, ky] = self.zoomed(stretch);
+        let (w, t) = (h.w * kx, h.h * ky);
         Some(Rect::new(
             x + fixed(stretch.x, 3) - w / 2.0,
             y + fixed(stretch.y, 3) - t / 2.0,
@@ -890,13 +982,39 @@ impl Popup {
         ))
     }
 
+    /// The control as its style moves and scales it, if it does.
+    pub fn borne(&self, stretch: Stretch) -> Option<Borne> {
+        let to = [fixed(stretch.x, 3), fixed(stretch.y, 3)];
+        let by = self.zoomed(stretch);
+        let at = self.anchor(stretch)?;
+        (to != [0.0; 2] || by != [1.0; 2]).then_some(Borne {
+            to,
+            by,
+            at: [at.x, at.y],
+        })
+    }
+
+    /// Its `scale`: how far it is swollen, times the stretch of a pull.
+    fn zoomed(&self, stretch: Stretch) -> [f64; 2] {
+        let g = self.grow();
+        if stretch.sx == 1.0 && stretch.sy == 1.0 {
+            [fixed(g, 4); 2]
+        } else {
+            [stretch.sx, stretch.sy].map(|k| fixed(g * k, 5))
+        }
+    }
+
     /// Puts the surface where its control is now.
     pub fn settle(&mut self, stretch: Stretch, window: [f64; 2], dpr: f64) {
-        let Some(anchor) = self.anchor(stretch) else {
+        let Some(mut anchor) = self.anchor(stretch) else {
             return;
         };
-        if self.anchor.replace(anchor).is_none() {
-            self.tall = anchor.h;
+        if let Some(item) = self.item_in(anchor) {
+            anchor = item;
+        }
+        match self.anchor.replace(anchor) {
+            None => self.tall = anchor.h,
+            Some(was) => self.shifted |= was != anchor,
         }
         let tall = self.tall;
         let Some((p, spot)) = self
@@ -912,7 +1030,45 @@ impl Popup {
         p.list.x += at.x - p.at.x;
         p.list.y += at.y - p.at.y;
         (p.at, self.side) = (at, side);
-        self.slip = spot.shift(side, anchor.h, size[1]) - spot.shift(side, tall, size[1]);
+        self.slip = [
+            0.0,
+            spot.shift(side, anchor.h, size[1]) - spot.shift(side, tall, size[1]),
+        ];
+    }
+
+    /// The item the surface is placed against, in a control that stands like this. It sways with the glass, as a label
+    /// does.
+    fn item_in(&self, control: Rect) -> Option<Rect> {
+        let (r, h) = (self.item?, self.host?);
+        let [down, sx, sy] = self.nodded.unwrap_or([0.0, 1.0, 1.0]);
+        let (w, t) = (r.w * sx, r.h * sy);
+        let [cx, cy] = r.middle();
+        let (left, top) = (cx - w / 2.0, cy + down - t / 2.0);
+        let [x, y] = [control.w / h.w.max(1e-6), control.h / h.h.max(1e-6)];
+        Some(Rect::new(
+            control.x + (left - h.x) * x,
+            control.y + (top - h.y) * y,
+            w * x,
+            t * y,
+        ))
+    }
+
+    /// After the glass is measured: what it does to the labels moves the item, and the surface goes along before the
+    /// frame is painted.
+    pub fn follow(&mut self, s: &Shape, window: [f64; 2], dpr: f64) {
+        let now = Some(nod_styles(s.sway));
+        if self.item.is_none() || std::mem::replace(&mut self.nodded, now) == now {
+            return;
+        }
+        let Some(((p, spot), anchor)) = self
+            .panel
+            .and_then(|p| Some((p, p.spot?)))
+            .zip(self.anchor(s.stretch).and_then(|a| self.item_in(a)))
+        else {
+            return;
+        };
+        let (at, _) = spot.place(anchor, anchor.h, [p.at.w, p.at.h], window, dpr);
+        self.slip = [at.x - p.at.x, at.y - p.at.y];
     }
 
     /// `readColours`: what covers the control and the surface, and whether they read as dark.
@@ -969,10 +1125,22 @@ impl Popup {
         } else {
             [whole(host.w), whole(host.h)]
         };
-        let off = |w: f64, o: f64, k: f64| if rests { 0.0 } else { noise(w, o, sc * k) };
+        let off = |w: f64, o: f64, down: f64, k: f64| {
+            if rests {
+                0.0
+            } else {
+                noise(w, o, down, sc * k)
+            }
+        };
         let a = Rect {
-            x: host.x + stretch.x + (host.w - w) / 2.0 + off(host.w, host.x, stretch.sx),
-            y: host.y + stretch.y + (host.h - h) / 2.0 + off(host.h, host.y, stretch.sy),
+            x: host.x
+                + fixed(stretch.x, 3)
+                + (host.w - w) / 2.0
+                + off(host.w, host.x, 0.0, stretch.sx),
+            y: host.y
+                + fixed(stretch.y, 3)
+                + (host.h - h) / 2.0
+                + off(host.h, host.y, self.down, stretch.sy),
             w,
             h,
         };
@@ -1258,7 +1426,9 @@ impl Popup {
         })
     }
 
-    fn lens_for(&self, at: Rect, s: &Shape, card: f64) -> Lens {
+    /// The glass of a shape on the canvas at `at`, which is laid out in the box `host_at`: what its rim mirrors rides along
+    /// with that.
+    fn lens_for(&self, at: Rect, host_at: Rect, s: &Shape, card: f64) -> Lens {
         let host = self.host.expect("measured");
         let Colours {
             dark,
@@ -1287,8 +1457,8 @@ impl Popup {
                 .then_some(Halo::Blob(s.out * l.spill)),
         });
         Lens {
-            left: at.x,
-            top: at.y,
+            left: at.x - host_at.x,
+            top: at.y - host_at.y,
             width: at.w,
             height: at.h,
             room: [0.0; 2],
@@ -1356,11 +1526,11 @@ impl Popup {
     }
 
     /// A growing shape is the whole lens, on either canvas: no control beside it.
-    fn single(&self, m: &mut Lens, s: &Shape) {
+    fn single(&self, m: &mut Lens, at: Rect, s: &Shape) {
         let (Some((g, ..)), Some(b)) = (s.grown, &s.blob) else {
             return;
         };
-        (m.cx, m.cy) = (g.cx - m.left, g.cy - m.top);
+        (m.cx, m.cy) = (g.cx - at.x, g.cy - at.y);
         (m.hx, m.hy, m.radius) = (g.hx, g.hy, g.r);
         m.blob = None;
         m.glow = m.glow.map(|l| Glowing {
@@ -1392,12 +1562,12 @@ impl Popup {
             w: (a.w + 2.0 * (TRIGGER_PAD + long_x)).ceil() + 1.0,
             h: (a.h * 1.8 + 2.0 * (TRIGGER_PAD + long_y) + thrown).ceil() + 1.0,
         };
-        let mut m = self.lens_for(at, s, if s.grown.is_some() { s.card } else { 0.0 });
+        let mut m = self.lens_for(at, a, s, if s.grown.is_some() { s.card } else { 0.0 });
         m.reflection = Some(a.h);
         if s.parted {
             m.blob = None;
         }
-        self.single(&mut m, s);
+        self.single(&mut m, at, s);
         let cut = (s.c.is_some() && self.panel_drawn && !s.parted)
             .then(|| self.seam(s, dpr).grown(SEAM_OVERLAP));
         Some((m, cut))
@@ -1436,9 +1606,10 @@ impl Popup {
             h: (a.bottom().max(c.bottom()) + PAD_BOTTOM + (-carried).max(0.0) - y).ceil(),
         };
         self.panel_drawn = true;
+        self.cast = under(s);
         if s.grown.is_some() {
-            let mut m = self.lens_for(at, s, s.card);
-            self.single(&mut m, s);
+            let mut m = self.lens_for(at, c, s, s.card);
+            self.single(&mut m, at, s);
             m.reflection = (!s.parted).then_some(a.h);
             let cut = (!s.parted).then(|| self.seam(s, dpr));
             return Some((m, cut));
@@ -1450,7 +1621,7 @@ impl Popup {
         } else {
             0.0
         };
-        let mut m = self.lens_for(at, s, card);
+        let mut m = self.lens_for(at, c, s, card);
         if let (true, Some(b)) = (s.parted, &s.blob) {
             m.screen = [s.body.cx + b.x, s.body.cy + b.y];
             (m.cx, m.cy) = (m.screen[0] - at.x, m.screen[1] - at.y);
@@ -1482,19 +1653,16 @@ impl Popup {
                 && self.panel.is_some()
                 && (self.wanted || self.rewind.is_some())
                 && self.reveal < shown,
-            spelt: self.spelt,
+            spelt: self.spelt.map(|since| self.now - since),
+            still: self.still,
             ..Carry::default()
         };
-        if let (Some(_), Some(b)) = (s.c, &s.blob) {
-            let (cx, cy) = (s.body.cx + b.x, s.body.cy + b.y);
-            let at = Rect {
-                x: cx - b.hx,
-                y: cy - b.hy,
-                w: 2.0 * b.hx,
-                h: 2.0 * b.hy,
-            };
-            k.shadow = Some((at, b.r, s.out));
-        }
+        // (A surface that is not drawn any more keeps the one it had until it leaves.)
+        k.shadow = match s.c {
+            Some(_) if s.t >= 0.004 || self.wanted => under(s),
+            Some(_) => self.cast,
+            None => None,
+        };
         let list = self.panel.map(|p| p.list);
         match self.opening {
             Opening::Stretch => k.ride[1] = s.ride,
@@ -1577,6 +1745,19 @@ impl Popup {
     }
 }
 
+/// The CSS shadow under a surface: its box, its corners, and how opaque it is.
+fn under(s: &Shape) -> Option<(Rect, f64, f64)> {
+    let b = s.c.and(s.blob.as_ref())?;
+    let (cx, cy) = (s.body.cx + b.x, s.body.cy + b.y);
+    let at = Rect {
+        x: cx - b.hx,
+        y: cy - b.hy,
+        w: 2.0 * b.hx,
+        h: 2.0 * b.hy,
+    };
+    Some((at, b.r, s.out))
+}
+
 /// The glass's box in the list's own space: `inset()` top, right, bottom, left, and the corners' two radii.
 fn clip(g: Shaped, l: Rect, [x, y]: [f64; 2], [kx, ky]: [f64; 2]) -> [f64; 6] {
     [
@@ -1622,13 +1803,20 @@ fn whole(v: f64) -> f64 {
 
 /// How far off a browser measures the near side of a length `w` at `o` that is scaled around its middle
 /// (`getBoundingClientRect`, in single precision), once the length is taken back to its own size. A hair; but it
-/// decides on which px the control's canvas begins.
-fn noise(w: f64, o: f64, scale: f64) -> f64 {
-    let (w, o, scale) = (w as f32, o as f32, scale as f32);
-    let t = w / 2.0 - w / 2.0 * scale;
-    let near = t + o;
-    let far = w * scale + t + o;
-    f64::from(near) + (f64::from(far - near) - f64::from(w)) / 2.0 - f64::from(o)
+/// decides on which px the control's canvas begins. `inner`: the part of `o` inside an element of its own, which is
+/// added by itself.
+fn noise(w: f64, o: f64, inner: f64, scale: f64) -> f64 {
+    let outer = (o - inner) as f32;
+    let (w, inner, scale) = (w as f32, inner as f32, scale as f32);
+    let t = w / 2.0 - w / 2.0 * scale + inner;
+    let near = t + outer;
+    let far = w * scale + t + outer;
+    f64::from(near) + (f64::from(far - near) - f64::from(w)) / 2.0 - o
+}
+
+/// `--glass-sway-y`, `-sx` and `-sy` as they are written.
+pub fn nod_styles([y, sx, sy]: [f64; 3]) -> [f64; 3] {
+    [fixed(y, 2), fixed(sx, 4), fixed(sy, 4)]
 }
 
 fn smallness(w: f64, h: f64) -> f64 {
@@ -1641,4 +1829,93 @@ struct Colours {
     tint: Rgb,
     cover: f64,
     card: (Rgb, f64),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn letters_come_out_of_a_blur_one_after_another() {
+        assert_eq!(letter(0.0, 0, 0.0, false), [0.0, 10.0, 0.0]);
+        assert_eq!(letter(0.05, 5, 0.0, false)[0], 0.0);
+        assert!(letter(0.06, 5, 0.0, false)[0] > 0.0);
+        assert!(letter(0.25, 0, 0.0, false)[0] < 1.0);
+        assert_eq!(letter(0.25, 0, 0.0, true), [1.0, 0.0, 1.0]);
+        // One that waits is hidden until its turn.
+        assert_eq!(letter(0.1, 0, 0.2, true)[0], 0.0);
+    }
+
+    #[test]
+    fn items_arrive_in_turn_and_the_last_ones_together() {
+        let at = gooey::ITEMS_GAP * 2.0 + gooey::ITEMS_FADE / 2.0;
+        assert!(arrived(at, 0) > arrived(at, 1) && arrived(at, 1) > arrived(at, 2));
+        assert!((arrived(at, 2) - 0.5).abs() < 1e-9);
+        let last = LAST_STAGGERED_PLACE as usize;
+        assert_eq!(arrived(9.0, last + 7), 1.0);
+        let at = gooey::ITEMS_GAP * LAST_STAGGERED_PLACE + 0.01;
+        assert_eq!(arrived(at, last), arrived(at, last + 7));
+    }
+
+    #[test]
+    fn a_weak_light_is_not_shown_and_a_strong_one_blooms() {
+        assert_eq!(lit(0.019), None);
+        let (brightness, [blur, alpha]) = lit(1.0).unwrap();
+        assert!((brightness - 1.55).abs() < 1e-9);
+        assert_eq!((blur, alpha), (7.0, 0.325));
+        assert_eq!(lit(4.0).unwrap().1, [7.0, 0.65]);
+    }
+
+    #[test]
+    fn a_surface_that_shuts_at_once_waits_for_what_moves_in_it() {
+        let spot = Spot {
+            side: Side::Bottom,
+            align: crate::place::Align::Start,
+            off: 8.0,
+            along: 0.0,
+            over: None,
+            by_script: false,
+        };
+        let list = Rect::new(6.0, 6.0, 164.0, 40.0);
+        let mut p = Popup {
+            panel: Some(Panel::new([176.0, 52.0], 24.0, list, 1, spot)),
+            wanted: true,
+            ..Popup::default()
+        };
+        p.step(0.01, true, false);
+        assert!(!p.gone && !p.waits());
+        (p.wanted, p.busy) = (false, 0.055);
+        let frames = (1..20).take_while(|i| {
+            p.now = f64::from(*i) * 0.01;
+            p.step(0.01, true, false);
+            !p.gone
+        });
+        assert_eq!(frames.count(), 5);
+        // Its component sees to it on the very frame on which that has ended.
+        p.gone = false;
+        assert!(!p.let_go(0.05) && p.let_go(0.06));
+        // By key, without reduced motion, it does not wait.
+        (p.wanted, p.by_key) = (true, true);
+        p.step(0.01, false, false);
+        assert!(!p.gone);
+        p.wanted = false;
+        p.step(0.01, false, false);
+        assert!(p.gone);
+    }
+
+    #[test]
+    fn what_a_surface_holds_gets_to_its_place_a_frame_after_it_has_landed() {
+        let mut p = Popup {
+            opening: Opening::Morph,
+            wanted: true,
+            ..Popup::default()
+        };
+        let landed = (0..1000).position(|_| !p.step(0.011, false, false));
+        assert!(landed.is_some_and(|n| n > 50) && p.left && p.waits());
+        // (Elsewhere on the page something still moves.)
+        p.step(0.011, false, false);
+        assert!(p.left);
+        p.step(0.011, false, true);
+        assert!(!p.left);
+    }
 }

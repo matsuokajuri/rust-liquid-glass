@@ -118,6 +118,11 @@ impl Transition {
         self.from != self.to && now < self.since + self.time - 1e-7
     }
 
+    /// When it comes to rest, or did.
+    pub fn ends(&self) -> f64 {
+        self.since + self.time
+    }
+
     pub fn value(&self, now: f64) -> f64 {
         if !self.moving(now) {
             return self.to;
@@ -130,19 +135,28 @@ impl Transition {
         self.go_after(to, now, 0.0, time, ease);
     }
 
+    /// The same, for one that may still be on its way: a browser turns it where the last frame, at `last`, showed it.
+    pub fn turn(&mut self, to: f64, last: f64, now: f64, time: f64, ease: Ease) {
+        self.leave(to, last, now, 0.0, time, ease);
+    }
+
     /// The same with a `transition-delay`.
     pub fn go_after(&mut self, to: f64, now: f64, delay: f64, time: f64, ease: Ease) {
+        self.leave(to, now, now, delay, time, ease);
+    }
+
+    fn leave(&mut self, to: f64, last: f64, now: f64, delay: f64, time: f64, ease: Ease) {
         if to == self.to {
             return;
         }
-        let here = self.value(now);
+        let here = self.value(last);
         if time + delay <= 0.0 || here == to {
             *self = Self::at(to);
             return;
         }
         let (mut share, mut back) = (1.0, here);
-        if self.moving(now) && self.back == to {
-            let gone = self.ease.at((now - self.since) / self.time);
+        if self.moving(last) && self.back == to {
+            let gone = self.ease.at((last - self.since) / self.time);
             share = (gone * self.share + 1.0 - self.share).abs().clamp(0.0, 1.0);
             back = self.to;
         }

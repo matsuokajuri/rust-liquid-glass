@@ -179,9 +179,14 @@ pub struct Look {
 
 /// How large the surface of these rows is.
 pub fn size(rows: &[Row]) -> [f64; 2] {
+    size_within(rows, AROUND)
+}
+
+/// The same with this much around the rows.
+pub fn size_within(rows: &[Row], around: f64) -> [f64; 2] {
     let wide = rows.iter().map(Row::width).fold(0.0, f64::max);
     let tall: f64 = rows.iter().map(Row::height).sum();
-    [(wide + 2.0 * AROUND).max(MIN_WIDTH), tall + 2.0 * AROUND]
+    [(wide + 2.0 * around).max(MIN_WIDTH), tall + 2.0 * around]
 }
 
 /// The box of each row, from the top left of a list this wide.
@@ -200,12 +205,12 @@ pub fn boxes(rows: &[Row], width: f64) -> Vec<Rect> {
         .collect()
 }
 
-/// The item under `at` (from the top left of the list).
-pub fn hit(rows: &[Row], width: f64, at: [f64; 2]) -> Option<usize> {
+/// The item the pointer is on. `list`: how the list stands, from its top left.
+pub fn hit(rows: &[Row], width: f64, list: &Matrix, at: [f64; 2]) -> Option<usize> {
     boxes(rows, width)
         .iter()
         .zip(rows)
-        .position(|(b, r)| r.is_item() && b.has(at))
+        .rposition(|(b, r)| r.is_item() && b.hit(&[ROW_CORNERS; 4], list, at))
 }
 
 /// The item `way` leads to from `here`: round and round, over the disabled ones too, as in a menu of UI SDK.
@@ -290,14 +295,14 @@ fn one(scene: &mut Scene, row: &Row, b: Rect, look: Look, lit: bool) {
     if row.kind == Kind::Line {
         return scene.fill(b, 0.0, with_alpha(ink, 0.15));
     }
-    if lit {
-        scene.fill(b, ROW_CORNERS, with_alpha(ink, 0.1));
-    }
     let ink = match (row.destructive, look.dark) {
         (true, true) => RED_ON_DARK,
         (true, false) => RED,
         _ => ink,
     };
+    if lit {
+        scene.fill(b, ROW_CORNERS, with_alpha(ink, 0.1));
+    }
     let color = with_alpha(ink, 1.0);
     if row.kind == Kind::Label {
         return row
@@ -363,8 +368,10 @@ mod tests {
         let b = boxes(&rows, 200.0);
         assert_eq!(b[0], Rect::new(0.0, 0.0, 200.0, 28.0));
         assert_eq!(b[2], Rect::new(14.0, 72.0, 172.0, 1.0));
-        assert_eq!(hit(&rows, 200.0, [5.0, 30.0]), Some(1));
-        assert_eq!(hit(&rows, 200.0, [5.0, 10.0]), None);
+        assert_eq!(hit(&rows, 200.0, &Matrix::ONE, [5.0, 48.0]), Some(1));
+        // (Its corners are round for the pointer too.)
+        assert_eq!(hit(&rows, 200.0, &Matrix::ONE, [2.0, 30.0]), None);
+        assert_eq!(hit(&rows, 200.0, &Matrix::ONE, [5.0, 10.0]), None);
         assert_eq!(size(&[]), [176.0, 12.0]);
     }
 

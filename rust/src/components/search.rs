@@ -4,13 +4,13 @@
 //! Command.
 // MIT, https://github.com/bilalgursen/liquid-glass
 
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, VecDeque};
 
 use super::field::{Field, Write};
-use super::opener::{DISABLED, FOCUS, INK, WHITE, round_has};
+use super::opener::{DISABLED, FOCUS, INK, WHITE};
 use super::{Component, Event, Key, Tick};
-use crate::css::{EASE_OUT, Ease, QUICK_OUT, SOFT_OUT, Transition};
+use crate::css::{EASE_OUT, Ease, QUICK_OUT, SOFT_OUT, Transition, laid};
 use crate::engine::{Engine, Id, View};
 use crate::layer::{Bud, Drops, Host, Make, Optics, fixed};
 use crate::scene::{
@@ -71,8 +71,8 @@ const TOP: f64 = 24.0;
 const ICON: f64 = 20.0;
 const FAINT: f64 = 0.6;
 const HALF: f64 = 0.5;
-/// What completes the text lies on a wash as tall as the letters of the font reach (16 px of it).
-const WASH: f64 = 21.0;
+/// What completes the text lies on a wash as tall as its line.
+const WASH: f64 = 24.0;
 const WASH_CORNERS: f64 = 5.0;
 /// Text longer than this is not completed.
 const COMPLETES: usize = 32;
@@ -203,6 +203,9 @@ pub struct GlassSearch {
     pub arrive: bool,
     /// A chosen result takes a while: the field empties only when you call [`Self::settle`].
     pub settles: bool,
+    /// So many frames after results are listed the field knows how tall they are. A page finds that out once it has laid
+    /// them out: mostly by the next frame.
+    pub learns: usize,
     /// How wide a scroll bar is that takes room of its own. 0 where bars lie over the page.
     pub bar: f64,
 
@@ -218,6 +221,8 @@ pub struct GlassSearch {
     shown: Results,
     here: Option<usize>,
     scroll: f64,
+    /// How far the row of chips is scrolled, where it is too long for the field.
+    slid: f64,
     chosen: Option<(usize, String)>,
     /// A result whose action has not ended, and the turn it was chosen in.
     pending: Vec<(usize, String, u64)>,
@@ -229,19 +234,27 @@ pub struct GlassSearch {
     over: Option<On>,
     pressed: Option<On>,
     /// Since when it is waited on, and whether its layers are out.
+    waited_on: bool,
     since: Option<f64>,
     apart: bool,
-    /// Until when its droplets are on their way in.
+    /// Until when its droplets are on their way in, and whether that time is up.
     melting: Option<f64>,
+    melted: bool,
 
     tall: Spring,
     /// How tall the glass is, and what cuts the results: a frame behind it.
     height: f64,
     cut: f64,
     goal: (f64, bool),
+    /// How tall the results have been on the last frames.
+    listed: VecDeque<f64>,
     driven: bool,
+    /// It has got to its height on this frame, and has the glass measured once more.
+    landed: bool,
     pad: Transition,
     line: Transition,
+    /// It was on the page on the last frame.
+    lined: bool,
     flows: bool,
     flowing: Option<f64>,
     /// When it was first seen.
@@ -278,6 +291,7 @@ impl GlassSearch {
             limit: 50,
             arrive: false,
             settles: false,
+            learns: 1,
             bar: 0.0,
             layer: None,
             sent: BTreeMap::new(),
@@ -291,6 +305,7 @@ impl GlassSearch {
             shown: Results::default(),
             here: None,
             scroll: 0.0,
+            slid: 0.0,
             chosen: None,
             pending: Vec::new(),
             focus: None,
@@ -299,16 +314,21 @@ impl GlassSearch {
             hovered: false,
             over: None,
             pressed: None,
+            waited_on: false,
             since: None,
             apart: false,
             melting: None,
+            melted: false,
             tall: Spring::at(HEIGHT),
             height: HEIGHT,
             cut: HEIGHT,
             goal: (HEIGHT, false),
+            listed: VecDeque::new(),
             driven: false,
+            landed: false,
             pad: Transition::at(END),
             line: Transition::at(0.0),
+            lined: false,
             flows: false,
             flowing: None,
             born: None,
@@ -348,7 +368,7 @@ impl GlassSearch {
     /// Gives the field the keyboard, or takes it away.
     pub fn set_focus(&mut self, on: bool) {
         self.focus = on.then_some(Focus::Field);
-        self.wait();
+        self.wait(true);
     }
 
     /// What is to be looked up in the layers that answer later, once for each.
@@ -469,6 +489,9 @@ impl GlassSearch {
 
         let open = self.active() && (!self.rows.is_empty() || self.waiting.is_empty());
         if open != self.open {
+            if open && !self.leaving {
+                self.slid = 0.0;
+            }
             (self.open, self.leaving) = (open, !open);
             self.scroll = 0.0;
         }
@@ -485,20 +508,22 @@ impl GlassSearch {
             self.focus = None;
         }
         self.follow();
-        self.wait();
+        self.wait(true);
         self.flow();
     }
 
-    /// The layers bud off once the empty field has been waited on, under focus or the pointer.
-    fn wait(&mut self) {
+    /// The layers bud off once the empty field has been waited on, under focus or the pointer. `now`: a press or a key
+    /// counts from when it happened; a hover from the first frame that shows it.
+    fn wait(&mut self, now: bool) {
         let waits = (self.focus.is_some() || self.hovered) && !self.active() && self.fit() > 0;
-        if !waits {
+        self.waited_on = waits;
+        if waits && now {
+            self.since.get_or_insert(self.now);
+        } else if !waits {
             self.since = None;
             if std::mem::take(&mut self.apart) {
-                self.melting = Some(self.now + MELT);
+                (self.melting, self.melted) = (Some(self.now + MELT), false);
             }
-        } else if self.since.is_none() {
-            self.since = Some(self.now);
         }
     }
 
@@ -535,8 +560,13 @@ impl GlassSearch {
         self.rows.first().filter(|_| self.open && back)
     }
 
-    /// The box the text has.
-    fn text_box(&self) -> Rect {
+    /// The box of the glass now, as far as it has opened.
+    pub fn stands(&self) -> Rect {
+        Rect::new(self.at.x, self.at.y, self.at.w, self.height)
+    }
+
+    /// The box the text has: where the window of an input method belongs.
+    pub fn text_box(&self) -> Rect {
         let x = self
             .chosen_box()
             .map_or(self.at.x + EDGE + IN + LENS, |r| r.right())
@@ -580,7 +610,7 @@ impl GlassSearch {
         let mut chips = Vec::new();
         if of.chips.len() > 1 {
             y += CHIPS_TOP;
-            let mut x = CHIPS_IN;
+            let mut x = CHIPS_IN - self.slid;
             for l in of.chips.iter().filter_map(|l| self.layers.get(*l)) {
                 let w = chip_wide(l);
                 chips.push(Rect::new(x, y, w, CHIP));
@@ -618,6 +648,31 @@ impl GlassSearch {
         }
     }
 
+    /// How far the row of chips can be scrolled.
+    fn slides(&self, chips: &[Rect]) -> f64 {
+        let end = chips.last().map_or(0.0, |r| r.right() + self.slid);
+        (end + CHIPS_IN - (self.at.w - 2.0 * EDGE)).max(0.0)
+    }
+
+    /// The box the row of chips is cut to (`overflow-x-auto`), from the top left of the body.
+    fn chips_box(&self) -> Rect {
+        Rect::new(0.0, 1.0, self.at.w - 2.0 * EDGE, CHIPS_TOP + CHIP)
+    }
+
+    /// A chip that takes the focus is scrolled into view, by its nearer edge.
+    fn show_chip(&mut self, i: usize) {
+        let chips = self.body(&self.shown).chips;
+        let (wide, most) = (self.at.w - 2.0 * EDGE, self.slides(&chips));
+        if let Some(r) = chips.get(i) {
+            if r.x < 0.0 {
+                self.slid += r.x;
+            } else if r.right() > wide {
+                self.slid += r.right() - wide;
+            }
+        }
+        self.slid = self.slid.clamp(0.0, most);
+    }
+
     /// The highlighted result is scrolled into view, by its nearer edge.
     fn follow(&mut self) {
         let body = self.body(&self.shown);
@@ -640,46 +695,58 @@ impl GlassSearch {
     /// What lies there.
     fn hit(&self, engine: &Engine, at: [f64; 2]) -> Option<On> {
         if self.apart {
-            let rides = engine.views.get(&self.id).map(|v| v.layer.rides());
-            for (i, ride) in rides.unwrap_or_default().iter().enumerate() {
-                let r = self.droplet(i);
-                let [x, y] = r.middle();
-                let far = (at[0] - x - ride.x).hypot(at[1] - y);
-                if far <= HEIGHT / 2.0 * ride.size {
-                    return Some(On::Droplet(i));
-                }
+            let all = self.droplets(engine);
+            let on = |(r, _): &(Rect, f64)| r.hit(&[r.w / 2.0; 4], &Matrix::ONE, at);
+            if let Some(i) = all.iter().rposition(on) {
+                return Some(On::Droplet(i));
             }
         }
-        let host = Rect::new(self.at.x, self.at.y, self.at.w, self.height);
-        if !round_has(host, (HEIGHT / 2.0).min(self.height / 2.0), at) {
+        let host = self.stands();
+        let corner = (HEIGHT / 2.0).min(self.height / 2.0);
+        if !host.hit(&[corner; 4], &Matrix::ONE, at) {
             return None;
         }
         if self
             .chosen_box()
-            .is_some_and(|r| round_has(r, CHIP / 2.0, at))
+            .is_some_and(|r| r.hit(&[CHIP / 2.0; 4], &Matrix::ONE, at))
         {
             return Some(On::Chosen);
         }
         let [x, y] = self.under();
-        let in_body = [at[0] - x, at[1] - y];
+        let here = Matrix::shift(x, y);
         if self.open && at[1] < self.at.y + EDGE + self.cut {
             let body = self.body(&self.shown);
             let chip = body
                 .chips
                 .iter()
-                .position(|r| round_has(*r, CHIP / 2.0, in_body));
+                .position(|r| r.hit(&[CHIP / 2.0; 4], &here, at))
+                .filter(|_| self.chips_box().hit(&[0.0; 4], &here, at));
             if let Some(i) = chip {
                 return Some(On::Chip(i));
             }
-            if body.list.has(in_body) {
-                let p = [in_body[0], in_body[1] - body.list.y + self.scroll];
+            if body.list.hit(&[0.0; 4], &here, at) {
+                let list = Matrix::shift(x, y + body.list.y - self.scroll);
                 let mut rows = body.rows.iter();
-                if let Some(i) = rows.position(|r| round_has(*r, ROW_CORNERS, p)) {
+                if let Some(i) = rows.position(|r| r.hit(&[ROW_CORNERS; 4], &list, at)) {
                     return Some(On::Row(i));
                 }
             }
         }
         Some(On::Body)
+    }
+
+    /// The box of each layer's droplet as it rides out of the field, and how far out it is (0 to 1).
+    pub fn droplets(&self, engine: &Engine) -> Vec<(Rect, f64)> {
+        let rides = engine.views.get(&self.id).map(|v| v.layer.rides());
+        let rides = rides.unwrap_or_default().into_iter().enumerate();
+        rides
+            .map(|(i, ride)| {
+                let [x, y] = self.droplet(i).middle();
+                let size = HEIGHT * ride.size;
+                let at = Rect::new(x + ride.x - size / 2.0, y - size / 2.0, size, size);
+                (at, ride.out)
+            })
+            .collect()
     }
 
     /// The box of each result on the page, as it is listed now.
@@ -729,7 +796,7 @@ impl GlassSearch {
             } else {
                 engine.leave(self.id);
             }
-            self.wait();
+            self.wait(false);
         }
         if let Some(On::Row(i)) = self.over.filter(|_| was != at)
             && self.rows.get(i).is_some_and(|r| !r.item.disabled)
@@ -744,7 +811,7 @@ impl GlassSearch {
         self.pressed = self.over;
         let Some(on) = self.over else {
             self.focus = None;
-            self.wait();
+            self.wait(true);
             return false;
         };
         let body = self.body(&self.shown);
@@ -760,7 +827,7 @@ impl GlassSearch {
             On::Droplet(i) => Focus::Droplet(i),
             On::Row(_) | On::Body => Focus::Field,
         });
-        self.wait();
+        self.wait(true);
         true
     }
 
@@ -819,7 +886,10 @@ impl GlassSearch {
                 return true;
             }
             self.focus = self.next(focus, shift);
-            self.wait();
+            if let Some(Focus::Chip(i)) = self.focus {
+                self.show_chip(i);
+            }
+            self.wait(true);
             return self.focus.is_some();
         }
         if focus != Focus::Field {
@@ -878,8 +948,17 @@ impl GlassSearch {
     /// The field's height: it rides a spring into its results and back over them. Open, a new count of results gives
     /// it its new height at once.
     fn grow(&mut self, dt: f64, quick: bool) {
-        let body = if self.open && self.melting.is_none() {
+        let listed = if self.open || self.leaving {
             (self.body(&self.shown).tall + 0.5).floor()
+        } else {
+            0.0
+        };
+        self.listed.push_back(listed);
+        while self.listed.len() > self.learns + 1 {
+            self.listed.pop_front();
+        }
+        let body = if self.open && self.melting.is_none() {
+            self.listed[0]
         } else {
             0.0
         };
@@ -894,6 +973,7 @@ impl GlassSearch {
             }
         }
         if !self.driven {
+            self.leaving = false;
             return;
         }
         let [mass, stiffness, damping] = match (self.open, quick) {
@@ -910,15 +990,18 @@ impl GlassSearch {
         // What cuts the results stays a frame behind the glass.
         self.cut = self.height;
         // (A swing past the shut field is held just short of it.)
-        self.height = fixed(self.tall.x.max(HEIGHT * 0.85), 2);
+        self.height = laid(fixed(self.tall.x.max(HEIGHT * 0.85), 2));
         if !moving {
             self.land();
+            // (The page lets go of the results after this frame.)
+            self.leaving = !self.open;
         }
     }
 
     fn land(&mut self) {
         self.tall = Spring::at(self.goal.0);
         (self.height, self.cut, self.driven) = (self.goal.0, self.goal.0, false);
+        self.landed = true;
         if !self.open {
             self.leaving = false;
         }
@@ -934,7 +1017,7 @@ impl GlassSearch {
             }
         };
         v.make.surface = self.surface;
-        let at = Rect::new(self.at.x, self.at.y, self.at.w, self.height);
+        let at = self.stands();
         v.host = Some(Host::of(at, [HEIGHT / 2.0; 4], self.behind));
         v.wide = Some(self.at.w);
         let fit = self.fit();
@@ -1069,7 +1152,13 @@ impl Component for GlassSearch {
             Event::Wheel(at, by) => {
                 let [x, y] = self.under();
                 let body = self.body(&self.shown);
-                if !self.open || !body.list.has([at[0] - x, at[1] - y]) {
+                let on = [at[0] - x, at[1] - y];
+                if self.open && !body.chips.is_empty() && self.chips_box().has(on) && by[0] != 0.0 {
+                    let most = self.slides(&body.chips);
+                    self.slid = (self.slid + by[0]).clamp(0.0, most);
+                    return true;
+                }
+                if !self.open || !body.list.has(on) {
                     return false;
                 }
                 let most = (body.inner - body.list.h).max(0.0);
@@ -1080,10 +1169,17 @@ impl Component for GlassSearch {
     }
 
     fn step(&mut self, tick: Tick, engine: &mut Engine) -> bool {
-        (self.now, self.still, self.window) = (tick.now, tick.still, engine.window);
+        let last = std::mem::replace(&mut self.now, tick.now);
+        (self.still, self.window) = (tick.still, engine.window);
         self.born.get_or_insert(tick.now);
+        if std::mem::take(&mut self.melted) {
+            self.melting = None;
+        }
         let quick = engine.tempo_of(self.tempo) == Tempo::Quick;
         self.grow(tick.dt, quick);
+        if std::mem::take(&mut self.landed) {
+            engine.wake();
+        }
         let room = self.fit() as f64 * (HEIGHT + APART);
         let (pad, time) = match (self.apart, quick) {
             (true, false) => (room + APART, ROW),
@@ -1092,13 +1188,14 @@ impl Component for GlassSearch {
             (false, true) => (END, quick::ROW_BACK),
         };
         let time = if tick.still { 0.0 } else { time };
-        self.pad.go(pad, tick.now, time, SOFT_OUT);
+        self.pad.turn(pad, last, tick.now, time, SOFT_OUT);
         // (It is there at once with the results, and fades with the last letter.)
-        if self.open && self.line.target() == 0.0 && !self.line.moving(tick.now) {
+        let lined = std::mem::replace(&mut self.lined, self.open || self.leaving);
+        if self.open && !lined {
             self.line.set(1.0);
-        } else if self.open || self.leaving {
+        } else if self.lined {
             let to = f64::from(u8::from(self.open));
-            self.line.go(to, tick.now, LINE_FADE, QUICK_OUT);
+            self.line.turn(to, last, tick.now, LINE_FADE, QUICK_OUT);
         } else {
             self.line.set(0.0);
         }
@@ -1109,20 +1206,20 @@ impl Component for GlassSearch {
         }
         self.mount(engine);
         // A timer that has run out by this frame is seen on the next one: the page answers it after it has drawn.
-        let mut soon = self.driven || self.pad.moving(tick.now) || self.line.moving(tick.now);
-        if let Some(since) = self.since.filter(|_| !self.apart) {
-            soon = true;
+        if self.waited_on && !self.apart {
+            let since = *self.since.get_or_insert(tick.now);
             self.apart = tick.now >= since + self.layers_after.max(0.0);
         }
-        if let Some(until) = self.melting {
-            soon = true;
-            if tick.now >= until {
-                self.melting = None;
-            }
-        }
+        self.melted = self.melting.is_some_and(|until| tick.now >= until);
         self.flow();
-        let caret = self.focus == Some(Focus::Field);
-        soon || caret || self.flows || self.arriving()[1] != 1.0
+        self.driven
+    }
+
+    fn waits(&self) -> bool {
+        let timed = self.waited_on && !self.apart || self.melting.is_some();
+        let moves = self.pad.moving(self.now) || self.line.moving(self.now) || self.flows;
+        // (The caret blinks.)
+        timed || moves || self.focus == Some(Focus::Field) || self.arriving()[1] != 1.0
     }
 
     fn shape(&mut self, engine: &mut Engine) {
@@ -1306,16 +1403,24 @@ impl GlassSearch {
             ..Group::default()
         };
         scene.group(fades, |scene| scene.fill(line, 0.0, with_alpha(ink, 0.1)));
-        for (i, (l, r)) in self.shown.chips.iter().zip(&body.chips).enumerate() {
-            let Some(l) = self.layers.get(*l) else {
-                continue;
-            };
-            let r = Rect::new(x + r.x, y + r.y, r.w, r.h);
-            self.paint_chip(scene, l, r, ink, self.over == Some(On::Chip(i)));
-            if self.focus == Some(Focus::Chip(i)) && self.by_key {
-                scene.line(r, CHIP / 2.0, 2.0, FOCUS);
+        let row = self.chips_box();
+        let long = self.slides(&body.chips) > 0.0;
+        let cut = Group {
+            clip: long.then(|| (Rect::new(x + row.x, y + row.y, row.w, row.h), [0.0; 4])),
+            ..Group::default()
+        };
+        scene.group(cut, |scene| {
+            for (i, (l, r)) in self.shown.chips.iter().zip(&body.chips).enumerate() {
+                let Some(l) = self.layers.get(*l) else {
+                    continue;
+                };
+                let r = Rect::new(x + r.x, y + r.y, r.w, r.h);
+                self.paint_chip(scene, l, r, ink, self.over == Some(On::Chip(i)));
+                if self.focus == Some(Focus::Chip(i)) && self.by_key {
+                    scene.line(r, CHIP / 2.0, 2.0, FOCUS);
+                }
             }
-        }
+        });
         if self.shown.rows.is_empty() {
             let to = [
                 x + (wide - self.none.size[0]) / 2.0,
@@ -1479,6 +1584,41 @@ mod tests {
         press(&mut s, &mut e, Key::Enter);
         assert_eq!(s.chosen(), Some((2, "ni\u{f1}o".into())));
         assert!(s.query().is_empty() && !s.is_open() && s.leaving);
+    }
+
+    #[test]
+    fn a_row_of_chips_too_long_for_the_field_scrolls() {
+        let layer = |says: &str| SearchLayer {
+            chip: even()(says),
+            name: even()(says),
+            after: even()(says),
+            items: vec![item("note")],
+            ..SearchLayer::default()
+        };
+        let layers = ["Applications", "Documents", "Messages"]
+            .map(layer)
+            .to_vec();
+        let (hint, none) = (even()("Search"), even()("None"));
+        let mut s = GlassSearch::new(1, [100.0, 50.0, 250.0], layers, even(), hint, none, 0);
+        let mut e = Engine::default();
+        (e.dpr, e.window) = (1.0, [900.0, 700.0]);
+        s.set_focus(true);
+        e.frame_with(0.0, &mut [&mut s]);
+        s.event(&Event::Text("n".into()), &mut e);
+        e.frame_with(0.01, &mut [&mut s]);
+        let wide = 250.0 - 2.0 * EDGE;
+        let chips = |s: &GlassSearch| s.body(&s.shown).chips;
+        assert!(chips(&s)[0].x == CHIPS_IN && chips(&s)[2].right() > wide);
+        // By the wheel as far as it goes, and back to what the keyboard comes to.
+        let [x, y] = s.under();
+        let wheel = Event::Wheel([x + 50.0, y + 20.0], [999.0, 0.0]);
+        assert!(s.event(&wheel, &mut e));
+        assert!((chips(&s)[2].right() - (wide - CHIPS_IN)).abs() < 1e-9);
+        // (The first takes the completion.)
+        press(&mut s, &mut e, Key::Tab);
+        press(&mut s, &mut e, Key::Tab);
+        assert!(s.focus == Some(Focus::Chip(0)));
+        assert_eq!(chips(&s)[0].x, 0.0);
     }
 
     #[test]

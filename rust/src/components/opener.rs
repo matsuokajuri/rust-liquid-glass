@@ -5,7 +5,7 @@
 use crate::components::Key;
 use crate::engine::{Engine, Id, View};
 use crate::layer::{Host, Make, fixed};
-use crate::popup::{Carry, Opening, Panel, Popup, letter, lit};
+use crate::popup::{Carry, Opening, Panel, Popup, letter, lit, nod_styles};
 use crate::press::Stretch;
 use crate::scene::{Group, Matrix, Owner, PictureId, Rect, Rgba, Scene, Words, with_alpha};
 use crate::spring::Tempo;
@@ -72,6 +72,8 @@ pub struct Opener {
     pub panel: Id,
     /// The control's box on the page, at rest, and its corners. Out of a button group: the group's.
     pub at: Rect,
+    /// How far down it lies in an element of its component's own (a field under its label).
+    pub down: f64,
     pub corners: f64,
     /// What takes the press, when that is only a part of `at` (an item of a group).
     pub button: Option<Rect>,
@@ -86,12 +88,21 @@ pub struct Opener {
     /// `data-glass-fill`: the colour the control is painted in.
     pub fill: Option<Rgb>,
     pub disabled: bool,
+    /// Its surface is mounted once and for all, and not each time it opens (Select).
+    pub stays: bool,
+    /// The control holds pictures and no text at all ([`crate::engine::View::wordless`]). A menu and a popover see that
+    /// from the face they are given; out of a button group, its owner says so.
+    pub wordless: bool,
     /// It has the keyboard: keys act on it. Set by [`Opener::focus`].
     pub focused: bool,
     open: bool,
     /// Whether what last pressed anything on the page was a key (`byKey`), and whether the focus shows for it.
     by_key: bool,
+    /// A ring shows that the keyboard is on it (`:focus-visible`).
+    pub ring: bool,
     hovered: bool,
+    /// Where the open surface lay as the pointer was last looked for.
+    laid: Option<Rect>,
     /// Pressed while shut: it opens when let go on the control.
     waiting: bool,
     pointer: Option<[f64; 2]>,
@@ -103,6 +114,7 @@ impl Opener {
             trigger,
             panel,
             at,
+            down: 0.0,
             corners: 999.0,
             button: None,
             behind: WHITE,
@@ -112,10 +124,14 @@ impl Opener {
             surface: Surface::Hybrid,
             fill: None,
             disabled: false,
+            stays: false,
+            wordless: false,
             focused: false,
             open: false,
             by_key: false,
+            ring: false,
             hovered: false,
+            laid: None,
             waiting: false,
             pointer: None,
         }
@@ -128,12 +144,15 @@ impl Opener {
     /// Opens or shuts it. `by_key`: at once, without the motion.
     pub fn turn(&mut self, open: bool) {
         self.open = open;
+        // (What opens takes the keyboard, and gives it back with a ring only if a key has shut it.)
+        self.ring &= !open;
         self.waiting = false;
     }
 
     /// Gives it the keyboard, or takes it away. `shown`: it came by a key, so a ring shows it.
     pub fn focus(&mut self, on: bool, shown: bool) {
         self.focused = on;
+        self.ring = on && shown;
         if on {
             self.by_key = shown;
         }
@@ -141,7 +160,7 @@ impl Opener {
 
     /// Any key anywhere: what opens or shuts next does so without motion.
     pub fn keyed(&mut self) {
-        self.by_key = true;
+        (self.by_key, self.ring) = (true, true);
     }
 
     pub fn by_key(&self) -> bool {
@@ -150,6 +169,13 @@ impl Opener {
 
     pub fn pointer(&self) -> Option<[f64; 2]> {
         self.pointer
+    }
+
+    /// What its control shows.
+    pub fn holds(&mut self, face: &[Piece]) {
+        if !face.is_empty() {
+            self.wordless = face.iter().all(|p| matches!(p, Piece::Icon(..)));
+        }
     }
 
     /// The glass it needs, put into the engine or brought up to date there.
@@ -175,8 +201,10 @@ impl Opener {
         v.host = Some(host);
         v.make.surface = self.surface;
         v.disabled = self.disabled;
+        v.wordless = self.wordless;
         let v = engine.views.entry(self.panel).or_insert_with(glass);
         v.choices = self.opening == Opening::Grow;
+        v.anew = !self.stays;
         let quick = engine.tempo_of(self.tempo) == Tempo::Quick;
         let (p, panel) = engine
             .popups
@@ -188,7 +216,7 @@ impl Opener {
         p.quick = quick;
         p.kind = self.surface;
         p.fill = self.fill;
-        p.host = Some(host);
+        (p.host, p.down, p.item) = (Some(host), self.down, self.button);
         p.wanted = self.open;
         p.by_key = self.by_key;
     }
@@ -204,10 +232,13 @@ impl Opener {
 
     /// The surface while it is on the page: from its opening until it is back in the control.
     pub fn show(&self, engine: &mut Engine, panel: Panel) {
+        let now = engine.clock;
         let Some((p, _)) = engine.popups.get_mut(&self.trigger) else {
             return;
         };
-        if !self.open && (p.gone || p.panel.is_none()) {
+        // (One that never leaves the page is hidden at once where nothing may move.)
+        let hidden = self.stays && engine.still;
+        if !self.open && (p.gone || p.panel.is_none() || hidden || p.let_go(now)) {
             p.panel = None;
             // (The next one is a new surface: it starts without this one's light.)
             if let Some(v) = engine.views.get_mut(&self.panel) {
@@ -230,33 +261,32 @@ impl Opener {
     pub fn sheet(&self, engine: &Engine) -> Option<Rect> {
         let (p, _) = engine.popups.get(&self.trigger)?;
         let at = p.panel?.at;
-        Some(Rect::new(at.x, at.y + p.slip, at.w, at.h))
+        Some(Rect::new(at.x + p.slip[0], at.y + p.slip[1], at.w, at.h))
     }
 
     /// Whether `at` is on the open surface.
     pub fn on_sheet(&self, engine: &Engine, at: [f64; 2]) -> bool {
-        self.open && self.sheet(engine).is_some_and(|r| r.has(at))
+        let panel = engine.popups.get(&self.trigger).and_then(|(p, _)| p.panel);
+        let corners = [panel.map_or(0.0, |p| p.radius); 4];
+        self.open
+            && self
+                .sheet(engine)
+                .is_some_and(|r| r.hit(&corners, &Matrix::ONE, at))
     }
 
-    /// Where a point of the page is on the list at rest. The list rides its glass, zoomed and cut to it: what is cut
-    /// off is not under the pointer.
-    pub fn on_list(&self, engine: &Engine, at: [f64; 2]) -> Option<[f64; 2]> {
+    /// How the list stands, by which the boxes it has at rest are found under the pointer: it rides its glass, zoomed
+    /// and cut to it. None where `at` is on what is cut off.
+    pub fn on_list(&self, engine: &Engine, at: [f64; 2]) -> Option<Matrix> {
         let (p, _) = engine.popups.get(&self.trigger)?;
         let list = p.panel?.list;
-        let list = Rect::new(list.x, list.y + p.slip, list.w, list.h);
+        let list = Rect::new(list.x + p.slip[0], list.y + p.slip[1], list.w, list.h);
         let k = self.carry(engine);
-        let middle = list.middle();
-        let at = [0, 1].map(|i| {
-            let zoom = k.zoom[i].max(1e-3);
-            (at[i] - middle[i] - k.ride[i]) / zoom + middle[i]
-        });
+        let how = Matrix::about(list.middle(), k.zoom, k.ride);
         let seen = k.clip.is_none_or(|[top, right, bottom, left, ..]| {
-            at[0] >= list.x + left
-                && at[0] < list.right() - right
-                && at[1] >= list.y + top
-                && at[1] < list.bottom() - bottom
+            let (w, h) = (list.w - left - right, list.h - top - bottom);
+            Rect::new(list.x + left, list.y + top, w, h).hit(&[0.0; 4], &how, at)
         });
-        seen.then_some(at)
+        seen.then_some(how)
     }
 
     /// Whether `at` is on the control as it stands: swollen, pulled, with its round corners, and not under the surface.
@@ -272,13 +302,20 @@ impl Opener {
                     .map_or(Stretch::default(), |v| v.stretch),
             )
         });
-        let r = stands.unwrap_or(self.at);
-        let corner = self.corners.min(r.w / 2.0).min(r.h / 2.0);
-        round_has(r, corner, at)
+        let (own, r) = (self.at, stands.unwrap_or(self.at));
+        let corner = self.corners.min(own.w / 2.0).min(own.h / 2.0);
+        // (Its corners are scaled with it.)
+        let [[x0, y0], [x1, y1]] = [own.middle(), r.middle()];
+        let by = [r.w / own.w.max(1e-6), r.h / own.h.max(1e-6)];
+        let how = Matrix::about(own.middle(), by, [x1 - x0, y1 - y0]);
+        own.hit(&[corner; 4], &how, at)
     }
 
     fn on_button(&self, engine: &Engine, at: [f64; 2]) -> bool {
-        self.on_control(engine, at) && self.button.is_none_or(|b| b.has(at))
+        self.on_control(engine, at)
+            && self
+                .button
+                .is_none_or(|b| b.hit(&[0.0; 4], &Matrix::ONE, at))
     }
 
     /// The pointer is at `at` now, or gone.
@@ -288,11 +325,25 @@ impl Opener {
             Some(at) => engine.pointer(at),
             None => engine.pointer_gone(),
         }
-        self.hover(engine);
+        self.look(engine);
     }
 
-    /// Whether the pointer is over the control, which also changes when something opens over it.
+    /// A press or its end is here. (The light goes by where the pointer moves alone.)
+    fn touched(&mut self, engine: &mut Engine, at: [f64; 2]) {
+        self.pointer = Some(at);
+        self.look(engine);
+    }
+
+    /// Whether the pointer is over the control changes as something opens over it, too. (A browser looks again once it
+    /// has laid something out anew, which a control does not need to be for its swelling and its being pulled.)
     pub fn hover(&mut self, engine: &mut Engine) {
+        let sheet = self.sheet(engine).filter(|_| self.open);
+        if std::mem::replace(&mut self.laid, sheet) != sheet {
+            self.look(engine);
+        }
+    }
+
+    fn look(&mut self, engine: &mut Engine) {
         let over = self.pointer.is_some_and(|at| self.on_control(engine, at));
         if over != self.hovered {
             self.hovered = over;
@@ -307,7 +358,7 @@ impl Opener {
     /// A press on the open surface, or on one that came out of it: the pointer has the say again.
     pub fn pointed(&mut self, engine: &mut Engine, at: [f64; 2]) {
         self.by_key = false;
-        self.moved(engine, Some(at));
+        self.touched(engine, at);
         if let Some((p, _)) = engine.popups.get_mut(&self.trigger) {
             p.by_key = false;
         }
@@ -317,6 +368,7 @@ impl Opener {
     pub fn down(&mut self, engine: &mut Engine, at: [f64; 2]) -> Turn {
         self.pointed(engine, at);
         let on = !self.disabled && self.on_control(engine, at);
+        self.ring &= on;
         if on {
             engine.down(self.trigger, at, None);
         }
@@ -332,7 +384,7 @@ impl Opener {
     /// The pointer is let go.
     pub fn up(&mut self, engine: &mut Engine, at: [f64; 2]) -> Turn {
         engine.up();
-        self.moved(engine, Some(at));
+        self.touched(engine, at);
         if std::mem::take(&mut self.waiting) && self.on_button(engine, at) {
             Turn::Open
         } else {
@@ -397,8 +449,27 @@ impl Opener {
                 };
                 scene.group(moved, |scene| {
                     inside(scene);
-                    if self.focused && self.by_key && !self.open && !self.disabled {
-                        scene.line(self.at.grown(4.0), corner + 4.0, 2.0, FOCUS);
+                    if self.focused && self.ring && !self.open && !self.disabled {
+                        // (The browser's layer begins with the ring, whose first px it smooths twice where it is scaled. It
+                        // begins also between two px then, and is so many whole px wide and high: it cuts the ring's first and
+                        // last ones where they end within it.)
+                        let ring = self.at.grown(4.0);
+                        let scaled = by.0[0] != 1.0 || by.0[3] != 1.0;
+                        let whole = |v: f64, by: f64| {
+                            let k = by.abs().max(1e-6) * engine.dpr;
+                            (v * k - 1e-6).ceil() / k
+                        };
+                        let [w, h] = if scaled {
+                            [whole(ring.w, by.0[0]), whole(ring.h, by.0[3])]
+                        } else {
+                            [ring.w + 9.0, ring.h + 9.0]
+                        };
+                        let layer = Group {
+                            clip: Some((Rect::new(ring.x, ring.y, w, h), [0.0; 4])),
+                            loose: scaled,
+                            ..Group::default()
+                        };
+                        scene.group(layer, |scene| scene.line(ring, corner + 4.0, 2.0, FOCUS));
                     }
                 });
             });
@@ -420,31 +491,28 @@ impl Opener {
         };
         let k = self.carry(engine);
         let shown = p.panel.map_or(sheet, |p| p.at);
+        // (What is in a surface over its control stands on the grid from where that is laid out.)
+        let part = p.transform(&sheet);
+        let moved = Group {
+            matrix: Matrix::shift(0.0, part),
+            ..Group::default()
+        };
+        let sheet = Rect::new(sheet.x, sheet.y - part, sheet.w, sheet.h);
         scene.within(Owner::Skip, |scene| {
             scene.within(Owner::Host(self.panel), |scene| {
-                if let Some((at, r, out)) = k.shadow {
-                    cast(scene, sheet, shown, at, r, out, p.dark());
-                }
-                scene.glass(self.panel);
-                let at = Rect::new(sheet.x + list.x, sheet.y + list.y, list.w, list.h);
-                ride(scene, &k, at, |scene| inside(scene, [at.x, at.y]));
+                scene.group(moved, |scene| {
+                    if let Some((mut at, r, out)) = k.shadow {
+                        at.y -= part;
+                        let shown = Rect::new(shown.x, shown.y - part, shown.w, shown.h);
+                        cast(scene, sheet, shown, at, r, out, p.dark());
+                    }
+                    scene.glass(self.panel);
+                    let at = Rect::new(sheet.x + list.x, sheet.y + list.y, list.w, list.h);
+                    ride(scene, &k, at, inside);
+                });
             });
         });
     }
-}
-
-/// Whether a box with round corners has this point: the browser lets a pointer through at the corners.
-pub fn round_has(r: Rect, corner: f64, at: [f64; 2]) -> bool {
-    if !r.has(at) {
-        return false;
-    }
-    let x = (r.x + corner - at[0])
-        .max(at[0] - (r.right() - corner))
-        .max(0.0);
-    let y = (r.y + corner - at[1])
-        .max(at[1] - (r.bottom() - corner))
-        .max(0.0);
-    x * x + y * y <= corner * corner
 }
 
 /// `data-glass-card-shadow`: the surface's drop shadow is CSS, and follows the surface as it swells out of the
@@ -498,12 +566,20 @@ fn cast(
 }
 
 /// The list rides its glass: moved, zoomed about its middle, cut to the glass, out of focus and lit.
-fn ride(scene: &mut Scene, k: &Carry, at: Rect, inside: impl FnOnce(&mut Scene)) {
+fn ride(scene: &mut Scene, k: &Carry, mut at: Rect, inside: impl FnOnce(&mut Scene, [f64; 2])) {
     let out = fixed(k.out, 3);
     if out <= 0.0 {
         return;
     }
     let [zx, zy] = k.zoom.map(|z| fixed(z, 4));
+    // (What is scaled is so from a whole px: the browser drops the rest.)
+    let whole = |v: f64| (v + 0.5 + 1e-6).floor();
+    if zx != 1.0 {
+        at.x = whole(at.x);
+    }
+    if zy != 1.0 {
+        at.y = whole(at.y);
+    }
     let [x, y] = k.ride.map(|v| fixed(v, 2));
     let matrix = Matrix::about(at.middle(), [zx, zy], [x, y]);
     let clip = k.clip.map(|c| {
@@ -527,7 +603,9 @@ fn ride(scene: &mut Scene, k: &Carry, at: Rect, inside: impl FnOnce(&mut Scene))
         bloom: light.map(|(_, b)| b),
         ..Group::default()
     };
-    scene.group(shown, |scene| scene.group(moved, inside));
+    scene.group(shown, |scene| {
+        scene.group(moved, |scene| inside(scene, [at.x, at.y]));
+    });
 }
 
 /// The label of a control: its pieces in a row in the middle of `at`. It sways with the glass, is lit by the press,
@@ -568,11 +646,7 @@ pub fn row(scene: &mut Scene, face: &[Piece], [mut x, y]: [f64; 2], ink: Rgb) {
 /// What an element of a control goes through with the glass (`[data-glass-anchor] > :not(canvas)`).
 pub fn sway(scene: &mut Scene, k: &Carry, at: Rect, inside: impl FnOnce(&mut Scene)) {
     let light = lit(k.label_lit);
-    let [y, sx, sy] = [
-        fixed(k.sway[0], 2),
-        fixed(k.sway[1], 4),
-        fixed(k.sway[2], 4),
-    ];
+    let [y, sx, sy] = nod_styles(k.sway);
     let moved = Group {
         matrix: Matrix::about(at.middle(), [sx, sy], [0.0, y]),
         opacity: if k.morphing { fixed(k.label, 3) } else { 1.0 },
@@ -601,13 +675,14 @@ pub fn write(
 ) {
     match piece {
         Piece::Icon(picture, alpha) => {
-            if k.morphing {
+            if k.morphing && !k.still {
                 return;
             }
             let back = k.spelt.map(|t| letter(t, 0, 0.0, quick));
             let r = Rect::new(at[0], at[1], ICON, ICON);
             // (An animated icon is as opaque as the animation says, and stays so until the next opening.)
-            let color = with_alpha(ink, if back.is_some() { 1.0 } else { *alpha });
+            let full = back.is_some() || k.still;
+            let color = with_alpha(ink, if full { 1.0 } else { *alpha });
             scene.group(coming(back), |scene| {
                 scene
                     .items
@@ -615,7 +690,7 @@ pub fn write(
             });
         }
         Piece::Text(words) if spells => {
-            if k.morphing {
+            if k.morphing && !k.still {
                 return;
             }
             for (i, (picture, r)) in words.letters.iter().enumerate() {

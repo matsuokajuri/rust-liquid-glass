@@ -154,10 +154,9 @@ pub fn toast(dark: bool) -> Make {
 }
 
 /// A card that opens over the page in a component of its own (a menu's submenu): `surfaceCard`.
+/// (It keeps the dark Card's outline too.)
 pub fn sheet(dark: bool) -> Make {
-    let mut m = pane(dark);
-    m.optics.outline = None;
-    m
+    pane(dark)
 }
 
 /// What opens over a dark page where the controls around it are made of `around`: `liquid` ones are tinted black,

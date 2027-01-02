@@ -124,8 +124,11 @@ impl GlassSelect {
     ) -> Self {
         let y = at[1] + label.size[1] + UNDER_LABEL;
         let host = Rect::new(at[0], y, WIDE, TALL);
+        let mut opener = Opener::new(trigger, panel, host, Opening::Stretch);
+        opener.down = y - at[1];
+        opener.stays = true;
         Self {
-            opener: Opener::new(trigger, panel, host, Opening::Stretch),
+            opener,
             label,
             placeholder,
             chevron,
@@ -185,7 +188,7 @@ impl GlassSelect {
     }
 
     /// The options that are in the list: those whose label, or whose group's name, has what was typed in it.
-    fn shown(&self) -> Vec<usize> {
+    pub fn shown(&self) -> Vec<usize> {
         let query = self.query();
         let has = |w: &Words| found(&w.says, query).is_some();
         (0..self.choices.len())
@@ -281,6 +284,8 @@ impl GlassSelect {
 
     fn shut(&mut self) {
         self.opener.turn(false);
+        // (A text field shows that it has the keyboard, however it came by it, and so does what gets it from one.)
+        self.opener.ring |= self.find.is_some();
         (self.here, self.pressed) = (None, None);
     }
 
@@ -352,10 +357,12 @@ impl GlassSelect {
             .filter(|_| self.opener.on_sheet(engine, at))?;
         let list = self.list(self.lines().1);
         let seen = Rect::new(sheet.x + list.x, sheet.y + list.y, list.w, list.h);
-        let at = self.opener.on_list(engine, at)?;
+        let m = self.opener.on_list(engine, at)?;
         let all = self.boxes(engine);
-        let (i, _) = all.iter().find(|(_, r)| r.has(at))?;
-        (seen.has(at) && !self.choices[*i].disabled).then_some(*i)
+        let (i, _) = all
+            .iter()
+            .rfind(|(_, r)| r.hit(&[ROW_CORNERS; 4], &m, at))?;
+        (seen.hit(&[LIST_CORNERS; 4], &m, at) && !self.choices[*i].disabled).then_some(*i)
     }
 
     /// Enter and Space light the surface around the option they choose.
@@ -606,6 +613,7 @@ impl Component for GlassSelect {
                     engine.down(self.opener.panel, *at, self.pressed.map(|_| [wide, ROW]));
                 } else if self.opener.down(engine, *at) == Turn::Shut {
                     self.shut();
+                    self.opener.ring &= self.opener.on_control(engine, *at);
                 }
             }
             Event::Up(at) => {
@@ -649,6 +657,11 @@ impl Component for GlassSelect {
         false
     }
 
+    fn waits(&self) -> bool {
+        // (The caret blinks.)
+        self.find.is_some() && self.is_open()
+    }
+
     fn paint(&self, engine: &Engine, scene: &mut Scene) {
         let k = self.opener.carry(engine);
         let ink = self.opener.ink(engine);
@@ -674,7 +687,7 @@ impl Component for GlassSelect {
                     scene,
                     self.chevron,
                     [arrow.x, arrow.y],
-                    with_alpha(ink, FAINT),
+                    with_alpha(ink, if k.still { 1.0 } else { FAINT }),
                 );
             });
         });

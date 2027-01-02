@@ -13,8 +13,9 @@ use std::rc::Rc;
 
 use wgpu::{TextureFormat, TextureView};
 
-use crate::engine::{Engine, Id};
+use crate::engine::{Borne, Engine, Id};
 use crate::path::{Cut, Path, per_radian};
+use crate::popup::Carry;
 use crate::scene::{
     Group, Item, Matrix, Own, Owner, Paint, PictureId, Rect, Rgba, Scene, Sheet, Small,
 };
@@ -585,9 +586,10 @@ impl Walk<'_> {
 
     /// Where glass lies. A layer of one's own takes other glass from where its canvas is laid out (`style.left` and so
     /// on, as glass-tab-bar.tsx does): how its owner has stretched it is not known there.
-    fn stands(&self, m: &Lens, laid: Laid) -> Rect {
+    fn stands(&self, id: Id, m: &Lens, laid: Laid) -> Rect {
         if self.page_to.is_none() {
-            return stands(m, laid);
+            let [x, y] = self.f.engine.views.get(&id).map_or([0.0; 2], |v| v.slip);
+            return stands(m, laid).moved(x, y);
         }
         let ([w, h], [x, y]) = (laid.size, laid.middle.map(|v| v * m.scale));
         Rect::new(m.screen[0] - x, m.screen[1] - y, w * m.scale, h * m.scale)
@@ -914,7 +916,7 @@ impl Painter {
         self.shut.retain(|id, _| f.engine.views.contains_key(id));
         self.glass.retain(|id, c| {
             let view = f.engine.views.get(id);
-            if view.is_some_and(|v| v.lens.is_none()) {
+            if view.is_some_and(|v| v.lens.is_none() && !v.anew) {
                 self.shut.extend(c.around.take().map(|a| (*id, a)));
             }
             view.is_some_and(|v| v.lens.is_some())
@@ -1749,20 +1751,35 @@ impl Painter {
                         .filter(|c| c.times > 0)
                         .map(|c| (c.out.clone(), c.times))
                     else {
-                        let r = w.stands(m, Laid::of(m));
+                        let r = w.stands(*id, m, Laid::of(m));
                         self.lacks |= !empty(meet(around(&w.glass_to, &r), place.room));
                         continue;
                     };
-                    let mut r = w.stands(m, self.lies(*id, m, w));
+                    let mut r = w.stands(*id, m, self.lies(*id, m, w));
+                    let mut through = [0.0; 4];
+                    let veiled = w.f.engine.carries.get(id).is_some_and(Carry::filters);
                     if w.page {
-                        r = self.glass_at(&r, *id, m, w);
+                        let view = w.f.engine.views.get(id);
+                        let by = shifted(&place.matrix, &w.glass_to);
+                        let even = m.scale == 1.0 && m.stretched == [1.0; 2];
+                        if let Some(b) = view.and_then(|v| v.borne).filter(|_| even) {
+                            r = snapped(&r, w.f.grid);
+                            let wordless = view.is_some_and(|v| v.wordless && !veiled);
+                            (r, through) = borne(&r, &b, w.f.grid, w.f.dpr, wordless);
+                        } else if by != [0.0; 2] && even && w.along == [0.0; 2] {
+                            // (A canvas in something that was moved stands on the grid from there.)
+                            let [x, y] = [(r.x, by[0]), (r.y, by[1])].map(|(v, by)| laid(v, by));
+                            r = snapped(&Rect::new(x, y, r.w, r.h), w.f.grid).moved(by[0], by[1]);
+                        } else {
+                            r = self.glass_at(&r, *id, m, w);
+                        }
                     }
                     let at = Place {
                         matrix: w.glass_to,
                         ..place
                     };
                     let by = (w.f.engine.views.get(id))
-                        .filter(|v| w.page && v.wordless)
+                        .filter(|v| w.page && v.wordless && !veiled && v.borne.is_none())
                         .map(|v| v.carried())
                         .filter(|by| by.x == 0.0 && by.y == 0.0 && by.sx != 1.0)
                         .map_or(0.0, |by| {
@@ -1771,6 +1788,7 @@ impl Painter {
                     self.canvas_on(
                         &tex,
                         &r,
+                        through,
                         &at,
                         layer,
                         Some(u64::from(*id) << 40 | times),
@@ -1798,6 +1816,7 @@ impl Painter {
                     self.canvas_on(
                         &tex,
                         &snap(&s.at),
+                        [0.0; 4],
                         &Place { matrix, ..place },
                         layer,
                         Some(sum),
@@ -2329,13 +2348,15 @@ impl Painter {
         self.put(it, &around(&place.matrix, r), place, layer, Some(&view));
     }
 
-    /// A canvas drawn by other code: a glass, or a control's own. `hard`: as Chrome's compositor lays one, whose edge is
+    /// A canvas drawn by other code: a glass, or a control's own. `through`: how large the texels of a layer are that it
+    /// comes through on its way, and where the first one begins. `hard`: as Chrome's compositor lays one, whose edge is
     /// not smoothed while it stands upright: a px is in it or not. (A droplet that reaches past its canvas shows it.)
     #[allow(clippy::too_many_arguments)]
     fn canvas_on(
         &mut self,
         tex: &Tex,
         r: &Rect,
+        through: [f64; 4],
         place: &Place,
         layer: &mut Layer,
         version: Option<u64>,
@@ -2345,7 +2366,7 @@ impl Painter {
         let it = self.shape(
             4,
             r,
-            [0.0; 4],
+            through,
             [0.0, 0.0, 0.0, place.opacity as f32],
             [0.0, 0.0, hard, between],
             [0.0; 2],
@@ -2570,7 +2591,7 @@ impl Painter {
                     )
                 }
                 Item::Glass(id) => match f_lens(w.f.engine, *id) {
-                    Some(m) => around(&w.glass_to, &w.stands(m, self.lies(*id, m, w))),
+                    Some(m) => around(&w.glass_to, &w.stands(*id, m, self.lies(*id, m, w))),
                     None => continue,
                 },
                 Item::Small(s) => around(
@@ -3118,7 +3139,7 @@ impl Painter {
                                 // Pixels are worked out four at a time, in squares that begin at
                                 // even places. A square that the scissor cuts gets wrong slopes
                                 // from some software renderers, so whole ones are drawn; the shader
-                                // hides what was not asked for, which it is told in the instance.
+                                // leaves out what was not asked for, which it is told in the instance.
                                 let mut start = 0;
                                 if let Some([x, y, w, h]) = *room {
                                     let (l, t) = (x & !1, y & !1);
@@ -3179,6 +3200,44 @@ fn rect(r: &Rect) -> [f32; 4] {
 /// A border is a whole number of px wide, and never nothing.
 fn border(width: f64, grid: f64) -> f64 {
     (width * grid).floor().max(1.0) / grid
+}
+
+/// By how much a group has been moved on the page `to`, where that is all that has been done to it.
+fn shifted(group: &Matrix, to: &Matrix) -> [f64; 2] {
+    let [part, page] = [group.0, to.0];
+    if part[..4] == page[..4] && page[0] > 0.0 && page[3] > 0.0 {
+        [(part[4] - page[4]) / page[0], (part[5] - page[5]) / page[3]]
+    } else {
+        [0.0; 2]
+    }
+}
+
+/// Where a canvas at `v` is laid out in a host that is moved `by` so much. Its `left` and `top` undo that, in 64ths of a
+/// px, cut off towards nothing; and since it reaches out of its host they are below that.
+fn laid(v: f64, by: f64) -> f64 {
+    if by == 0.0 {
+        v
+    } else {
+        ((v - by) * 64.0 - 1e-6).ceil() / 64.0
+    }
+}
+
+/// Where the canvas of a host lies that is moved and scaled, and the layer it comes through (see `canvas_on`).
+fn borne(r: &Rect, b: &Borne, grid: f64, dpr: f64, wordless: bool) -> (Rect, [f64; 4]) {
+    if b.to != [0.0; 2] {
+        // Laid out a fraction of a px off its host's corner, it is painted from a whole one on, and then scaled.
+        let off = |v: f64, by: f64| (laid(v, by) * grid + 0.5 + 1e-6).floor() / grid - (v - by);
+        let x = r.x + off(r.x, b.to[0]) * b.by[0];
+        let y = r.y + off(r.y, b.to[1]) * b.by[1];
+        return (Rect::new(x, y, r.w, r.h), [0.0; 4]);
+    }
+    // Chrome paints the canvas of a host without text with the rest of it. What is scaled is painted half as large again as the page, so as not to be painted anew at every step, and as
+    // large as the page once it is smaller than that.
+    if b.by == [1.0; 2] || !wordless {
+        return (*r, [0.0; 4]);
+    }
+    let [x, y] = b.by.map(|k| k / (dpr * if k > 1.0 { 1.5 } else { 1.0 }));
+    (*r, [x, y, b.at[0], b.at[1]])
 }
 
 /// A box of the layout on whole px: each side by itself, as browsers put it there.
@@ -3506,6 +3565,24 @@ mod tests {
         assert_eq!(snapped(&r, 2.0), Rect::new(160.5, 20.5, 120.5, 80.0));
         assert_eq!(border(1.0, 1.5), 1.0 / 1.5);
         assert_eq!(border(0.2, 2.0), 0.5);
+    }
+
+    #[test]
+    fn a_canvas_in_a_host_that_is_scaled_lies_where_a_browser_has_it() {
+        // (A fraction of a px that undoes the host's is cut off at 64ths.)
+        assert_eq!((laid(3.3, 0.0), laid(3.0, 0.01)), (3.3, 192.0 / 64.0));
+        let r = Rect::new(10.0, 20.0, 81.0, 120.0);
+        let by = |k: f64| Borne {
+            to: [0.0; 2],
+            by: [k; 2],
+            at: [26.0, 56.0],
+        };
+        let small = |k: f64| borne(&r, &by(k), 2.0, 2.0, true);
+        assert_eq!(small(1.0), (r, [0.0; 4]));
+        assert_eq!(small(1.02), (r, [0.34, 0.34, 26.0, 56.0]));
+        assert_eq!(small(0.98), (r, [0.49, 0.49, 26.0, 56.0]));
+        // With text in its host it is a layer by itself.
+        assert_eq!(borne(&r, &by(1.02), 2.0, 2.0, false), (r, [0.0; 4]));
     }
 
     #[test]
