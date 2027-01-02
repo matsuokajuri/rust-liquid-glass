@@ -25,6 +25,9 @@ pub struct Shots {
     dpr: f64,
     /// Words and icons are left out on both sides.
     pub bare: bool,
+    /// Their icons are only without colour (an opacity of 0 is the other way to hide one): the original still makes an
+    /// image of each, and its pictures of the page wait for that one.
+    pub faint: bool,
     /// The whole page is held against theirs, not only what is around the glass.
     pub everywhere: bool,
     /// Where else the two are held against each other than around glass, in CSS px: what has none.
@@ -132,6 +135,7 @@ impl Shots {
             size,
             dpr,
             bare: true,
+            faint: false,
             everywhere: false,
             around: Vec::new(),
             letters: Vec::new(),
@@ -199,9 +203,11 @@ impl Shots {
                     Item::Ink(..) | Item::Stroke { .. } | Item::Drawn { .. } | Item::Picture(..)
                 )
             });
-            // (The stage shows its icons with an opacity of 0: no picture of the page waits for one of which nothing is left.)
+            // (Where the stage shows its icons with an opacity of 0, no picture of the page waits for one of which nothing is
+            // left.)
             let mut open = Vec::new();
-            for i in 0..scene.items.len() {
+            let all = if self.faint { 0 } else { scene.items.len() };
+            for i in 0..all {
                 match &scene.items[i] {
                     Item::Open(_) => open.push((i, true)),
                     Item::Close => {

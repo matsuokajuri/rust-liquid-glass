@@ -434,8 +434,8 @@ pub fn run(
     // (Recorded with only the words and the caller's icons hidden: what the kit itself draws in their colour is held
     // against theirs too.)
     let inked = trace.told["extra"]["inked"] == true;
-    if let Some(shots) = shots.as_mut().filter(|_| inked) {
-        shots.bare = false;
+    if let Some(shots) = shots.as_mut() {
+        (shots.bare, shots.faint) = (!inked, true);
     }
     let bare = |parts: &[Box<dyn Part>], scene: &mut Scene| {
         if inked {

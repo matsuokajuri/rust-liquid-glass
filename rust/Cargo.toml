@@ -19,7 +19,8 @@ path = "examples/gallery/main.rs"
 [dev-dependencies]
 png = "0.18"
 pollster = "0.4"
-serde_json = "1"
+# (The times of a recording are read to the last bit: a hold of three frames ends there.)
+serde_json = { version = "1", features = ["float_roundtrip"] }
 swash = "0.2"
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
 
