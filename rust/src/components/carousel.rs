@@ -584,6 +584,11 @@ pub struct GlassCarousel {
     glide: Glide,
     places: Places,
     shown: Vec<Shown>,
+    /// Where the slides stood, and as what, when the glass pictured what is around it on this frame: its loop may run
+    /// before the one that moves them.
+    stood: Option<Vec<(Rect, Shown)>>,
+    /// On which frame the slides began to be read after a rest (s), while they are.
+    looks: Option<f64>,
     /// How far ahead the glass draws them, under a finger.
     lead: f64,
     begun: bool,
@@ -610,6 +615,8 @@ pub struct GlassCarousel {
     /// Since when the play button's icon comes in: none, not shown yet, or then.
     swap: Option<f64>,
     swapped: bool,
+    /// How often that has changed: each time another `<svg>` takes the place of the last.
+    swaps: u32,
     /// The row of controls does not fit in at 48 px: they are 32 px.
     tight: bool,
     /// Something has been put into that row or taken out of it since it was last looked at, at this width.
@@ -682,6 +689,8 @@ impl GlassCarousel {
             glide: Glide::default(),
             places: Places::default(),
             shown: Vec::new(),
+            stood: None,
+            looks: None,
             lead: 0.0,
             begun: false,
             until: 0.0,
@@ -701,6 +710,7 @@ impl GlassCarousel {
             fill: Fill::default(),
             swap: None,
             swapped: options.playing,
+            swaps: 0,
             tight: false,
             unfit: false,
             settled: false,
@@ -1071,6 +1081,12 @@ impl GlassCarousel {
             0.0
         };
         (self.was, self.seen) = (at, Some(now));
+    }
+
+    /// Every slide's box on the page, and what its face wears.
+    fn stand_now(&self) -> Vec<(Rect, Shown)> {
+        let all = self.shown.iter().enumerate();
+        all.map(|(i, shown)| (self.home(i), *shown)).collect()
     }
 
     /// The kit's own frame.
@@ -1490,6 +1506,7 @@ impl GlassCarousel {
         // (The icon of the play button changes as every glass button's does.)
         if self.swapped != self.rail.playing {
             (self.swapped, self.swap) = (self.rail.playing, Some(now));
+            self.swaps = self.swaps.wrapping_add(1);
             self.unfit = true;
         }
         let count = self.rail.count();
@@ -2097,6 +2114,12 @@ impl Component for GlassCarousel {
             self.touch(now);
             engine.scrolled(self.id, self.places.window);
         }
+        let looks = |c: &Self| c.rail.queue.contains(&Job::Look);
+        self.looks = self.looks.or(Some(tick.now)).filter(|_| looks(self));
+        let stood = self
+            .looks
+            .is_some_and(|since| engine.leads(since))
+            .then(|| self.stand_now());
         for job in std::mem::take(&mut self.rail.queue) {
             match job {
                 Job::Look => self.look(now),
@@ -2104,6 +2127,8 @@ impl Component for GlassCarousel {
             }
             self.heard(now);
         }
+        self.looks = self.looks.filter(|_| looks(self));
+        self.stood = stood.filter(|all| *all != self.stand_now());
         self.picture();
         let dots = self.step_dots(tick);
         if self.places.small != self.small() {
@@ -2379,6 +2404,34 @@ mod tests {
         assert!(!c.playing());
         run(&mut c, &mut e, t, 0.1);
         assert_eq!(c.page(), 3);
+    }
+
+    #[test]
+    fn glass_pictures_the_slides_where_they_stood_before_its_own_loop_ran() {
+        let (mut c, mut e, t) = ready(|_| ());
+        assert!(c.stood.is_none());
+        let at = middle(&c, Part::Next);
+        press(&mut c, &mut e, at);
+        // (The press has the glass run first: it then goes first as long as both go on.)
+        let t = run(&mut c, &mut e, t, 0.1);
+        let before = c.stand_now();
+        let t = run(&mut c, &mut e, t, 0.01);
+        assert!(before != c.stand_now());
+        assert_eq!(c.stood, Some(before));
+        // Once nothing moves any more there is nothing to tell apart.
+        run(&mut c, &mut e, t, 4.0);
+        assert!(c.stood.is_none() && c.looks.is_none());
+    }
+
+    #[test]
+    fn each_press_of_play_puts_another_icon_in_its_place() {
+        let (mut c, mut e, mut t) = ready(|o| o.playing = false);
+        for swaps in 1..=3 {
+            let at = middle(&c, Part::Play);
+            press(&mut c, &mut e, at);
+            t = run(&mut c, &mut e, t, 0.1);
+            assert_eq!((c.swaps, c.rail.playing), (swaps, swaps % 2 == 1));
+        }
     }
 
     #[test]

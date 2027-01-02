@@ -296,10 +296,12 @@ fn turned(angle: f32) -> vec2<f32> {
 fn fine(p: vec2<f32>) -> vec2<f32> {
     return round(p * 256.0) / 256.0;
 }
-// Which of the samples are on the inside of an edge that goes round clockwise, as seen with y downwards.
+// Which of the samples are on the inside of an edge that goes round clockwise, as seen with y downwards. One that lies
+// right on it is inside only of what is below it or to the right of it, as a GPU has it (the top-left rule).
 fn within(s: array<vec4<f32>, 2>, a: vec2<f32>, b: vec2<f32>) -> vec4<bool> {
     let e = b - a;
-    return e.x * (s[1] - a.y) - e.y * (s[0] - a.x) >= vec4(0.0);
+    let side = e.x * (s[1] - a.y) - e.y * (s[0] - a.x);
+    return select(side > vec4(0.0), side >= vec4(0.0), vec4(e.y < 0.0 || (e.y == 0.0 && e.x > 0.0)));
 }
 
 fn three(s: array<vec4<f32>, 2>, a: vec2<f32>, b: vec2<f32>, c: vec2<f32>) -> vec4<bool> {

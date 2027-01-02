@@ -191,6 +191,9 @@ pub struct Group {
     /// It is an `<svg>`, and this is its box in the group's own px: as a browser does, it is put on whole px of the page,
     /// and all that is in it with it. `matrix` is then its own, and goes about that place.
     pub svg: Option<Rect>,
+    /// Which of the `<svg>`s that take turns in this place it is: one that has just taken the place of another is in no
+    /// picture for other glass before the next frame, as a browser has to make an image of it first.
+    pub which: u32,
     /// It is a box with a `transform` (or `scale`, `translate`), and this is its top left in the group's own px. What is
     /// in it, glass too, lies on whole px as it is laid out, and not where the matrix takes it; where it is scaled, its
     /// own top left does.
@@ -211,12 +214,34 @@ pub struct Group {
     /// whole px of the page, whatever its transform is, and forgets what was left over. `matrix` goes about that place.
     /// (Together with `layer` this is in the px of what the group is in, and that one in the group's own.)
     pub corner: Option<[f64; 2]>,
-    /// By how much its `translate` has carried it. What is in it, and `corner`, say where they are now: a browser puts them
-    /// on whole px where they are laid out, and moves them from there.
+    /// Who sees it.
+    pub sight: Sight,
+    /// By how much its `translate` has carried it. What is in it says where it is now: a browser puts that on whole px where
+    /// it is laid out, and moves it from there. (For things that say where they are laid out: `stands`.)
     pub moved: [f64; 2],
     /// `clip` is a CSS `clip-path`: the browser leaves it between the px, where it puts the clip of a box
     /// (`overflow: hidden`) on whole ones.
     pub loose: bool,
+}
+
+/// Who sees a group.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sight {
+    #[default]
+    All,
+    /// The page alone.
+    Page,
+    /// The pictures alone that glass takes of what is behind it and around it. (In the original the glass and what moves
+    /// a thing each have a frame loop of their own, and where that of the glass runs first, its pictures show the thing
+    /// where it was on the frame before: such a thing is painted twice.)
+    Pictures,
+}
+
+impl Sight {
+    /// Whether the page, or else a picture, goes without it.
+    pub(crate) fn hides(self, page: bool) -> bool {
+        self == if page { Self::Pictures } else { Self::Page }
+    }
 }
 
 impl Default for Group {
@@ -232,11 +257,13 @@ impl Default for Group {
             path: None,
             mask: Vec::new(),
             svg: None,
+            which: 0,
             stands: None,
             backdrop: None,
             layer: None,
             alone: false,
             corner: None,
+            sight: Sight::All,
             moved: [0.0; 2],
             loose: false,
         }

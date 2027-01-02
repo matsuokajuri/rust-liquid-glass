@@ -644,6 +644,8 @@ fn play(path: &str, show: usize) -> [usize; 6] {
     let step = |c: &mut GlassCarousel, engine: &mut Engine, ms: f64| {
         engine.frame_with(ms / 1e3, &mut [c as &mut dyn Component])
     };
+    // (How long the page had stood still before a recording: how old the pictures of the surroundings are as it begins.)
+    let held = trace.told["held"].as_f64().unwrap_or(HELD);
     let mut shots = pixels::Shots::beside(path, dpr);
     if let Some(s) = &mut shots {
         s.bare = false;
@@ -674,13 +676,13 @@ fn play(path: &str, show: usize) -> [usize; 6] {
         let ms = match i {
             _ if comes.is_some() => start - back * 1e-4,
             ..20 => start - back * 11.0,
-            20..=40 => start - HELD - back * 0.1,
-            _ => start - HELD - back * 11.0,
+            20..=40 => start - held - back * 0.1,
+            _ => start - held - back * 11.0,
         };
         let moving = step(&mut c, &mut engine, ms);
         // (One whose controls are still to rise has pictured what is around them already, from where they rest.)
         let seen = if comes.is_some() {
-            !fades && i == 2
+            !engine.still && i == 2
         } else {
             i < 120
         };

@@ -346,8 +346,9 @@ fn apart(sent: &[u8], now: &Uniforms) -> f32 {
     })
 }
 
-/// An icon as a picture of the page shows it: how large, in what colour, and since when.
+/// An icon as a picture of the page shows it: which one, how large, in what colour, and since when.
 struct Icon {
+    which: u32,
     size: [i64; 2],
     color: [u8; 4],
     since: f64,
@@ -617,7 +618,6 @@ impl Walk<'_> {
         let Some([x, y]) = g.corner.filter(|_| self.page) else {
             return Matrix::ONE;
         };
-        let [x, y] = [x - g.moved[0], y - g.moved[1]];
         let to = self.snapped(&Rect::new(x, y, 0.0, 0.0));
         Matrix::shift(to.x - x, to.y - y)
     }
@@ -2094,7 +2094,7 @@ impl Painter {
     /// Whether an icon is in a picture of the page yet. The original makes an image of each `<svg>` it pictures (`drawSvg` of
     /// dom-snapshot.ts), and another one when its colour or its size in whole px is another: that is there from the next
     /// frame on, and then the glass is read again as if its host had changed.
-    fn arrives(&mut self, inside: &[Item], lies: &Room, w: &Walk<'_>) -> bool {
+    fn arrives(&mut self, inside: &[Item], which: u32, lies: &Room, w: &Walk<'_>) -> bool {
         let who = self.owner;
         let to = w.glass_to.0;
         let size =
@@ -2110,7 +2110,7 @@ impl Painter {
         let known = self
             .icons
             .get(&who)
-            .filter(|i| (i.size, i.color) == (size, color))
+            .filter(|i| (i.which, i.size, i.color) == (which, size, color))
             .map(|i| i.since);
         if known.is_some_and(|since| since < now) {
             return true;
@@ -2118,6 +2118,7 @@ impl Painter {
         if !self.looks {
             if known.is_none() {
                 let icon = Icon {
+                    which,
                     size,
                     color,
                     since: now,
@@ -2141,7 +2142,7 @@ impl Painter {
         if icon.is_some() {
             self.owner.1 += 1;
         }
-        if g.opacity * place.opacity < if w.page { 1e-4 } else { 0.01 } {
+        if g.sight.hides(w.page) || g.opacity * place.opacity < if w.page { 1e-4 } else { 0.01 } {
             return;
         }
         let mut matrix = place.matrix;
@@ -2217,7 +2218,7 @@ impl Painter {
         }
         if let Some(r) = icon {
             let lies = around(&matrix, &r);
-            if !empty(meet(lies, clipped.room)) && !self.arrives(inside, &lies, w) {
+            if !empty(meet(lies, clipped.room)) && !self.arrives(inside, g.which, &lies, w) {
                 return;
             }
         }
@@ -2756,7 +2757,9 @@ impl Painter {
                 Item::Open(g) => {
                     let end = end_of(items, i, true);
                     let inner = matrix.then(&w.put(g)).then(&g.matrix);
-                    let found = self.extent(&items[i..end], &inner, w);
+                    let found = (!g.sight.hides(w.page))
+                        .then_some(&items[i..end])
+                        .and_then(|it| self.extent(it, &inner, w));
                     i = end + 1;
                     let Some(mut r) = found else { continue };
                     let spill = if w.page {
