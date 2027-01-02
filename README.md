@@ -1,8 +1,8 @@
 # rust-liquid-glass
 
-**这是原项目 [liquid-glass](https://github.com/bilalgursen/liquid-glass) 的 Rust 复刻版。** 原项目由 Bilal Abdullah Gürşen 编写，MIT 许可。Rust 版在 [`rust/`](rust/) 文件夹里，目标是把原项目的全部组件逐行移植过来，用 wgpu 绘制，画面和动画与原网站逐帧相减核对。目前正在进行，每个组件做到哪一步见 [`rust/README.md`](rust/README.md)。
+**这是原项目 [liquid-glass](https://github.com/bilalgursen/liquid-glass) 的 Rust 复刻版。** 原项目由 Bilal Abdullah Gürşen 编写，MIT 许可。Rust 版在 [`rust/`](rust/) 文件夹里，原项目的全部组件都已逐行移植，用 wgpu 绘制，画面和动画与原网站逐帧相减核对。每个组件量出来的差别、仍然不同的地方和没有比过的内容，都写在 [`rust/README.md`](rust/README.md)。
 
-**This is a Rust port of [liquid-glass](https://github.com/bilalgursen/liquid-glass)** by Bilal Abdullah Gürşen (MIT). The port lives in [`rust/`](rust/): every component of the kit, ported line by line, drawn with wgpu and checked against the original website frame by frame. It is in progress; [`rust/README.md`](rust/README.md) says how far each component is.
+**This is a Rust port of [liquid-glass](https://github.com/bilalgursen/liquid-glass)** by Bilal Abdullah Gürşen (MIT). The port lives in [`rust/`](rust/): every component of the kit, ported line by line, drawn with wgpu and checked against the original website frame by frame. [`rust/README.md`](rust/README.md) has the measured differences of each component, what is not the same, and what was not compared.
 
 Everything else in this repository is the original project, unchanged. Its README follows.
 
