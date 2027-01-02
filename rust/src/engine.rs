@@ -424,12 +424,17 @@ impl Engine {
     }
 
     pub fn leave(&mut self, id: Id) {
-        if let Some((p, _)) = self.popups.get_mut(&id) {
+        let popup = self.popups.get_mut(&id);
+        let layer = popup.is_some();
+        if let Some((p, _)) = popup {
             (p.hovered, p.pressed) = (false, false);
         }
         if let Some(v) = self.views.get_mut(&id) {
-            // (Also glass that holds still: `onLeave` asks for it to be read again whatever it is.)
-            v.again();
+            // (Also a glass layer that holds still: its `onLeave` asks for it to be read again whatever it is. The thumb of
+            // a slide and the lens of the Tabs are none, and hear nothing of the pointer.)
+            if layer || v.own || v.make.swell {
+                v.again();
+            }
             v.layer.hovered = false;
             v.layer.pressed = false;
             if let Some((_, over)) = &mut self.beam
@@ -1088,5 +1093,20 @@ mod tests {
         // (Nothing was held: nothing changes.)
         engine.up();
         assert!(!relit(&mut engine, 4.5));
+    }
+
+    #[test]
+    fn only_a_glass_layer_is_read_again_when_the_pointer_leaves() {
+        let mut engine = Engine::default();
+        for (id, own) in [(1, true), (2, false)] {
+            let mut view = View::new(Make {
+                swell: false,
+                ..Make::default()
+            });
+            view.own = own;
+            engine.views.insert(id, view);
+            engine.leave(id);
+        }
+        assert_eq!([1, 2].map(|id| engine.views[&id].read), [1, 0]);
     }
 }
