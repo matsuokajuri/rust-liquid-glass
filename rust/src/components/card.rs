@@ -5,13 +5,13 @@
 //! What answers the page needs to be told what is there: hand a [`Levels`] of the picture behind the card to
 //! [`GlassCard::read`], at most every [`READ_EVERY`](crate::adapt::READ_EVERY) seconds.
 
-use super::parts::ink;
+use super::parts::{ink, inside};
 use super::{Component, Event, Tick};
 use crate::adapt::Levels;
 use crate::engine::{Engine, Id, View};
 use crate::layer::{Host, Optics, Painted};
 use crate::makes::CardLook;
-use crate::scene::{Item, Owner, Rect, Rgba, Scene};
+use crate::scene::{Group, Item, Owner, Rect, Rgba, Scene};
 use crate::view::Rgb;
 
 /// `rounded-[28px]`, unless you bring your own.
@@ -21,9 +21,13 @@ pub const CORNERS: f64 = 28.0;
 /// how soft, and how dark.
 const SHADOW: [[f64; 3]; 2] = [[16.5, 36.0, 0.08], [26.4, 55.9, 0.08]];
 
-/// Lays the card's shadow under a box.
-pub(crate) fn shadow(of: Rect, corners: f64, scene: &mut Scene) {
-    for [down, blur, clear] in SHADOW.into_iter().rev() {
+/// Lays the card's shadow under a box, and `deeper` ones under that.
+pub(crate) fn shadow(of: Rect, corners: f64, deeper: &[[f64; 3]], scene: &mut Scene) {
+    scene.items.push(Item::Open(Box::new(Group {
+        alone: true,
+        ..Group::default()
+    })));
+    for [down, blur, clear] in deeper.iter().chain(SHADOW.iter().rev()).copied() {
         scene.items.push(Item::Shadow {
             of,
             corners: [corners; 4],
@@ -34,6 +38,7 @@ pub(crate) fn shadow(of: Rect, corners: f64, scene: &mut Scene) {
             inset: false,
         });
     }
+    scene.items.push(Item::Close);
 }
 
 pub struct GlassCard {
@@ -52,6 +57,7 @@ pub struct GlassCard {
     /// The colour of the page under it.
     pub page: Rgb,
     visible: bool,
+    over: bool,
 }
 
 impl GlassCard {
@@ -66,6 +72,7 @@ impl GlassCard {
             live: false,
             page: [1.0; 3],
             visible: true,
+            over: false,
         }
     }
 
@@ -130,7 +137,7 @@ impl GlassCard {
         }
         scene.within(Owner::Host(self.id), |s| {
             if self.look.casts(self.dark(engine)) {
-                shadow(self.inside(0.0), self.corners[0], s);
+                shadow(self.inside(0.0), self.corners[0], &[], s);
             }
             s.glass(self.id);
             content(s, self.color(engine));
@@ -138,12 +145,31 @@ impl GlassCard {
     }
 }
 
+impl GlassCard {
+    fn hover(&mut self, over: bool, engine: &mut Engine) {
+        if std::mem::replace(&mut self.over, over) == over {
+            return;
+        }
+        if over {
+            engine.enter(self.id);
+        } else {
+            engine.leave(self.id);
+        }
+    }
+}
+
 impl Component for GlassCard {
     fn event(&mut self, event: &Event, engine: &mut Engine) -> bool {
         // (The rim of a `hybrid` card leans to the pointer, wherever that is.)
         match *event {
-            Event::Move(at) => engine.pointer(at),
-            Event::Gone => engine.pointer_gone(),
+            Event::Move(at) => {
+                engine.pointer(at);
+                self.hover(inside(self.at, self.corners[0], at), engine);
+            }
+            Event::Gone => {
+                engine.pointer_gone();
+                self.hover(false, engine);
+            }
             Event::Down(at) if engine.within(self.id, at) => engine.down(self.id, at, None),
             Event::Up(_) => engine.up(),
             _ => return false,
@@ -162,6 +188,7 @@ impl Component for GlassCard {
             .entry(self.id)
             .or_insert_with(|| View::new(make.clone()));
         (view.make, view.visible, view.pull) = (make, self.visible, false);
+        view.blind = true;
         view.host = Some(Host::of(self.at, self.corners, self.page));
         (view.wide, view.tall) = (Some(self.at.w), Some(self.at.h));
         // (It draws for as long as it is on the screen.)

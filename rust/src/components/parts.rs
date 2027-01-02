@@ -5,7 +5,7 @@ use crate::css::{EASE_IN_OUT, Ease, played};
 use crate::engine::View;
 use crate::layer::Host;
 use crate::moves::{Moves, TAILWIND, Way};
-use crate::scene::{Group, Item, Matrix, Rect, Rgba, Scene, Words, hex, with_alpha};
+use crate::scene::{Group, Item, Matrix, Owner, Rect, Rgba, Scene, Words, hex, with_alpha};
 use crate::view::Rgb;
 
 /// A neutral grey of the theme, `oklch(l 0 0)`: 0.205 is `neutral-900`, 0.269 `-800`, 0.439 `-600`, 0.87 `-300`.
@@ -28,7 +28,10 @@ pub fn ink(dark: bool) -> Rgb {
 pub fn ring(at: Rect, corners: f64, scene: &mut Scene) {
     let around = at.grown(4.0);
     let corners = corners.min(at.w.min(at.h) / 2.0) + 4.0;
-    scene.line(around, corners, 2.0, hex(0x32_91ff, 1.0));
+    // (dom-snapshot.ts paints no outlines: no glass has one in its picture of the page.)
+    scene.within(Owner::Skip, |s| {
+        s.line(around, corners, 2.0, hex(0x32_91ff, 1.0));
+    });
 }
 
 /// Whether a pointer is on a box with round corners. Chromium asks it of the whole CSS px the pointer is in, against the box on whole pixels: a box is hit up to 1 px to the left of and above its edge.
@@ -60,8 +63,12 @@ pub(crate) fn scaled(v: &mut View, r: Rect, middle: [f64; 2], size: f64, corners
         corners: [corners; 4],
         surface: page,
     });
+    if (v.wide, v.tall) != (Some(r.w), Some(r.h)) {
+        // (A host that is resized is read again.)
+        v.read = v.read.wrapping_add(1);
+    }
     (v.wide, v.tall, v.size) = (Some(r.w), Some(r.h), size);
-    v.visible = true;
+    (v.visible, v.blind) = (true, true);
 }
 
 /// A circle, or a part of one, as a line: about `c`, from angle `a` to `b` (radians, clockwise from the right).
@@ -199,8 +206,8 @@ impl Pill {
         }
     }
 
-    /// Goes on to this frame; the seconds until it is at rest.
-    pub fn step(&mut self, now: f64, still: bool) -> f64 {
+    /// Goes on to this frame, from what the one before (`seen`) showed; the seconds until it is at rest.
+    pub fn step(&mut self, seen: f64, now: f64, still: bool) -> f64 {
         let over = usize::from(self.hovered);
         let clear = if self.pending {
             0.6
@@ -208,9 +215,10 @@ impl Pill {
             self.look.clear[over]
         };
         let size = if self.active && !still { 0.97 } else { 1.0 };
-        self.ground.go([self.look.ground[over]], now, Some(&PILL));
-        self.clear.go([clear], now, Some(&PILL));
-        self.size.go([size], now, Some(&PILL));
+        self.ground
+            .go_seen([self.look.ground[over]], seen, now, Some(&PILL));
+        self.clear.go_seen([clear], seen, now, Some(&PILL));
+        self.size.go_seen([size], seen, now, Some(&PILL));
         self.ground
             .left(now)
             .max(self.clear.left(now))
@@ -239,6 +247,7 @@ impl Pill {
         let [ground, clear, size] = self.now(now);
         let how = Group {
             matrix: Matrix::about(at.middle(), [size; 2], [0.0; 2]),
+            stands: Some([at.x, at.y]),
             opacity: clear,
             ..Group::default()
         };

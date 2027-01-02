@@ -191,10 +191,22 @@ pub struct Group {
     /// It is an `<svg>`, and this is its box in the group's own px: as a browser does, it is put on whole px of the page,
     /// and all that is in it with it. `matrix` is then its own, and goes about that place.
     pub svg: Option<Rect>,
+    /// It is a box with a `transform` (or `scale`, `translate`), and this is its top left in the group's own px. What is
+    /// in it, glass too, lies on whole px as it is laid out, and not where the matrix takes it; where it is scaled, its
+    /// own top left does.
+    pub stands: Option<[f64; 2]>,
     /// The browser keeps a layer for it, as it does for what moves over a canvas: it is painted on whole px, and that
     /// picture is laid where the matrix has it, smoothed. This is the layer's top left in the group's own px: where
     /// the group is scaled, whole px are counted from there.
     pub layer: Option<[f64; 2]>,
+    /// The box's own `backdrop-filter: blur()` where it has an opacity or a filter too: its rect, its corners and the
+    /// blur (px). What lies behind is blurred within it, what is in the group is put over that, and both are laid on the
+    /// page as one. The group's own `blur` softens both, but spreads only what is in it past the box, as in Chrome.
+    /// ([`Item::Backdrop`] in such a group would only see what is in the group.)
+    pub backdrop: Option<(Rect, Corners, f64)>,
+    /// It is a picture of its own, laid on the page as a whole, as the browser does with what stands before a canvas:
+    /// where several things in it are see-through, the page is mixed with them (and rounded) once.
+    pub alone: bool,
     /// It is a box with `will-change: transform`, and this is its top left in the group's own px: a browser puts that on
     /// whole px of the page, whatever its transform is, and forgets what was left over. `matrix` goes about that place.
     pub corner: Option<[f64; 2]>,
@@ -216,7 +228,10 @@ impl Default for Group {
             path: None,
             mask: Vec::new(),
             svg: None,
+            stands: None,
+            backdrop: None,
             layer: None,
+            alone: false,
             corner: None,
             loose: false,
         }

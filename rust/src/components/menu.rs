@@ -722,7 +722,7 @@ impl Component for GlassMenu {
             };
             scene.within(Owner::Skip, |scene| {
                 scene.within(Owner::Host(*id), |scene| {
-                    card::shadow(sub.at.grown(-1.0), CORNERS, scene);
+                    card::shadow(sub.at.grown(-1.0), CORNERS, &[], scene);
                     scene.glass(*id);
                     let list = sub.at.grown(-SUB_AROUND);
                     let (at, wide) = ([list.x, list.y], list.w);

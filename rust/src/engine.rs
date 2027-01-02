@@ -102,6 +102,15 @@ pub struct View {
     /// What CSS scales the host by, about its middle, besides what the glass makes of it (a toast down the pile, a
     /// dialog on its way in).
     pub size: f64,
+    /// Its host is being moved by CSS, and nothing tells the glass so (a field that shakes): while this is set, its
+    /// picture of the page is taken again only when the glass is drawn for another reason.
+    pub untold: bool,
+    /// How far its host has moved since the engine measured it on this frame: the original moves a toast under the
+    /// pointer after the glass has been drawn, so that its canvas is carried along with the picture of the frame before.
+    pub slid: [f64; 2],
+    /// Where its host goes is told to the glass in hundredths of a px (`useFollow` of the toasts): a smaller move, as the last
+    /// of one that slows down, is none to it, until it is drawn for another reason.
+    pub coarse: bool,
 }
 
 /// How to light a glass by itself: see [`Engine::light`].
@@ -158,6 +167,9 @@ impl View {
             wide: None,
             tall: None,
             size: 1.0,
+            untold: false,
+            slid: [0.0; 2],
+            coarse: false,
         }
     }
 

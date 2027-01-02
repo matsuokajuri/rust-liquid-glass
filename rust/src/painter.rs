@@ -201,8 +201,10 @@ struct Around {
     place: [f64; 2],
     seen: u64,
     lacks: bool,
-    /// How often the glass had been read again when it was asked for ([`crate::engine::View::read`]).
+    /// How often the glass had been read again when it was asked for ([`crate::engine::View::read`]), and the colour of
+    /// the page under it: all glass is read again when the theme changes.
     read: u32,
+    fill: crate::view::Rgb,
     looked: f64,
     due: bool,
     busy: bool,
@@ -416,6 +418,18 @@ fn grown(m: &Matrix) -> f64 {
     (a * d - b * c).abs().sqrt()
 }
 
+/// Chromium lays what a box blurs behind it on whole px: where the box is moved by a part of one, the part is cut off, for
+/// what the box is masked with too. (A box that is scaled has soft edges.)
+fn cut_to_grid(m: &Matrix, r: &Rect, dpr: f64) -> Matrix {
+    let [a, b, c, d, e, f] = m.0;
+    if [a, b, c, d] != [dpr, 0.0, 0.0, dpr] {
+        return *m;
+    }
+    let less = |v: f64| (v + 1e-3).floor() - v;
+    let [x, y] = m.map([r.x, r.y]);
+    Matrix([a, b, c, d, e + less(x), f + less(y)])
+}
+
 /// Whether the one box lies in the other.
 fn holds(of: &Rect, on: &Rect) -> bool {
     on.x >= of.x - 1e-6
@@ -542,15 +556,19 @@ struct Walk<'a> {
     page_to: Option<Matrix>,
     /// Glass goes where its lens stands, in the page's CSS px.
     glass_to: Matrix,
-    /// By how much the host that the items are in stands beside where it is laid out, in the page's CSS px
-    /// ([`View::beside`]).
+    /// How far a box that is only moved (`Group::stands`) has moved the glass in it.
+    along: [f64; 2],
+    /// In an `<svg>` (`Group::svg`): it lies on whole px as a whole, and what is in it where it is.
+    svg: bool,
+    /// By how much the host or the scaled box that the items are in stands beside where it is laid out, in the page's
+    /// CSS px ([`View::beside`], [`Group::stands`]).
     beside: [f64; 2],
 }
 
 impl Walk<'_> {
     /// A box on whole px of the page, where the browser puts it there: seen from where the host stands that it is in.
     fn snapped(&self, r: &Rect) -> Rect {
-        if !self.page {
+        if !self.page || self.svg {
             return *r;
         }
         let [x, y] = self.beside;
@@ -694,7 +712,9 @@ fn fitted(r: &Rect, corners: [f64; 4]) -> [f64; 4] {
 fn stands_alone(g: &Group, page: bool) -> bool {
     !g.mask.is_empty()
         || page
-            && (g.opacity < 1.0
+            && (g.alone
+                || g.backdrop.is_some()
+                || g.opacity < 1.0
                 || g.blur > 0.0
                 || g.brightness != 1.0
                 || g.saturate != 1.0
@@ -868,6 +888,8 @@ impl Painter {
             skip: &[],
             page_to: None,
             glass_to: on_page,
+            along: [0.0; 2],
+            svg: false,
             beside: [0.0; 2],
         };
         self.sampled = sampled(&f.scene.items);
@@ -1067,6 +1089,7 @@ impl Painter {
                     fits: [fx, fy],
                     fill: m.surface,
                 };
+                let here = Taken::told(&c.taken, here, v.coarse && !drawn);
                 let told = v.moves || v.read != c.told;
                 let why = [near != c.near, told, drawn];
                 origin = Taken::read(&mut c.taken, here, slack, why, f.now, &mut self.turns);
@@ -1080,8 +1103,12 @@ impl Painter {
             let key = origin.map(|v| (v * grain).round() as i64);
             let live = f.scene.live.contains(&id);
             let every = if live { PAGE_LIVE } else { PAGE_EVERY };
-            let moved = sized || key != c.key || near != c.near || c.lacks || late;
-            if moved || own.is_some() || (looks || due || live) && f.now - c.at >= every - 1e-9 {
+            // (While only its light moves, the original has its page painted every so often.)
+            let told =
+                !v.untold || v.moves || (drawn || v.stirs) && f.now - c.at >= PAGE_EVERY - 1e-9;
+            let moved = sized || key != c.key && told || near != c.near || c.lacks || late;
+            let aged = (looks || due || live) && told && f.now - c.at >= every - 1e-9;
+            if moved || own.is_some() || aged {
                 let skip: Vec<Id> = self
                     .left_out(f, id)
                     .into_iter()
@@ -1113,6 +1140,8 @@ impl Painter {
                     skip: &skip,
                     page_to: own.map(|_| to),
                     glass_to: to,
+                    along: [0.0; 2],
+                    svg: false,
                     beside: [0.0; 2],
                 };
                 let place = Place {
@@ -1172,6 +1201,8 @@ impl Painter {
                 skip: &[],
                 page_to: Some(to),
                 glass_to: to,
+                along: [0.0; 2],
+                svg: false,
                 beside: [0.0; 2],
             };
             let place = Place {
@@ -1294,6 +1325,8 @@ impl Painter {
         let size =
             [m.width, m.height].map(|v| ((v + 2.0 * reach) * AROUND_SCALE).ceil().max(2.0) as u32);
         let live = f.scene.live.contains(&id);
+        // (Live glass takes one picture after another, and goes from each to the next in the time between two.)
+        let over = if live { FADE.min(AROUND_EVERY) } else { FADE };
         let first = c.around.is_none();
         let a = c.around.get_or_insert_with(|| Around {
             pic: self.blank.clone(),
@@ -1308,6 +1341,7 @@ impl Painter {
             seen: 0,
             lacks: false,
             read: 0,
+            fill: m.surface,
             looked: f64::NEG_INFINITY,
             due: true,
             busy: false,
@@ -1318,6 +1352,9 @@ impl Painter {
         }
         if let Some(v) = f.engine.views.get(&id).filter(|v| v.read != a.read) {
             (a.read, a.due) = (v.read, true);
+        }
+        if std::mem::replace(&mut a.fill, m.surface) != m.surface {
+            a.due = true;
         }
         let origin = [m.screen[0] - m.cx, m.screen[1] - m.cy];
         let k = AROUND_SCALE;
@@ -1336,10 +1373,12 @@ impl Painter {
             skip: &skip,
             page_to: None,
             glass_to: to,
+            along: [0.0; 2],
+            svg: false,
             beside: [0.0; 2],
         };
         // Something of the page has changed around it: on the original, its observers say so.
-        let blind = f.engine.views.get(&id).is_some_and(|v| v.blind);
+        let blind = !live && f.engine.views.get(&id).is_some_and(|v| v.blind);
         let look = !a.due && !blind && f.now - a.looked >= PAGE_EVERY - 1e-9;
         if look {
             a.looked = f.now;
@@ -1369,7 +1408,7 @@ impl Painter {
             waits = true;
         } else if a.due {
             a.due = false;
-            if a.since.is_some_and(|s| f.now - s >= FADE) {
+            if a.since.is_some_and(|s| f.now - s >= over - 1e-9) {
                 std::mem::swap(&mut a.pic, &mut a.next);
                 a.since = None;
             }
@@ -1412,7 +1451,7 @@ impl Painter {
         }
         if let Some(begun) = a.since {
             stale = true;
-            let t = (f.now - begun) / FADE;
+            let t = (f.now - begun) / over;
             if t >= 1.0 {
                 std::mem::swap(&mut a.pic, &mut a.next);
                 a.since = None;
@@ -1467,6 +1506,8 @@ impl Painter {
                     skip: &[],
                     page_to: Some(to),
                     glass_to: to,
+                    along: [0.0; 2],
+                    svg: false,
                     beside: [0.0; 2],
                 };
                 let place = Place {
@@ -1519,6 +1560,15 @@ impl Painter {
     /// [`View::beside`] of a host that is scaled.
     fn beside(&self, w: &Walk<'_>, id: Id) -> Option<[f64; 2]> {
         w.f.engine.views.get(&id)?.beside(w.f.grid)
+    }
+
+    /// Where the canvas of a glass is painted, whose box on the page is `r`: on whole px, counted in the box it is in.
+    fn glass_at(&self, r: &Rect, id: Id, m: &Lens, w: &Walk<'_>) -> Rect {
+        let [x, y] = w.f.engine.views.get(&id).map_or([0.0; 2], |v| v.slid);
+        let r = r.moved(x, y);
+        let [x, y] = self.beside(w, id).unwrap_or(w.beside);
+        let [along, down] = w.along;
+        on_grid(m, &r.moved(x - along, y - down), w.f.grid).moved(along, down)
     }
 
     fn walk(&mut self, items: &[Item], w: &Walk<'_>, place: Place, layer: &mut Layer) {
@@ -1612,6 +1662,13 @@ impl Painter {
                     color,
                     inset,
                 } if w.page => {
+                    // (Under a box that is opaque Chromium leaves the shadow out from a px further in: the box's soft edge lies
+                    // on the shadow. Under any other it ends where the box begins, and lets the page through there.)
+                    let ground = items[i..]
+                        .iter()
+                        .find(|next| !matches!(next, Item::Shadow { .. }));
+                    let opaque = matches!(ground, Some(Item::Fill(r, _, Paint::Flat(color)))
+                        if r == of && color[3] >= 1.0);
                     let of = snap(of);
                     let corners = fitted(&of, *corners);
                     let grow = if *inset { -spread } else { *spread };
@@ -1627,7 +1684,13 @@ impl Painter {
                         corners.map(|r| if r > 0.0 { (r + grow).max(0.0) } else { 0.0 }),
                     );
                     let sigma = blur / 2.0;
-                    let at = self.note(&[rect(&of), small(corners)]);
+                    let at = if opaque && !inset {
+                        let px = 1.0 / w.f.grid;
+                        let out = corners.map(|r| (r - px).max(0.0));
+                        self.note(&[rect(&of.grown(-px)), small(out)])
+                    } else {
+                        self.note(&[rect(&of), small(corners)])
+                    };
                     let it = self.shape(
                         if *inset { 3 } else { 2 },
                         &cast,
@@ -1703,13 +1766,12 @@ impl Painter {
                             r = snapped(&r, w.f.grid);
                             let wordless = view.is_some_and(|v| v.wordless && !veiled);
                             (r, through) = borne(&r, &b, w.f.grid, w.f.dpr, wordless);
-                        } else if by != [0.0; 2] && even {
+                        } else if by != [0.0; 2] && even && w.along == [0.0; 2] {
                             // (A canvas in something that was moved stands on the grid from there.)
                             let [x, y] = [(r.x, by[0]), (r.y, by[1])].map(|(v, by)| laid(v, by));
                             r = snapped(&Rect::new(x, y, r.w, r.h), w.f.grid).moved(by[0], by[1]);
                         } else {
-                            let [x, y] = self.beside(w, *id).unwrap_or(w.beside);
-                            r = on_grid(m, &r.moved(x, y), w.f.grid);
+                            r = self.glass_at(&r, *id, m, w);
                         }
                     }
                     let at = Place {
@@ -1807,14 +1869,23 @@ impl Painter {
                     saturate,
                     mask,
                 } => {
+                    let at = snap(at);
+                    let whole = Place {
+                        matrix: if w.page {
+                            cut_to_grid(&place.matrix, &at, w.f.dpr)
+                        } else {
+                            place.matrix
+                        },
+                        ..place
+                    };
                     self.backdrop(
-                        &snap(at),
+                        &at,
                         *corners,
                         *blur,
                         if w.page { *saturate } else { 1.0 },
                         mask,
                         w,
-                        &place,
+                        &whole,
                         layer,
                     );
                 }
@@ -1846,6 +1917,9 @@ impl Painter {
         let walk = Walk {
             page_to: None,
             glass_to: to,
+            along: [0.0; 2],
+            beside: [0.0; 2],
+            svg: false,
             ..*w
         };
         if smaller <= 1.0 {
@@ -1881,6 +1955,9 @@ impl Painter {
             items,
             &Walk {
                 glass_to: matrix,
+                along: [0.0; 2],
+                beside: [0.0; 2],
+                svg: false,
                 ..walk
             },
             inner,
@@ -1944,11 +2021,30 @@ impl Painter {
             return;
         }
         let mut matrix = place.matrix;
+        let (moved, drawn);
+        let mut w = w;
+        if let Some([x, y]) = g.stands.filter(|_| w.page) {
+            let Matrix([a, b, c, d, along, down]) = g.matrix;
+            let mut inner = *w;
+            if [a, b, c, d] == [1.0, 0.0, 0.0, 1.0] {
+                // (What is only moved keeps the part of a px by which it is laid out beside whole ones.)
+                inner.along = [w.along[0] + along, w.along[1] + down];
+            } else {
+                let to = w.snapped(&Rect::new(x, y, 0.0, 0.0));
+                let by = [to.x - x, to.y - y];
+                matrix = matrix.then(&Matrix::shift(by[0], by[1]));
+                inner.beside = [w.beside[0] + by[0], w.beside[1] + by[1]];
+            }
+            moved = inner;
+            w = &moved;
+        }
         let svg = g.svg.filter(|r| w.page && r.w > 0.0 && r.h > 0.0);
         if let Some(r) = svg {
             let to = w.snapped(&r);
             let [x, y] = [to.w / r.w, to.h / r.h];
             matrix = matrix.then(&Matrix([x, 0.0, 0.0, y, to.x - r.x * x, to.y - r.y * y]));
+            drawn = Walk { svg: true, ..*w };
+            w = &drawn;
         }
         // (A transform of the `<svg>` itself goes about where its box has been put.)
         let put = w.put(g);
@@ -2006,6 +2102,9 @@ impl Painter {
         };
         if !stands_alone(g, w.page) && beside == [0.0; 2] {
             clipped.opacity *= g.opacity;
+            if let Some((r, corners, blur)) = &g.backdrop {
+                self.backdrop(r, *corners, *blur, 1.0, &[], w, &clipped, layer);
+            }
             return self.walk(inside, w, clipped, layer);
         }
         // A layer that turns was painted upright, once.
@@ -2081,6 +2180,47 @@ impl Painter {
                 (room[1] + room[3]) / 2.0 - origin[1],
             ];
             (tex, covers) = self.soften(tex, origin, middle, sigma, false);
+        }
+        // What lies behind its box is blurred on its own, and the group put over that: both then go on the page as one.
+        if let Some((r, corners, blur)) = g.backdrop.as_ref().filter(|_| w.page) {
+            // (Chrome begins that on a whole device px, wherever its box does.)
+            let mut at = w.snapped(r);
+            let all = around(&matrix, &at);
+            let [x, y] = [all[0], all[1]].map(|v| (v + 1e-3).floor() - v);
+            // (Where nothing scales it, it ends on one too: it is as large as the box is laid out, and the box may be
+            // painted larger than that.)
+            let dpr = w.f.dpr;
+            if matrix.0[..4] == [dpr, 0.0, 0.0, dpr] {
+                (at.w, at.h) = ((r.w * dpr).round() / dpr, (r.h * dpr).round() / dpr);
+            }
+            let r = at;
+            let matrix = Matrix::shift(x, y).then(&matrix);
+            let under = Place {
+                matrix,
+                clip: 0.0,
+                opacity: 1.0,
+                room: layer.room(),
+                smooth: false,
+                mixed: false,
+            };
+            // (Chrome blurs that by the group's own filter as well, and cuts it out by the box afterwards.)
+            let blur = blur.hypot(g.blur);
+            if let Some((soft, of)) = self.blurred(&r, [blur, 1.0], w, &under, layer) {
+                let all = meet(join(covers, around(&matrix, &r)), wide);
+                let from = [all[0].floor(), all[1].floor()];
+                let size = [all[2].ceil() - from[0], all[3].ceil() - from[1]];
+                let both = self.lend(size.map(|v| v.max(1.0) as u32), 1);
+                let mut whole = Layer::new(both.clone(), from);
+                let at = Place {
+                    room: whole.room(),
+                    ..under
+                };
+                let how = Group::default();
+                self.lay_behind((&soft, of), (&r, *corners), &[], &how, &at, &mut whole);
+                self.laid(&tex, covers, None, &how, &at, &mut whole);
+                self.flush(&mut whole, true);
+                (tex, covers) = (both, whole.room());
+            }
         }
         if let Some(back) = upright.and_then(|m| undone(&m)) {
             let r = Rect::new(
@@ -2250,11 +2390,29 @@ impl Painter {
         place: &Place,
         layer: &mut Layer,
     ) {
+        if let Some((soft, covers)) = self.blurred(r, [blur, saturate], w, place, layer) {
+            let how = Group {
+                saturate,
+                ..Group::default()
+            };
+            self.lay_behind((&soft, covers), (r, corners), mask, &how, place, layer);
+        }
+    }
+
+    /// What has been painted under a box, blurred (and the px it covers); `None` if there is nothing to see of it.
+    fn blurred(
+        &mut self,
+        r: &Rect,
+        [blur, saturate]: [f64; 2],
+        w: &Walk<'_>,
+        place: &Place,
+        layer: &mut Layer,
+    ) -> Option<(Tex, Room)> {
         let sigma = blur * grown(&place.matrix);
         let all = around(&place.matrix, r);
         let room = meet(all, layer.room());
         if empty(meet(room, place.room)) || sigma <= 0.0 && saturate == 1.0 {
-            return;
+            return None;
         }
         // The part of what has been painted that lies under it, with room around it: the edge mirrored, as Chrome does (repeated in a picture of the page).
         self.flush(layer, false);
@@ -2275,17 +2433,26 @@ impl Painter {
         self.step(Tool::Padded, FORMAT, to.view.clone(), [&read, &none], told);
         let origin = [from[0] - pad, from[1] - pad];
         let middle = [pad + size[0] / 2.0, pad + size[1] / 2.0];
-        let (soft, covers) = self.soften(to, origin, middle, sigma, true);
+        Some(self.soften(to, origin, middle, sigma, true))
+    }
+
+    /// Puts that down within the box.
+    fn lay_behind(
+        &mut self,
+        (soft, covers): (&Tex, Room),
+        (r, corners): (&Rect, [f64; 4]),
+        mask: &[Paint],
+        how: &Group,
+        place: &Place,
+        layer: &mut Layer,
+    ) {
         let mut at = *place;
         self.clip(r, corners, &mut at);
         for paint in mask {
             self.mask(r, paint, &mut at);
         }
-        let how = Group {
-            saturate,
-            ..Group::default()
-        };
-        self.laid(&soft, covers, Some(all), &how, &at, layer);
+        let all = around(&place.matrix, r);
+        self.laid(soft, covers, Some(all), how, &at, layer);
     }
 
     fn own(&mut self, own: &Rc<dyn Own>, w: &Walk<'_>, place: &Place, layer: &mut Layer) {
@@ -2337,6 +2504,8 @@ impl Painter {
             skip: &[],
             page_to: None,
             glass_to: matrix,
+            along: [0.0; 2],
+            svg: false,
             beside: [0.0; 2],
         };
         let place = Place {

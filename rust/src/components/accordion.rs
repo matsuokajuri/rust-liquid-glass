@@ -278,7 +278,7 @@ fn fixed(v: f64) -> f64 {
 }
 
 /// A length on the grid of Chrome's layout, 1/64 px, cut off and not rounded.
-fn laid(v: f64) -> f64 {
+pub(crate) fn laid(v: f64) -> f64 {
     (v * 64.0 + if v < 0.0 { -1e-9 } else { 1e-9 }).trunc() / 64.0
 }
 
