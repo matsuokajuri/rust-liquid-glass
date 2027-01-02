@@ -415,6 +415,8 @@ struct Fill {
     of: Option<usize>,
     time: f64,
     runs: bool,
+    /// Until when that is counted.
+    until: f64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -598,11 +600,11 @@ pub struct GlassCarousel {
     pressed: Option<Part>,
     over: Option<Part>,
     hovered: bool,
+    /// Where the pointer was last heard of.
+    pointer: Option<[f64; 2]>,
     focus: Option<Part>,
     ring: bool,
     key: Option<Key>,
-    /// When a wheel last turned over the row.
-    wheel: Option<f64>,
     dots: Vec<Dot>,
     fill: Fill,
     /// Since when the play button's icon comes in: none, not shown yet, or then.
@@ -691,10 +693,10 @@ impl GlassCarousel {
             pressed: None,
             over: None,
             hovered: false,
+            pointer: None,
             focus: None,
             ring: false,
             key: None,
-            wheel: None,
             dots: Vec::new(),
             fill: Fill::default(),
             swap: None,
@@ -1524,6 +1526,17 @@ impl GlassCarousel {
             let tone = TONES[usize::from(over == Some(i))];
             d.tone.go(tone, now, TONE.0, TONE.1);
         }
+        let of = (self.rail.playing && !still).then(|| self.rail.page.saturating_sub(1));
+        if of != self.fill.of {
+            self.fill = Fill {
+                of,
+                ..Fill::default()
+            };
+        } else if self.fill.runs {
+            self.fill.time += now - self.fill.until;
+        }
+        self.fill.until = now;
+        self.fill.runs = of.is_some() && !self.rail.paused();
     }
 
     /// Every dot on its way to the length its style says.
@@ -1536,24 +1549,15 @@ impl GlassCarousel {
         }
     }
     /// The dots on this frame. True while one changes.
-    fn step_dots(&mut self, tick: Tick, dt: f64) -> bool {
+    fn step_dots(&mut self, tick: Tick) -> bool {
         self.restyle(tick.now, tick.still);
         let now = tick.now;
         let mut moving = self.dots.iter();
         let moving = moving.any(|d| d.long.moving(now) || d.tone.moving(now));
-        let page = self.rail.page;
-        let of = (self.rail.playing && !tick.still).then(|| page.saturating_sub(1));
-        if of != self.fill.of {
-            self.fill = Fill {
-                of,
-                ..Fill::default()
-            };
-        } else if self.fill.runs {
-            self.fill.time += dt;
-        }
-        self.fill.runs = of.is_some() && !self.rail.paused();
         moving || self.fill.runs
-    } // ── The glass of the controls ───────────────────────────────────────────
+    }
+
+    // ── The glass of the controls ───────────────────────────────────────────
 
     fn make(&self, glass: &Glass, part: Option<Part>) -> Make {
         // (A button is `hybrid` unless it has a tint of its own; the pill, and what the steps arrive in, are bare glass:
@@ -1627,6 +1631,7 @@ impl GlassCarousel {
             view.make = make;
             view.visible = true;
             view.through = k == TWIN;
+            view.blind = true;
             view.disabled = match k {
                 PREVIOUS => !self.rail.can(-1.0),
                 NEXT => !self.rail.can(1.0),
@@ -1636,11 +1641,15 @@ impl GlassCarousel {
             view.stack = i32::from(o.vertical && matches!(k, PLAY | PREVIOUS));
             let whole = Host::of(host, [PILL; 4], self.page);
             view.host = Some(whole);
+            // (The pill grows and shrinks with its dots, by their transitions. Controls that become small are another class of
+            // theirs, which their glass is told at once.)
+            let thick = |w: Option<f64>, h: Option<f64>| w.zip(h).map(|(w, h)| w.min(h));
             let size = (Some(at.w), Some(at.h));
-            if (view.wide, view.tall) != size {
-                view.read = view.read.wrapping_add(1);
-                (view.wide, view.tall) = size;
+            if thick(view.wide, view.tall) != thick(size.0, size.1) {
+                view.again();
             }
+            (view.wide, view.tall) = size;
+            view.late = true;
             let layer = &mut view.layer;
             layer.side = side;
             let (is, stand, border) = match k {
@@ -1804,6 +1813,7 @@ impl GlassCarousel {
     }
 
     fn hover(&mut self, at: Option<[f64; 2]>, engine: &mut Engine, now: f64) -> bool {
+        self.pointer = at;
         // (Dragged, the row has the pointer wherever it is.)
         let over = match at {
             _ if self.rail.dragging => Some(Part::Row),
@@ -1956,21 +1966,17 @@ impl GlassCarousel {
         true
     }
 
-    /// A wheel over the row scrolls it, along its way only. It comes to rest at a slide once the wheel has stopped.
+    /// A wheel over the row scrolls it, along its way only. From there it comes to rest at a slide.
     fn wheeled(&mut self, [x, y]: [f64; 2], now: f64) -> bool {
         let by = if self.options.vertical { y } else { x };
         if by == 0.0 || self.rail.dragging || !self.options.drag {
             return false;
         }
-        self.wheel = Some(now);
-        self.rail.rolled(self.rail.scroll + by);
+        self.rail.wheeled(by, now);
         self.touch(now);
         true
     }
 }
-
-/// How long a wheel has to stand still before the row comes to rest at a slide (ms).
-const WHEEL_REST: f64 = 100.0;
 
 impl Component for GlassCarousel {
     fn event(&mut self, event: &Event, engine: &mut Engine) -> bool {
@@ -2055,7 +2061,6 @@ impl Component for GlassCarousel {
 
     fn step(&mut self, tick: Tick, engine: &mut Engine) -> bool {
         let now = tick.now * 1e3;
-        let since = if self.begun { tick.now - self.now } else { 0.0 };
         self.now = tick.now;
         self.ticked = (
             now,
@@ -2068,6 +2073,7 @@ impl Component for GlassCarousel {
         (self.screen, self.dpr) = (engine.window, engine.dpr);
         self.rail.still = tick.still;
         self.rail.rules = self.options.rules();
+        let small = self.places.small;
         self.lay_slides(now);
         if !self.begun {
             self.begun = true;
@@ -2084,14 +2090,12 @@ impl Component for GlassCarousel {
         self.rail.hold(Hold::Offscreen, !seen, now);
         self.rail.tick(now);
         self.heard(now);
-        if self.wheel.is_some_and(|t| now - t >= WHEEL_REST) {
-            self.wheel = None;
-            self.rail.rolled_out(now);
-            self.heard(now);
-        }
+        self.rail.come(now);
+        self.heard(now);
         if self.scrolled != self.rail.scroll {
             self.scrolled = self.rail.scroll;
             self.touch(now);
+            engine.scrolled(self.id, self.places.window);
         }
         for job in std::mem::take(&mut self.rail.queue) {
             match job {
@@ -2101,7 +2105,7 @@ impl Component for GlassCarousel {
             self.heard(now);
         }
         self.picture();
-        let dots = self.step_dots(tick, since);
+        let dots = self.step_dots(tick);
         if self.places.small != self.small() {
             self.lay_slides(now);
         }
@@ -2140,12 +2144,14 @@ impl Component for GlassCarousel {
             }
         }
         self.dress(engine);
+        if small != self.places.small && self.pointer.is_some() {
+            // (A browser looks again at what is under a pointer that rests once the page has been laid out anew.)
+            self.hover(self.pointer, engine, now);
+        }
         let mut dots = dots;
         if self.unfit && !self.options.vertical {
-            // (Found out after the glass was drawn: on this frame it still lies where the controls were.)
+            // (Found out after the glass was drawn: on this frame everything still lies where it was.)
             self.restyle(tick.now, tick.still);
-            self.lay_slides(now);
-            self.lay_controls();
             dots = true;
         }
         let waits = self.arrivals.iter().zip(&self.places.groups);
@@ -2159,7 +2165,7 @@ impl Component for GlassCarousel {
             || swaps
             || self.rail.busy()
             || unseen
-            || self.wheel.is_some();
+            || self.rail.is_coming();
         glass
     }
 
@@ -2373,6 +2379,26 @@ mod tests {
         assert!(!c.playing());
         run(&mut c, &mut e, t, 0.1);
         assert_eq!(c.page(), 3);
+    }
+
+    #[test]
+    fn a_wheel_moves_it_at_once_and_then_it_comes_to_a_slide() {
+        // (Numbers of the original, measured in a browser.)
+        let (mut c, mut e, t) = ready(|_| {});
+        let at = c.window().middle();
+        assert!(!c.event(&Event::Wheel(at, [0.0, 100.0]), &mut e));
+        assert!(c.event(&Event::Wheel(at, [100.0, 0.0]), &mut e));
+        assert_eq!(c.scroll()[0], 424.0);
+        let t = run(&mut c, &mut e, t, 0.1);
+        assert!((c.scroll()[0] - 374.0).abs() <= 1.0);
+        let t = run(&mut c, &mut e, t, 0.15);
+        assert_eq!((c.scroll()[0], c.page()), (324.0, 2));
+        c.event(&Event::Wheel(at, [200.0, 0.0]), &mut e);
+        let t = run(&mut c, &mut e, t, 0.25);
+        assert_eq!((c.scroll()[0], c.page()), (648.0, 3));
+        c.event(&Event::Wheel(at, [3000.0, 0.0]), &mut e);
+        run(&mut c, &mut e, t, 0.02);
+        assert_eq!((c.scroll()[0], c.page()), (1944.0, 7));
     }
 
     #[test]

@@ -197,7 +197,11 @@ pub struct Group {
     pub layer: Option<[f64; 2]>,
     /// It is a box with `will-change: transform`, and this is its top left in the group's own px: a browser puts that on
     /// whole px of the page, whatever its transform is, and forgets what was left over. `matrix` goes about that place.
+    /// (Together with `layer` this is in the px of what the group is in, and that one in the group's own.)
     pub corner: Option<[f64; 2]>,
+    /// By how much its `translate` has carried it. What is in it, and `corner`, say where they are now: a browser puts them
+    /// on whole px where they are laid out, and moves them from there.
+    pub moved: [f64; 2],
     /// `clip` is a CSS `clip-path`: the browser leaves it between the px, where it puts the clip of a box
     /// (`overflow: hidden`) on whole ones.
     pub loose: bool,
@@ -218,6 +222,7 @@ impl Default for Group {
             svg: None,
             layer: None,
             corner: None,
+            moved: [0.0; 2],
             loose: false,
         }
     }

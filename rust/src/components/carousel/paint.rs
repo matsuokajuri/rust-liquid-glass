@@ -124,6 +124,12 @@ impl GlassCarousel {
             ..Group::default()
         };
         let size = self.face();
+        let gone = self.rail.pulled() - self.rail.scroll;
+        let gone = if self.options.vertical {
+            [0.0, gone]
+        } else {
+            [gone, 0.0]
+        };
         scene.group(window, |s| {
             for (i, (slide, shown)) in self.slides.iter().zip(&self.shown).enumerate() {
                 let at = self.home(i);
@@ -144,6 +150,9 @@ impl GlassCarousel {
                 let how = Group {
                     matrix: face.then(&Matrix::shift(at.x, at.y)),
                     opacity: shown.opacity,
+                    // (`will-change:scale,opacity`. It is laid out in the row before that scrolls, or is pulled past its end.)
+                    corner: Some([at.x - gone[0], at.y - gone[1]]),
+                    layer: Some([0.0; 2]),
                     ..Group::default()
                 };
                 s.group(how, |s| (slide.paint)(size, s));
@@ -208,10 +217,21 @@ impl GlassCarousel {
             if parts.is_empty() || clarity <= 0.0 {
                 continue;
             }
+            let (at, gone) = (
+                self.places.groups[group].unwrap_or_default(),
+                self.risen(group),
+            );
             // (Where the first buds off the second, that one's glass draws both until they are at rest.)
             let budding = *buds && self.budding(group);
             let steps = group == 1;
-            scene.group(clear(clarity), |s| {
+            // (As it comes it has a `translate`, and after that none.)
+            let coming = arrival.stage == super::Stage::Coming;
+            let how = Group {
+                corner: coming.then(|| [at.x + gone[0], at.y + gone[1]]),
+                moved: if coming { gone } else { [0.0; 2] },
+                ..clear(clarity)
+            };
+            scene.group(how, |s| {
                 // (In a column the upper of two lies over the lower one's shadow.)
                 let mut order: Vec<Part> = parts.clone();
                 if self.options.vertical {
@@ -249,6 +269,7 @@ impl GlassCarousel {
                 s.glass(id);
                 let carried = Group {
                     matrix: view.carry(),
+                    layer: self.rising(part, at),
                     ..Group::default()
                 };
                 s.group(carried, |s| self.paint_icon(part, middle, ink, engine, s));
@@ -257,6 +278,14 @@ impl GlassCarousel {
                 }
             });
         });
+    }
+
+    /// The corner of what a browser keeps as a layer of its own in previous and next (the icon): as the controls come, it is
+    /// painted once, on whole px, and laid between them where it is. (As measured: the icon of play is painted with its row.)
+    fn rising(&self, part: Part, at: Rect) -> Option<[f64; 2]> {
+        let comes = |a: &super::Arrival| a.stage == super::Stage::Coming;
+        let layer = part != Part::Play && self.arrivals.iter().any(comes);
+        layer.then_some([at.x, at.y])
     }
 
     fn paint_icon(
@@ -332,7 +361,7 @@ impl GlassCarousel {
             let play = self.stands(0).filter(|_| view.layer.drops != Drops::None);
             if let Some([_, at]) = play {
                 let icon = glyph(self.rail.playing);
-                self.paint_rider(view, at, &icon, ink, s);
+                self.paint_rider(view, (Part::Play, at), &icon, ink, s);
             }
         });
     }
@@ -347,14 +376,28 @@ impl GlassCarousel {
         scene.within(Owner::Skip, |s| {
             s.within(Owner::Host(id), |s| {
                 s.glass(id);
-                draw(&chevron(upright, true), after.middle(), ink, s);
-                self.paint_rider(view, before, &chevron(upright, false), ink, s);
+                let layer = Group {
+                    layer: self.rising(Part::Next, after),
+                    ..Group::default()
+                };
+                s.group(layer, |s| {
+                    draw(&chevron(upright, true), after.middle(), ink, s)
+                });
+                let first = (Part::Previous, before);
+                self.paint_rider(view, first, &chevron(upright, false), ink, s);
             });
         });
     }
 
     /// How an icon comes with its droplet: it fades up, grows and clears as that comes to its place.
-    fn paint_rider(&self, view: &View, at: Rect, icon: &Glyph, ink: Rgba, scene: &mut Scene) {
+    fn paint_rider(
+        &self,
+        view: &View,
+        (part, at): (Part, Rect),
+        icon: &Glyph,
+        ink: Rgba,
+        scene: &mut Scene,
+    ) {
         let Some(ride) = view.layer.rides().first().copied() else {
             return;
         };
@@ -367,6 +410,7 @@ impl GlassCarousel {
             matrix: Matrix::about(middle, [ride.size * scale; 2], [0.0; 2]),
             opacity: focus,
             blur,
+            layer: self.rising(part, at),
             ..Group::default()
         };
         scene.within(Owner::Skip, |s| {
