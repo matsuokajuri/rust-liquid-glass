@@ -672,7 +672,8 @@ impl Kit {
             Cut::Whole => {}
             Cut::To(points) => {
                 for (i, point) in points.iter().take(64).enumerate() {
-                    let [x, y] = f(matrix.map(*point));
+                    // (A GPU puts the corners of what it draws on 1/256 px.)
+                    let [x, y] = f(matrix.map(*point).map(|v| (v * 256.0).round() / 256.0));
                     laid.uCut[i / 2][i % 2 * 2] = x;
                     laid.uCut[i / 2][i % 2 * 2 + 1] = y;
                 }
