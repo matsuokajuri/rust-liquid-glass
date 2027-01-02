@@ -19,7 +19,7 @@ use liquid_glass::components::date_reel::{
 };
 use liquid_glass::components::{Component, Event, Key};
 use liquid_glass::engine::Engine;
-use liquid_glass::scene::{Rect, Scene, Words};
+use liquid_glass::scene::{Item, Rect, Scene, Words};
 use pixels::Shots;
 use serde_json::Value;
 
@@ -179,6 +179,16 @@ fn painted(it: &DateReel, engine: &Engine) -> Scene {
     scene
 }
 
+/// The blocks as the browser draws them: the recording has them 2 px inside their rows, as the edge of a row is that of
+/// a layer of its own, whose box lies on whole px.
+fn blocks(scene: &mut Scene) {
+    for i in &mut scene.items {
+        if let Item::Ink(_, r, _) = i {
+            *r = Rect::new(r.x + 2.0, r.y + 2.0, r.w.round() - 4.0, r.h - 4.0);
+        }
+    }
+}
+
 fn replay(trace: &Trace, path: &str, show: bool) {
     let log = trace.log();
     let start = n(&log[0][0]);
@@ -244,7 +254,8 @@ fn replay(trace: &Trace, path: &str, show: bool) {
         .copied()
         .zip(cols.iter().map(|c| n(&c["at"][2]) - 16.0))
         .collect();
-    let mut shots = Shots::beside(path, 1.5);
+    let dpr = extra["dpr"].as_f64().unwrap_or(1.5);
+    let mut shots = Shots::beside(path, dpr);
     // (On the pictures each entry is a block in its colour, as large as its line.)
     let block = shots.as_mut().map_or(0, |s| {
         s.bare = false;
@@ -262,7 +273,7 @@ fn replay(trace: &Trace, path: &str, show: bool) {
         Value::Null => [1440.0, 900.0],
         v => [n(&v[0]), n(&v[1])],
     };
-    engine.dpr = 1.5;
+    engine.dpr = dpr;
     engine.clock = start / 1000.0;
     let mut it = DateReel::new(setup, away, Rc::new(say))
         .with_value(value(&first, &fields, mode).as_deref());
@@ -301,7 +312,9 @@ fn replay(trace: &Trace, path: &str, show: bool) {
                 let shot = here.filter(|l| l[1] == "shot").find_map(|l| l[2].as_str());
                 let [w, h] = it.size();
                 shots.around = vec![Rect::new(at[0], at[1], w, h).grown(6.0)];
-                shots.frame(painted(&it, &engine), &engine, ms / 1000.0, moving, shot);
+                let mut scene = painted(&it, &engine);
+                blocks(&mut scene);
+                shots.frame(scene, &engine, ms / 1000.0, moving, shot);
             }
         }
         engine.clock = ms / 1000.0;

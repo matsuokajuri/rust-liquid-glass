@@ -199,6 +199,22 @@ impl Shots {
                     Item::Ink(..) | Item::Stroke { .. } | Item::Drawn { .. } | Item::Picture(..)
                 )
             });
+            // (The stage shows its icons with an opacity of 0: no picture of the page waits for one of which nothing is left.)
+            let mut open = Vec::new();
+            for i in 0..scene.items.len() {
+                match &scene.items[i] {
+                    Item::Open(_) => open.push((i, true)),
+                    Item::Close => {
+                        let Some((at, true)) = open.pop() else {
+                            continue;
+                        };
+                        if let Item::Open(g) = &mut scene.items[at] {
+                            g.svg = None;
+                        }
+                    }
+                    _ => open.iter_mut().for_each(|o| o.1 = false),
+                }
+            }
         }
         let all = Rect::new(
             0.0,

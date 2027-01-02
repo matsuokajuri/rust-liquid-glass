@@ -132,7 +132,8 @@ fn replay(trace: &Trace, path: &str, show: bool) {
     // (What the page was given besides its defaults.)
     let opts = &trace.told["extra"];
     let quick = path.contains("quick");
-    let mut shots = Shots::beside(path, 1.5);
+    let dpr = opts["dpr"].as_f64().unwrap_or(1.5);
+    let mut shots = Shots::beside(path, dpr);
     let start = n(&log[0][0]);
     let first: Said = log
         .iter()
@@ -216,11 +217,11 @@ fn replay(trace: &Trace, path: &str, show: bool) {
         })
         .collect();
     let ids: Vec<u32> = entries.iter().map(|e| e.id).collect();
-    // The page's colour under the glass, as the website found it.
+    // The page's colour under the glass, as the website found it. (A program may be tried out with nothing first.)
     let behind = log
         .iter()
         .zip(&trace.owner)
-        .find(|(l, o)| l[1] == "draw" && o.is_some())
+        .find(|(l, o)| l[1] == "draw" && o.is_some() && n(&l[5]["uSize"][0]) > 0.0)
         .map_or([0.0; 3], |(l, _)| {
             [0, 1, 2].map(|i| n(&l[5]["uSurface"][i]))
         });
@@ -230,7 +231,7 @@ fn replay(trace: &Trace, path: &str, show: bool) {
         Value::Null => [1440.0, 900.0],
         v => [n(&v[0]), n(&v[1])],
     };
-    (engine.dpr, engine.window) = (1.5, window);
+    (engine.dpr, engine.window) = (dpr, window);
     let setup = Setup {
         variant: if tiles {
             Variant::Tiles
@@ -285,7 +286,9 @@ fn replay(trace: &Trace, path: &str, show: bool) {
     // The pointer has been on the page for a while, in its corner.
     it.event(&Event::Move([5.0; 2]), &mut engine);
     for i in (1..200).rev() {
-        let now = (start - f64::from(i) * 11.0) / 1000.0;
+        // (The page had been there for longer than AROUND_WAIT, which a picture of the surroundings waits at most.)
+        let before = if i < 20 { 0.0 } else { 2000.0 };
+        let now = (start - before - f64::from(i) * 11.0) / 1000.0;
         let moving = engine.frame_with(now, &mut [&mut it]);
         // (As long as a picture of the surroundings takes to come and to fade in.)
         if let Some(shots) = shots.as_mut().filter(|_| i < 120) {
@@ -309,6 +312,8 @@ fn replay(trace: &Trace, path: &str, show: bool) {
             if let Some(shots) = &mut shots {
                 let here = log[at..].iter().take_while(|l| n(&l[0]) == ms);
                 let shot = here.filter(|l| l[1] == "shot").find_map(|l| l[2].as_str());
+                // (With the shadow round an item.)
+                shots.around = it.looks().iter().map(|l| l.at.grown(10.0)).collect();
                 shots.frame(painted(&it, &engine), &engine, ms / 1000.0, moving, shot);
             }
         }
@@ -375,16 +380,24 @@ fn replay(trace: &Trace, path: &str, show: bool) {
                     None => None,
                 };
                 let ours = ours.map_or("", |v| v["text"].as_str().unwrap_or(""));
-                let same = if ours.is_empty() {
-                    name.len() > 30 && !name.starts_with("The ")
-                } else {
-                    // (A card is called by its name and a full stop.)
-                    let short = |s: &str| {
-                        s.chars()
-                            .take_while(|c| c.is_alphanumeric())
-                            .collect::<String>()
-                    };
-                    short(name) == short(ours)
+                // (A card is called by its name and a full stop.)
+                let short = |s: &str| {
+                    s.chars()
+                        .take_while(|c| c.is_alphanumeric())
+                        .collect::<String>()
+                };
+                let is = |v: &Value| {
+                    let text = v["text"].as_str().unwrap_or("");
+                    let rest = name.strip_prefix(text).filter(|_| !text.is_empty());
+                    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(". "))
+                };
+                let card = matches!(it.focus(), Some(Focus::Card(_)));
+                // (With no focus in the accordion it is on the page, or on a button of it. A card without a name is
+                // called by what it says.)
+                let same = match ours.is_empty() {
+                    true => !views.iter().any(is),
+                    false if card && !views.iter().any(is) => name.len() > 30,
+                    false => short(name) == short(ours),
                 };
                 styles.same(
                     ms - start,

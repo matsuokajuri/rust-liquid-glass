@@ -18,6 +18,7 @@ use crate::scene::{hex, with_alpha};
 use crate::surface::{PANEL_DARK, Surface};
 use crate::view::{Rgb, Tuning};
 
+use super::button::{RING, ring, ring_on};
 use super::{Component, Event, Key, Tick};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -161,8 +162,6 @@ const REACH: f64 = 4.0;
 /// What is disabled is this clear.
 const OFF: f64 = 0.4;
 const ICON: f64 = 20.0;
-
-const RING: Rgba = hex(0x3291ff, 1.0);
 
 /// How a property goes to its new value: `transition-duration`, `-delay` and `-timing-function`.
 #[derive(Clone, Copy)]
@@ -443,6 +442,8 @@ struct State {
     starting: bool,
     /// Its own motion has changed it, and its glass is to be told though it may end up in the same place.
     stirred: bool,
+    /// Where it was when its glass was last told, in hundredths of a px (`placed`).
+    placed: Option<[f64; 4]>,
 }
 
 impl State {
@@ -466,6 +467,7 @@ impl State {
             content: Transition::at(on),
             starting: false,
             stirred: false,
+            placed: None,
         }
     }
 }
@@ -487,6 +489,8 @@ struct Knob {
     at: [f64; 2],
     /// 1: shown. Its opacity, and what its scale grows with.
     shown: [Transition; 2],
+    /// As of an item.
+    placed: Option<[f64; 4]>,
 }
 
 impl Knob {
@@ -577,6 +581,10 @@ impl Accordion {
     pub fn opened(mut self, ids: &[Id], engine: &mut Engine) -> Self {
         self.open = self.allowed(ids);
         self.states.clear();
+        let on = f64::from(u8::from(!self.open.is_empty()));
+        for k in &mut self.knobs {
+            k.shown = [Transition::at(on); 2];
+        }
         self.settle(engine);
         self
     }
@@ -595,6 +603,7 @@ impl Accordion {
             id,
             at,
             shown: [Transition::at(on); 2],
+            placed: None,
         };
         self.knobs.retain(|k| k.what != what);
         self.knobs.push(knob);
@@ -604,7 +613,7 @@ impl Accordion {
         view.pull = false;
         view.visible = true;
         engine.views.insert(id, view);
-        self.follow(engine);
+        self.follow(engine, true);
         self
     }
 
@@ -667,7 +676,7 @@ impl Accordion {
     /// Where it stands now.
     pub fn set_room(&mut self, room: Rect, engine: &mut Engine) {
         self.room = room;
-        self.follow(engine);
+        self.follow(engine, true);
     }
 
     pub fn setup(&self) -> &Setup {
@@ -992,32 +1001,45 @@ impl Accordion {
             v.make = make.clone();
             (v.pull, v.visible) = (false, true);
         }
-        self.follow(engine);
+        self.follow(engine, true);
     }
 
-    /// The glass follows its host: where it is, its whole px, its corners.
-    fn follow(&mut self, engine: &mut Engine) {
+    /// The glass follows its host: where it is, its whole px, its corners. `tell`: a pill or a tile moves, and every
+    /// glass whose host is elsewhere than when it was last told reads it again (`follow`): a control too, as the span
+    /// around it grows.
+    fn follow(&mut self, engine: &mut Engine, tell: bool) {
         let surface = self.setup.behind;
         let near = |v: f64| (v * 100.0).round();
         for (i, (at, corners)) in self.places().into_iter().enumerate() {
             let stirred = std::mem::take(&mut self.states[i].stirred);
             if let Some(v) = engine.views.get_mut(&self.entries[i].id) {
                 // (Glass whose host has changed or has been pushed along reads its surroundings again, and no other does.)
-                let same = v.host.is_some_and(|h| {
-                    [(h.x, at.x), (h.y, at.y), (h.w, at.w), (h.h, at.h)]
-                        .iter()
-                        .all(|(a, b)| near(*a) == near(*b))
-                });
-                v.read = v.read.wrapping_add(u32::from(stirred || !same));
+                let told = Some([at.x, at.y, at.w, at.h].map(near));
+                if tell && (stirred || self.states[i].placed != told) {
+                    self.states[i].placed = told;
+                    v.again();
+                }
                 v.host = Some(Host::of(at, corners, surface));
                 (v.wide, v.tall) = (Some(at.w), Some(at.h));
                 v.disabled = self.off(i);
             }
         }
-        for k in &self.knobs {
+        for i in 0..self.knobs.len() {
+            let what = self.knobs[i].what;
+            let scale = self.control_look(what).map_or(1.0, |look| look[1]);
+            let off = !self.usable(what);
+            let k = &mut self.knobs[i];
             if let Some(v) = engine.views.get_mut(&k.id) {
+                let (at, side) = (k.place(), DISC * scale);
+                let corner = |v: f64| near(v + (DISC - side) / 2.0);
+                let told = Some([corner(at.x), corner(at.y), near(side), near(side)]);
+                if tell && k.placed != told {
+                    k.placed = told;
+                    v.again();
+                }
                 v.host = Some(Host::of(k.place(), [DISC; 4], surface));
-                let off = !self.usable(k.what);
+                // (The span around it grows: see CONTROL.)
+                v.size = scale;
                 v.read = v.read.wrapping_add(u32::from(v.disabled != off));
                 v.disabled = off;
             }
@@ -1062,7 +1084,7 @@ impl Accordion {
             fade.take(&mut k.shown[0], to, now, false);
             grow.take(&mut k.shown[1], to, now, still);
         }
-        self.follow(engine);
+        self.follow(engine, true);
         self.hand_on(came, went, engine);
     }
 
@@ -1390,7 +1412,8 @@ impl Component for Accordion {
                 way.take(&mut s.content, 1.0, now, still && !pills);
             }
         }
-        if self.running {
+        let ran = self.running;
+        if ran {
             let feel = {
                 let [stiffness, bouncy, flat] = if quick { TILES_QUICK } else { TILES };
                 [stiffness, if self.setup.bounce { bouncy } else { flat }]
@@ -1420,7 +1443,7 @@ impl Component for Accordion {
             }
         }
         (self.now, self.calm) = (now, still);
-        self.follow(engine);
+        self.follow(engine, ran);
         for s in &mut self.states {
             if s.there && !s.open && !s.seen.moving(now) && !s.content.moving(now) {
                 s.there = false;
@@ -1450,9 +1473,12 @@ impl Component for Accordion {
         }
         for (i, look) in looks.iter().enumerate() {
             let id = self.entries[i].id;
+            // (`inset-0` is measured from inside the border, which a tile has and a pill, with its ring, has not. The corners are
+            // inherited as they are.)
+            let border = if pills { 0.0 } else { 1.0 };
             scene.within(Owner::Host(id), |scene| {
                 scene.items.push(Item::Shadow {
-                    of: look.at,
+                    of: look.at.grown(-border),
                     corners: look.corners,
                     by: [0.0, 1.0],
                     blur: 2.0,
@@ -1471,6 +1497,16 @@ impl Component for Accordion {
             self.paint_control(k, engine, scene);
         }
     }
+}
+
+/// One of the `<svg>` icons, in one colour. `matrix` is its own transform.
+fn icon(picture: PictureId, at: Rect, color: Rgba, matrix: Matrix, scene: &mut Scene) {
+    let svg = Group {
+        svg: Some(at),
+        matrix,
+        ..Group::default()
+    };
+    scene.group(svg, |s| s.items.push(Item::Ink(picture, at, color)));
 }
 
 impl Accordion {
@@ -1505,13 +1541,11 @@ impl Accordion {
                 };
                 scene.group(how, |scene| {
                     let plus = Rect::new(l.x + PLUS.x, l.y + PLUS.y, PLUS.w, PLUS.h);
-                    scene
-                        .items
-                        .push(Item::Ink(self.setup.icons.plus, plus, ink));
+                    icon(self.setup.icons.plus, plus, ink, Matrix::ONE, scene);
                     let at = [l.x + LABEL_AT, l.y + (l.h - e.label.size[1]) / 2.0];
                     e.label.paint(at, ink, scene);
                     if self.ringed(Focus::Label(e.id)) {
-                        scene.line(l, ROUND, 2.0, RING);
+                        scene.within(Owner::Skip, |s| s.line(l, ROUND, 2.0, RING));
                     }
                 });
             }
@@ -1529,7 +1563,7 @@ impl Accordion {
                     });
                 }
                 if s.open && self.ringed(Focus::Card(e.id)) {
-                    scene.line(p, ROUND, 2.0, RING);
+                    scene.within(Owner::Skip, |s| s.line(p, ROUND, 2.0, RING));
                 }
             }
         });
@@ -1552,20 +1586,17 @@ impl Accordion {
             };
             words.paint([l.x, l.y + OVER], self.ink(1.0), scene);
             let arrow = Rect::new(l.x + l.w - ARROW, l.y + OVER + 4.0, ARROW, ARROW);
-            let turned = Group {
-                matrix: Matrix::turned(arrow.middle(), look.turned.to_radians()),
+            let clear = Group {
                 opacity: 0.6,
                 ..Group::default()
             };
-            scene.group(turned, |scene| {
-                let ink = self.ink(1.0);
-                scene
-                    .items
-                    .push(Item::Ink(self.setup.icons.arrow, arrow, ink));
+            scene.group(clear, |scene| {
+                let turned = Matrix::turned(arrow.middle(), look.turned.to_radians());
+                icon(self.setup.icons.arrow, arrow, self.ink(1.0), turned, scene);
             });
             if self.ringed(Focus::Label(e.id)) {
-                // 2 px wide, 2 px off a box with corners of 8.
-                scene.line(l.grown(4.0), 12.0, 2.0, RING);
+                // (`rounded-lg`.)
+                ring(l, 8.0, scene);
             }
         });
         if look.there && look.panel.h > 0.0 && look.opacity > 0.0 {
@@ -1608,16 +1639,14 @@ impl Accordion {
                     ..Group::default()
                 };
                 scene.group(how, |scene| {
-                    let icon = at.grown((ICON - DISC) / 2.0);
+                    let arrow = at.grown((ICON - DISC) / 2.0);
                     let which = CONTROLS.iter().position(|c| *c == k.what).unwrap_or(0);
                     let picture = self.setup.icons.controls[which];
-                    scene.items.push(Item::Ink(picture, icon, self.ink(1.0)));
-                    if self.ringed(Focus::Control(k.what)) {
-                        // `ring-2` off the button by 2 px of white.
-                        scene.line(at.grown(2.0), DISC / 2.0 + 2.0, 2.0, hex(0xffffff, 1.0));
-                        scene.line(at.grown(4.0), DISC / 2.0 + 4.0, 2.0, RING);
-                    }
+                    icon(picture, arrow, self.ink(1.0), Matrix::ONE, scene);
                 });
+                if self.ringed(Focus::Control(k.what)) {
+                    ring_on(at, DISC / 2.0, matrix, scene);
+                }
             });
         });
     }
@@ -1696,6 +1725,24 @@ mod tests {
         assert_eq!(it.open(), [2]);
         assert!(it.control(Control::Previous, &mut engine));
         assert_eq!(it.open(), [0]);
+    }
+
+    /// Glass is told of its host while something moves and the host with it, and then no more: told again, it would
+    /// put off the picture that it takes where it rests. A control is told too, as the span around it grows.
+    #[test]
+    fn glass_at_rest_is_left_alone() {
+        let (it, mut engine) = made(Variant::Pills, |_, e| e[2].label.size[0] = 60.3);
+        let mut it = it.with_control(Control::Close, 9, [0.0; 2], &mut engine);
+        let read = |engine: &Engine| [1, 2, 9].map(|id| engine.views[&id].read);
+        let rests = read(&engine);
+        let now = run(&mut it, &mut engine, 0.0, 0.3);
+        assert_eq!(read(&engine), rests);
+        assert!(it.toggle(1, &mut engine));
+        let now = run(&mut it, &mut engine, now, 1.5);
+        let moved = read(&engine);
+        assert!(moved.iter().zip(rests).all(|(a, b)| a - b > 5), "{moved:?}");
+        run(&mut it, &mut engine, now, 0.3);
+        assert_eq!(read(&engine), moved);
     }
 
     /// The open tile goes past its height before it rests, and keeps the distance of its neighbours.
