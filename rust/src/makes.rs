@@ -4,7 +4,7 @@
 //! A caller's own `optics` are laid over these: change the fields of the [`Make`] that comes back.
 
 use super::layer::{Bend, Make, Optics, Painted};
-use super::surface::{PANEL_DARK, Surface, panel_dark};
+use super::surface::{PANEL_DARK, Surface, panel_dark, resolved};
 use super::view::{Rgb, Tuning};
 
 /// A Card's glass, as its props say it.
@@ -56,7 +56,10 @@ impl CardLook {
             looked,
             adaptive: looked && self.adaptive,
             amount: if looked { self.amount } else { 0.5 },
-            dye: self.color.filter(|_| looked),
+            dye: self.color.filter(|_| looked).map(|([r, g, b], a)| {
+                let [r, g, b, a] = resolved([r, g, b, a]);
+                ([r, g, b], a)
+            }),
             painted: self.painted,
             tint: self.tint.unwrap_or(plain.tint),
             blur: self.blur.max(0.0),

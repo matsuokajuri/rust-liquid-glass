@@ -1,7 +1,7 @@
 //! What a button says or shows, and how that changes inside glass: `GlassSwap` and `GlassReveal` of glass-layer.tsx.
 
 use crate::components::Tick;
-use crate::css::{EASE_OUT, Ease, QUICK_OUT, SOFT_OUT, Transition, played};
+use crate::css::{EASE_OUT, Ease, QUICK_OUT, SOFT_OUT, Transition, laid, played, told};
 use crate::scene::{Group, Matrix, Rect, Rgba, Scene, Words};
 use crate::spring::Tempo;
 
@@ -25,6 +25,10 @@ impl Shown {
     }
     pub fn size(&self) -> [f64; 2] {
         self.words().map_or([0.0; 2], |w| w.size)
+    }
+    /// Whether there is no text in it, as far as is known here.
+    pub(crate) fn wordless(&self) -> bool {
+        !matches!(self, Self::Text(_))
     }
     /// Whether the two look the same (`sameLook`).
     fn same(&self, other: &Self) -> bool {
@@ -186,7 +190,7 @@ impl Swap {
     pub fn paint(&self, at: [f64; 2], color: Rgba, scene: &mut Scene) {
         match &self.shown {
             Shown::Nothing => {}
-            Shown::Piece(w) => scene.group(self.coming(0).group(), |s| w.paint(at, color, s)),
+            Shown::Piece(w) => scene.group(self.coming(0).group(), |s| w.paint_icon(at, color, s)),
             Shown::Text(w) if self.since.is_none() => w.paint(at, color, scene),
             Shown::Text(w) => {
                 for (i, letter) in w.letters.iter().enumerate() {
@@ -257,12 +261,18 @@ impl Reveal {
         let t = self.open();
         let tall = self.word.size[1].max(self.icon.size[1]);
         if self.keep {
-            return [self.icon.size[0] + (self.gap + self.word.size[0]) * t, tall];
+            let beside = laid(told(self.gap + self.word.size[0]) * t);
+            return [self.icon.size[0] + beside, tall];
         }
-        [
-            self.icon.size[0] + (self.word.size[0] - self.icon.size[0]) * t,
-            tall,
-        ]
+        // (Its two widths are read back from the page, and are as exact as the page tells them.)
+        let [icon, word] = [&self.icon, &self.word].map(|w| told(w.size[0]));
+        [laid(icon + (word - icon) * t), tall]
+    }
+
+    /// Whether no letter of its word shows: it is closed, or open by no more than the space in front of the word.
+    pub(crate) fn wordless(&self) -> bool {
+        let first = self.word.letters.iter().map(|l| l.1.x);
+        self.keep && self.size()[0] - self.icon.size[0] <= self.gap + first.fold(f64::MAX, f64::min)
     }
 
     /// Its top left at `at`.
@@ -276,7 +286,7 @@ impl Reveal {
             ..Group::default()
         };
         if self.keep {
-            self.icon.paint([x, middle(&self.icon)], color, scene);
+            self.icon.paint_icon([x, middle(&self.icon)], color, scene);
             let left = x + self.icon.size[0];
             let clip = Rect::new(
                 left,
@@ -296,7 +306,7 @@ impl Reveal {
                 self.word.paint([x, middle(&self.word)], color, s)
             });
             s.group(fade(1.0 - t, None), |s| {
-                self.icon.paint([x, middle(&self.icon)], color, s)
+                self.icon.paint_icon([x, middle(&self.icon)], color, s)
             });
         });
     }
@@ -350,6 +360,11 @@ mod tests {
         assert_eq!(r.size(), [16.0, 20.0]);
         r.show(true);
         r.step(tick(0.0));
+        r.step(tick(0.05));
+        // (So far only the gap in front of the word has opened.)
+        assert!(r.size()[0] > 16.0 && r.wordless());
+        r.step(tick(0.2));
+        assert!(!r.wordless());
         assert!(!r.step(tick(0.33)));
         assert_eq!(r.size(), [64.0, 20.0]);
     }

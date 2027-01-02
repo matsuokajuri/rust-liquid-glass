@@ -18,7 +18,7 @@ use crate::engine::{Engine, Id, View};
 use crate::layer::{Layer, Make, Optics};
 use crate::makes;
 use crate::moves::{Moves, TAILWIND, Timing, Way};
-use crate::scene::{Group, Item, Matrix, Owner, Rect, Rgba, Scene, Words, hex, with_alpha};
+use crate::scene::{Group, Matrix, Owner, Rect, Rgba, Scene, Words, hex, with_alpha};
 use crate::surface::Surface;
 use crate::view::Rgb;
 
@@ -137,24 +137,18 @@ pub enum Said {
     Gone,
 }
 
-/// `data-starting-style`: from when it is made until the second frame after.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Start {
-    Made,
-    Framed,
-    Done,
-}
-
 struct Button {
     hovered: bool,
     pending: bool,
-    ground: Moves<1>,
+    /// `background-color`, see [`ground`].
+    ground: Moves<4>,
     size: Moves<1>,
 }
 
 /// It is on the page.
 struct Shown {
-    start: Start,
+    /// `data-starting-style`: there until the frame after its first.
+    starting: bool,
     closing: bool,
     /// When it has gone: `None` until the frame that begins it.
     gone: Option<f64>,
@@ -213,6 +207,9 @@ pub struct GlassDialog {
     still: bool,
     /// It was told something since the last frame: its styles were worked out before this one.
     told: bool,
+    waits: bool,
+    /// The pointer is on its pane.
+    over: bool,
     /// What the pointer is on is looked up again: it has come, or is no longer `inert`.
     laid: bool,
 }
@@ -270,6 +267,8 @@ impl GlassDialog {
             now: 0.0,
             still: false,
             told: false,
+            waits: false,
+            over: false,
             laid: false,
         }
     }
@@ -296,18 +295,31 @@ impl GlassDialog {
         (self.focus, self.by_key) = (first, by_key);
         (self.press, self.key, self.outside) = (None, None, false);
         if let Some(s) = self.shown.as_mut().filter(|s| s.closing) {
-            // On its way out it is made anew: it heads for where it begins until the second frame from now.
-            (s.closing, s.gone, s.start) = (false, None, Start::Made);
+            // On its way out it is made anew: it heads for where it begins until the next frame but one.
+            (s.closing, s.gone, s.starting) = (false, None, true);
+            // (What fades turns to come and at once to go again. That is the way back to where it began, and takes only
+            // as long as the part of the way it had come since.)
+            for (m, ease) in [(&mut s.clear, CSS_OUT), (&mut s.dim, OUT_EASE)] {
+                let way = Way::new(0.2, ease);
+                m.go([1.0], self.now, Some(&way));
+                m.go([0.0], self.now, Some(&way));
+            }
         }
         if self.shown.is_none() {
+            // (The pane learns its tone on its second frame: what goes by it first looks as it does on light glass.)
+            let dark = Layer::is_dark(&makes::dialog(true), self.page);
             let soft = |a: &Answer| Button {
                 hovered: false,
                 pending: false,
-                ground: Moves::at([ground(a.variant, false)]),
+                ground: Moves::at(ground(
+                    a.variant,
+                    false,
+                    dark && a.variant == Variant::Quiet,
+                )),
                 size: Moves::at([1.0]),
             };
             self.shown = Some(Shown {
-                start: Start::Made,
+                starting: true,
                 closing: false,
                 gone: None,
                 clear: Moves::at([0.0]),
@@ -327,11 +339,12 @@ impl GlassDialog {
             return false;
         };
         (s.closing, s.gone) = (true, None);
+        // (What is hovered stays so until the pointer moves: nothing is laid out anew.)
         for b in &mut s.buttons {
-            (b.pending, b.hovered) = (false, false);
+            b.pending = false;
         }
         self.told = true;
-        (self.press, self.key, self.focus) = (None, None, None);
+        (self.press, self.key) = (None, None);
         self.said.push(Said::Closed(why));
         true
     }
@@ -363,9 +376,10 @@ impl GlassDialog {
         std::mem::take(&mut self.said)
     }
 
-    /// What has the focus, and whether it shows.
+    /// What has the focus, and whether it shows. (A dialog over this one has it meanwhile, and gives it back.)
     pub fn focused(&self) -> Option<(Spot, bool)> {
-        Some((self.focus?, self.by_key))
+        let focus = self.focus.filter(|_| !self.inert)?;
+        Some((focus, self.by_key))
     }
 
     /// Gives the focus to one of its parts.
@@ -515,11 +529,21 @@ impl GlassDialog {
 
     // ---- what the user does ----------------------------------------------------------------
 
-    fn hover(&mut self) {
+    fn hover(&mut self, engine: &mut Engine) {
         let at = self.pointer.filter(|_| !self.inert);
-        let on = at.and_then(|at| self.hit(at)).flatten();
+        // (A pane on its way out is not there for the pointer.)
+        let on = at.filter(|_| self.is_open());
+        let on = on.and_then(|at| self.hit(at));
+        if std::mem::replace(&mut self.over, on.is_some()) != on.is_some() {
+            if on.is_some() {
+                engine.enter(self.id);
+            } else {
+                engine.leave(self.id);
+            }
+        }
+        let on = on.flatten();
         let answers = &self.answers;
-        if let Some(s) = self.shown.as_mut().filter(|s| !s.closing) {
+        if let Some(s) = &mut self.shown {
             for (i, b) in s.buttons.iter_mut().enumerate() {
                 let free = answers.get(i).is_some_and(|a| !a.disabled);
                 b.hovered = free && on == Some(Spot::Answer(i));
@@ -603,7 +627,7 @@ impl GlassDialog {
     }
 
     /// The styles of this frame, and the transitions they set out on.
-    fn styles(&mut self, seen: f64) -> bool {
+    fn styles(&mut self, seen: f64, dark: bool) -> bool {
         let (now, still) = (self.now, self.still);
         let held = self.press.flatten();
         let key = self.key.filter(|k| k.0 == Key::Space).map(|k| k.1);
@@ -611,7 +635,7 @@ impl GlassDialog {
         let Some(s) = &mut self.shown else {
             return false;
         };
-        let (out, starting) = (s.closing, s.start != Start::Done);
+        let (out, starting) = (s.closing, s.starting);
         let there = f64::from(u8::from(!out && !starting));
         let way = |time: f64, ease: Ease| Way::new(time, ease);
         let (fades, grows, dims) = if out {
@@ -631,6 +655,10 @@ impl GlassDialog {
             () => 1.0,
         };
         s.clear.go_seen([there], seen, now, Some(&fades));
+        if still {
+            // (`motion-reduce:scale-100!`: it has never been another size.)
+            s.size = Moves::at([1.0]);
+        }
         s.size.go_seen([size], seen, now, Some(&grows));
         s.dim.go_seen([there], seen, now, Some(&dims));
         let mut left = [&s.clear, &s.size, &s.dim]
@@ -640,12 +668,13 @@ impl GlassDialog {
         for (i, b) in s.buttons.iter_mut().enumerate() {
             let Some(a) = answers.get(i) else { continue };
             let quick = way(0.15, TAILWIND);
+            let tone = dark && (!starting || a.variant == Variant::Quiet);
             b.ground
-                .go([ground(a.variant, b.hovered)], now, Some(&quick));
+                .go(ground(a.variant, b.hovered, tone), now, Some(&quick));
             let on = Some(Spot::Answer(i));
             let pressed = !still && !a.disabled && (held == on || key == on);
             let size = if pressed { 0.97 } else { 1.0 };
-            b.size.go([size], now, Some(&quick));
+            b.size.go_seen([size], seen, now, Some(&quick));
             left = left.max(b.ground.left(now)).max(b.size.left(now));
         }
         if out && s.gone.is_none() {
@@ -670,16 +699,15 @@ impl GlassDialog {
         // (The glass pictures the page as it is, not its dim, nor a dialog under this one.)
         scene.within(Owner::Skip, |s| {
             if self.modal && self.dim > 0.0 {
-                let how = Group {
-                    opacity: dim,
-                    ..Group::default()
-                };
-                let black = [0.0, 0.0, 0.0, self.dim.min(1.0)];
-                s.group(how, |s| s.fill(self.window, 0.0, black));
+                // (A layer of one colour: Chromium puts its opacity into the colour, which it cuts off to 8 bits.)
+                let black = self.dim.min(1.0) as f32 * dim as f32;
+                let black = (black * 255.0).floor() / 255.0;
+                s.fill(self.window, 0.0, [0.0, 0.0, 0.0, f64::from(black)]);
             }
             let places = self.places();
             let how = Group {
                 matrix: self.matrix(places.pane),
+                stands: Some([places.pane.x, places.pane.y]),
                 opacity: clear,
                 ..Group::default()
             };
@@ -704,16 +732,7 @@ impl GlassDialog {
         let color = ink(dark);
         let under = places.pane.grown(-BORDER);
         // A deeper shadow than a card's, under it: the pane stands off the page.
-        scene.items.push(Item::Shadow {
-            of: under,
-            corners: [CORNERS; 4],
-            by: [0.0, 28.0],
-            blur: 70.0,
-            spread: 0.0,
-            color: [0.0, 0.0, 0.0, 0.16],
-            inset: false,
-        });
-        shadow(under, CORNERS, scene);
+        shadow(under, CORNERS, &[[28.0, 70.0, 0.16]], scene);
         scene.glass(self.id);
         if let (Some(at), Some(w)) = (places.icon, &self.icon) {
             scene.fill(at, at.h / 2.0, with_alpha(color, 0.08));
@@ -737,7 +756,7 @@ impl GlassDialog {
         }
         for (i, a) in self.answers.iter().enumerate() {
             if let (Some(at), Some(b)) = (places.answers.get(i), shown.buttons.get(i)) {
-                let focus = self.by_key && self.focus == Some(Spot::Answer(i));
+                let focus = self.focused() == Some((Spot::Answer(i), true));
                 self.paint_answer(a, b, *at, dark, focus, scene);
             }
         }
@@ -753,27 +772,26 @@ impl GlassDialog {
         scene: &mut Scene,
     ) {
         let (now, r) = (self.now, at.h / 2.0);
-        let strong = b.ground.value(now)[0];
+        let under = painted(a.variant, b.ground.value(now));
         // (Apple's system colours, each with its value for the dark.)
-        let (under, words, bright) = match a.variant {
-            Variant::Quiet => (with_alpha(ink(dark), strong), ink(dark), 1.0),
+        let (words, bright) = match a.variant {
+            Variant::Quiet => (ink(dark), 1.0),
             Variant::Solid => {
                 let bright = match (b.hovered, dark) {
                     (false, _) => 1.0,
                     (_, true) => 1.1,
                     _ => 0.95,
                 };
-                let blue = if dark { 0x00_91ff } else { 0x00_88ff };
-                (hex(blue, 1.0), [1.0; 3], bright)
+                ([1.0; 3], bright)
             }
             Variant::Destructive => {
-                let under = if dark { [1.0; 3] } else { grey(0.205) };
                 let [r, g, b, _] = hex(if dark { 0xff_4245 } else { 0xff_383c }, 1.0);
-                (with_alpha(under, strong), [r, g, b], 1.0)
+                ([r, g, b], 1.0)
             }
         };
         let how = Group {
             matrix: Matrix::about(at.middle(), [b.size.value(now)[0]; 2], [0.0; 2]),
+            stands: Some([at.x, at.y]),
             opacity: match () {
                 () if b.pending => 0.6,
                 () if a.disabled => 0.4,
@@ -799,12 +817,23 @@ impl GlassDialog {
     }
 }
 
-/// How much of its own tone is under an answer.
-fn ground(variant: Variant, hovered: bool) -> f64 {
+/// What is under an answer, as CSS moves from one to the other: blue in sRGB, and of a grey (which the original has in
+/// Oklab) the lightness with its opacity in it, and the opacity.
+fn ground(variant: Variant, hovered: bool, dark: bool) -> [f64; 4] {
+    let (strong, light) = (
+        if hovered { 0.15 } else { 0.10 },
+        if dark { 1.0 } else { 0.205 },
+    );
     match variant {
-        Variant::Solid => 1.0,
-        _ if hovered => 0.15,
-        _ => 0.10,
+        Variant::Solid => hex(if dark { 0x00_91ff } else { 0x00_88ff }, 1.0),
+        _ => [light * strong, 0.0, 0.0, strong],
+    }
+}
+
+fn painted(variant: Variant, ground: [f64; 4]) -> Rgba {
+    match variant {
+        Variant::Solid => ground,
+        _ => with_alpha(grey(ground[0] / ground[3]), ground[3]),
     }
 }
 
@@ -814,6 +843,12 @@ impl Component for GlassDialog {
             self.pointer = Some(*at);
         }
         let open = self.is_open() && !self.inert;
+        // (The focus that comes back to it shows if the keyboard was the last to be used.)
+        match event {
+            Event::Down(_) if self.inert => self.by_key = false,
+            Event::Key { down: true, .. } if self.inert => self.by_key = true,
+            _ => {}
+        }
         match *event {
             Event::Move(at) => engine.pointer(at),
             Event::Gone => {
@@ -832,7 +867,9 @@ impl Component for GlassDialog {
                     // A press lights the pane where it lands, as a choice in a menu does.
                     engine.down(self.id, at, answer.map(|r| [r.w, r.h]));
                     if spot.is_some() {
-                        (self.focus, self.by_key) = (spot, false);
+                        // (A press on what has the focus changes nothing: the ring stays.)
+                        self.by_key &= self.focus == spot;
+                        self.focus = spot;
                     }
                 }
             }
@@ -848,13 +885,17 @@ impl Component for GlassDialog {
                 if open && outside && on.is_none() && self.dismissible && !self.alert {
                     self.leave(Why::Outside);
                 }
+                if open && !self.is_open() {
+                    // (The pane stays hovered as it was: only the pointer's next move tells that it is no longer there.)
+                    return true;
+                }
             }
             Event::Key { key, down, shift } if open => {
                 return self.keys(key, down, shift, engine);
             }
             _ => return false,
         }
-        self.hover();
+        self.hover(engine);
         self.shown.is_some()
     }
 
@@ -862,23 +903,29 @@ impl Component for GlassDialog {
         let last = self.now;
         (self.now, self.still) = (tick.now, tick.still);
         let told = std::mem::take(&mut self.told);
+        self.waits = false;
         let Some(s) = &mut self.shown else {
             return false;
         };
-        if s.gone.is_some_and(|t| t <= self.now) {
+        // (It is still there on the frame that shows the end.)
+        if s.gone.is_some_and(|t| t <= last) {
             self.shown = None;
             engine.views.remove(&self.id);
             self.said.push(Said::Gone);
             return false;
         }
-        s.start = match s.start {
-            Start::Made if told => Start::Made,
-            Start::Made => Start::Framed,
-            _ => Start::Done,
+        s.starting &= told;
+        if s.closing && (!told || self.alert) {
+            // (The focus goes back to the page once the first frame of the closing was there; from an alert, at once.)
+            self.focus = None;
+        }
+        let dark = match engine.views.get(&self.id) {
+            Some(v) => v.layer.tone(&v.make, self.page),
+            None => Layer::is_dark(&makes::dialog(true), self.page),
         };
-        let moving = self.styles(if told { last } else { self.now });
+        let moving = self.styles(last, dark);
         if std::mem::replace(&mut self.laid, self.inert) && !self.inert {
-            self.hover();
+            self.hover(engine);
         }
         let (make, places, size) = (self.make(), self.places(), self.now()[1]);
         let v = engine
@@ -891,7 +938,13 @@ impl Component for GlassDialog {
         v.dialog = Some(self.id);
         let pane = places.pane;
         scaled(v, pane, pane.middle(), size, CORNERS, self.page);
-        moving
+        self.waits = moving;
+        false
+    }
+
+    /// (CSS moves it, with its glass in it: the engine has no part in that.)
+    fn waits(&self) -> bool {
+        self.waits
     }
 
     fn paint(&self, engine: &Engine, scene: &mut Scene) {
@@ -971,6 +1024,30 @@ mod tests {
     }
 
     #[test]
+    fn on_a_dark_page_the_answers_go_over_from_how_they_look_on_light_glass() {
+        let (mut d, mut e) = (dialog(false, &[50.0; 3]), Engine::default());
+        d.page = [0.05; 3];
+        d.answers[1].variant = Variant::Solid;
+        d.answers[2].variant = Variant::Destructive;
+        d.open(false);
+        run(&mut d, &mut e, 0, 2);
+        let look = |d: &GlassDialog, now: f64| -> Vec<Rgba> {
+            let all = d.shown.as_ref().map_or(&[][..], |s| &s.buttons);
+            let all = all.iter().zip(&d.answers);
+            all.map(|(b, a)| painted(a.variant, b.ground.value(now)))
+                .collect()
+        };
+        let same = |all: Vec<Rgba>, want: [Rgba; 3]| {
+            let off = all.iter().flatten().zip(want.iter().flatten());
+            assert!(off.map(|(a, b)| (a - b).abs()).all(|d| d < 1e-9), "{all:?}");
+        };
+        let [white, black] = [1.0, 0.205].map(|l| with_alpha(grey(l), 0.1));
+        same(look(&d, 0.01), [white, hex(0x00_88ff, 1.0), black]);
+        run(&mut d, &mut e, 2, 30);
+        same(look(&d, 0.3), [white, hex(0x00_91ff, 1.0), white]);
+    }
+
+    #[test]
     fn a_press_outside_closes_a_dialog_and_not_an_alert() {
         for alert in [false, true] {
             let (mut d, mut e) = (dialog(alert, &[50.0]), Engine::default());
@@ -1003,6 +1080,21 @@ mod tests {
                 on(Spot::Answer(0))
             ]
         );
+    }
+
+    #[test]
+    fn under_another_dialog_it_has_no_focus_and_gets_it_back() {
+        let mut d = dialog(false, &[50.0]);
+        let mut e = Engine::default();
+        d.open(true);
+        let had = d.focused();
+        assert!(had.is_some());
+        d.inert = true;
+        assert_eq!(d.focused(), None);
+        // (Whether a ring comes back with it is for how the one over it was closed.)
+        d.event(&Event::Down([5.0; 2]), &mut e);
+        d.inert = false;
+        assert_eq!(d.focused(), had.map(|(spot, _)| (spot, false)));
     }
 
     #[test]

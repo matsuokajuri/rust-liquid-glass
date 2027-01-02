@@ -1,7 +1,7 @@
 //! The icons of the controls (`controls/Icon.tsx`): strokes on a grid of 24 by 24.
 
 use crate::path::Path;
-use crate::scene::{Item, Rgba, Scene};
+use crate::scene::{Group, Item, Rect, Rgba, Scene};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Icon {
@@ -75,22 +75,34 @@ impl Icon {
     pub fn paint(self, at: [f64; 2], size: f64, width: f64, color: Rgba, scene: &mut Scene) {
         let (circles, paths) = self.shape();
         let k = size / 24.0;
-        let circles = circles.iter().map(|&[x, y, r]| {
-            let mut p = Path::default();
-            p.move_to([x + r, y]);
-            p.arc_to([r, r], false, true, [x - r, y]);
-            p.arc_to([r, r], false, true, [x + r, y]);
-            p
-        });
-        for path in circles.chain(paths.iter().map(|d| Path::parse(d))) {
-            for points in path.placed(k, at).runs {
-                scene.items.push(Item::Stroke {
-                    points,
+        let svg = Group {
+            svg: Some(Rect::new(at[0], at[1], size, size)),
+            ..Group::default()
+        };
+        scene.group(svg, |scene| {
+            for &[x, y, r] in circles {
+                let mut p = Path::default();
+                p.move_to([x + r, y]);
+                p.arc_to([r, r], false, true, [x - r, y]);
+                p.arc_to([r, r], false, true, [x + r, y]);
+                for points in p.placed(k, at).runs {
+                    scene.items.push(Item::Stroke {
+                        points,
+                        width: width * k,
+                        color,
+                    });
+                }
+            }
+            for &d in paths {
+                scene.items.push(Item::Drawn {
+                    d: d.into(),
+                    at,
+                    scale: k,
                     width: width * k,
                     color,
                 });
             }
-        }
+        });
     }
 }
 
@@ -121,8 +133,10 @@ mod tests {
             icon.paint([0.0; 2], 24.0, 2.0, [1.0; 4], &mut scene);
             assert!(!scene.items.is_empty());
             for item in &scene.items {
-                let Item::Stroke { points, .. } = item else {
-                    panic!()
+                let points = match item {
+                    Item::Stroke { points, .. } => points.clone(),
+                    Item::Drawn { d, .. } => Path::parse(d).runs.concat(),
+                    _ => continue,
                 };
                 assert!(
                     points.iter().flatten().all(|v| (0.0..=24.0).contains(v)),

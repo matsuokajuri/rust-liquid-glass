@@ -11,6 +11,7 @@
 //! then update it to what it came to), and [`Toaster::said`] tells what was pressed and what has gone.
 //! The window's focus is the caller's to report ([`Toaster::away`]), and F6 ([`Toaster::focus`]).
 
+use super::accordion::laid;
 use super::gather::{GATHER, Options, RunId};
 use super::parts::{
     DRAW, Icon, Pill, PillLook, arc, beginning, drawn, grey, ink, inside, ring, scaled, spin,
@@ -335,6 +336,9 @@ struct Place {
 /// `data-starting-style`: from when it is made until the second frame after.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Start {
+    /// It gets the room of one that leaves, and comes a frame after that has set out (true: from the next frame on).
+    /// It is not on the page yet, but the others make room for it already.
+    Called(bool),
     Made,
     Framed,
     Done,
@@ -356,6 +360,8 @@ struct Pane {
     ending: Option<Option<f64>>,
     swiped: Option<Aim>,
     swipe: [f64; 2],
+    /// How far the pointer has taken it on this frame, which is after its glass was drawn: that follows a frame later.
+    slid: [f64; 2],
     swiping: bool,
     /// `--toast-index` and `--toast-offset`; the same as of the last frame, with the stack's measures; and what it keeps on its way out.
     place: Place,
@@ -463,7 +469,9 @@ pub struct Toaster {
     laid: bool,
     /// What moves changes its size too, so the page is laid out on every frame.
     sizing: bool,
-    /// The frame whose page was there as this one's styles were worked out.
+    /// The last frame did so.
+    look: bool,
+    /// The last frame: a browser works out what has changed since with its clock still there, and transitions set out from that.
     was: f64,
     seen: Option<News>,
     listed: bool,
@@ -476,6 +484,9 @@ pub struct Toaster {
     /// What the stack measured while it had a header to show (its height and its count): the header of a list at the bottom stays up
     /// there while the list goes.
     held: (f64, f64),
+    /// ... as its header knew it when it was last drawn, for these toasts, those of them that stay, and whether it was open.
+    stands: (f64, f64),
+    drawn: Option<(usize, usize, bool)>,
     pointer: Option<[f64; 2]>,
     over: Option<Spot>,
     hovered: bool,
@@ -487,6 +498,37 @@ pub struct Toaster {
     said: Vec<Said>,
     now: f64,
     still: bool,
+    follow: Follow,
+    /// The longest that any of its transitions still has to go.
+    left: f64,
+    /// Something moves that the engine has no part in, or a toast's time runs.
+    waits: bool,
+}
+
+/// The glass of a toast is moved by CSS, so nothing tells it: while any may be moving, every host is measured on the
+/// engine's frame. A quarter of a second after the last of them came to rest, the measuring stops (`useFollow`).
+#[derive(Default)]
+struct Follow {
+    /// Every host in hundredths of a px.
+    placed: Vec<(Id, [i64; 4])>,
+    /// Seconds since one of them moved.
+    still: f64,
+    /// How long what moves still has to go.
+    left: f64,
+}
+
+impl Follow {
+    fn step(&mut self, placed: Vec<(Id, [i64; 4])>, left: f64, dt: f64) -> bool {
+        // (With more left than before, something has set out: `transitionrun`.)
+        if placed != self.placed || left > self.left + 1e-9 {
+            self.still = 0.0;
+        } else {
+            self.still += dt;
+        }
+        self.left = (left - dt).max(0.0);
+        self.placed = placed;
+        !self.placed.is_empty() && self.still < 0.25
+    }
 }
 
 /// How a toast goes to another place in the stack.
@@ -526,6 +568,7 @@ impl Toaster {
             arrived: false,
             laid: false,
             sizing: false,
+            look: false,
             was: 0.0,
             seen: None,
             listed: false,
@@ -535,6 +578,8 @@ impl Toaster {
             header: None,
             header_goes: None,
             held: (0.0, 1.0),
+            stands: (0.0, 1.0),
+            drawn: None,
             pointer: None,
             over: None,
             hovered: false,
@@ -546,6 +591,9 @@ impl Toaster {
             said: Vec::new(),
             now: 0.0,
             still: false,
+            follow: Follow::default(),
+            left: 0.0,
+            waits: false,
         }
     }
 
@@ -692,6 +740,9 @@ impl Toaster {
         for p in &mut self.panes {
             p.leaving = !self.queue[..shown].iter().any(|e| e.id == p.id);
         }
+        // (One that was to come and has gone already never comes.)
+        self.panes
+            .retain(|p| !(p.leaving && matches!(p.start, Start::Called(_))));
         for i in 0..shown {
             let e = &self.queue[i];
             let (id, toast) = (e.id, e.toast.clone());
@@ -702,7 +753,10 @@ impl Toaster {
                 (p.index, p.tall, p.toast) = (i, toast.height(), toast);
                 continue;
             }
-            let pane = self.pane(id, toast, i);
+            let mut pane = self.pane(id, toast, i);
+            if !(self.arrived && id == self.ids) {
+                pane.start = Start::Called(false);
+            }
             self.panes.push(pane);
         }
         // (Ids grow with time: the newest stands first.)
@@ -760,6 +814,7 @@ impl Toaster {
             ending: None,
             swiped: None,
             swipe: [0.0; 2],
+            slid: [0.0; 2],
             swiping: false,
             place: Place::default(),
             stood: Place::default(),
@@ -895,12 +950,21 @@ impl Toaster {
     fn box_of(&self, p: &Pane) -> (Rect, f64) {
         let (now, r) = (self.now, self.region());
         let [x, y] = p.at.value(now);
-        let h = p.height.value(now)[0];
+        let h = laid(p.height.value(now)[0]);
         let top = match self.side {
             Side::Top => r.y,
             Side::Bottom => r.y + r.h - h,
         };
         (Rect::new(r.x + x, top + y, r.w, h), p.size.value(now)[0])
+    }
+
+    /// Where a toast is laid out, and what its `translate` and `scale` make of that.
+    fn lies(&self, p: &Pane) -> (Rect, Matrix) {
+        let (r, size) = self.box_of(p);
+        let [x, y] = p.at.value(self.now);
+        let r = Rect::new(r.x - x, r.y - y, r.w, r.h);
+        let foot = [r.x + r.w / 2.0, r.y + r.h];
+        (r, Matrix::about(foot, [size; 2], [x, y]))
     }
 
     /// Everything in a toast, as its scale moves it.
@@ -916,7 +980,14 @@ impl Toaster {
             let h = r.h * size;
             (p.id, Rect::new(r.x + (r.w - w) / 2.0, r.y + r.h - h, w, h))
         };
-        self.panes.iter().map(place).collect()
+        self.here().map(place).collect()
+    }
+
+    /// The toasts that are on the page.
+    fn here(&self) -> impl Iterator<Item = &Pane> {
+        self.panes
+            .iter()
+            .filter(|p| !matches!(p.start, Start::Called(_)))
     }
 
     /// The view of a toast's glass (0: it is not on the page).
@@ -928,9 +999,14 @@ impl Toaster {
     /// What is in a toast: its mark, its text, its cancel and its action, in the toast's own place.
     fn parts(&self, p: &Pane, at: Rect) -> Parts {
         let inner = at.grown(-EDGE);
-        let middle = inner.y + inner.h / 2.0;
+        // (`items-center` inside `py-3`, and the text with `py-0.5`. Half the room is cut to the browser's 1/64 px towards
+        // zero, above as below it: a toast that is still growing has less than none.)
+        let centred = |h: f64, over: f64| {
+            let room = (inner.h - 24.0 - h - 2.0 * over) / 2.0;
+            inner.y + 12.0 + over + (room * 64.0 + room.signum() * 1e-6).trunc() / 64.0
+        };
         let (mut left, mut right) = (inner.x + PAD[0], inner.x + inner.w - PAD[1]);
-        let across = |x: f64, [w, h]: [f64; 2]| Rect::new(x, middle - h / 2.0, w, h);
+        let across = |x: f64, [w, h]: [f64; 2]| Rect::new(x, centred(h, 0.0), w, h);
         let mark = p.toast.mark_size().map(|size| {
             let r = across(left, size);
             left += size[0] + BETWEEN;
@@ -948,7 +1024,7 @@ impl Toaster {
             across(right + 6.0 - wide, [wide, 32.0])
         });
         let [a, gap, b] = p.toast.lines();
-        let top = middle - (a + gap + b) / 2.0;
+        let top = centred(a + gap + b, 2.0);
         Parts {
             inner,
             mark,
@@ -965,16 +1041,34 @@ impl Toaster {
         p.ending.is_none() && (p.front() || self.open())
     }
 
+    /// Whether the list has its header over it: not the last toast of one, nor while they all leave.
+    fn headed(&self) -> bool {
+        let staying = self.panes.iter().filter(|p| p.ending.is_none()).count();
+        self.open() && staying > 1
+    }
+
     /// The header's row, and its two buttons.
     fn row(&self, h: &Header) -> Row {
+        let Row { row, less, clear } = self.row_laid(h);
+        let moved = |r: Rect| Rect::new(r.x, r.y + h.at.value(self.now)[0], r.w, r.h);
+        Row {
+            row: moved(row),
+            less: less.map(moved),
+            clear: moved(clear),
+        }
+    }
+
+    /// The same as they are laid out, before the row's `translate`.
+    fn row_laid(&self, h: &Header) -> Row {
         let r = self.region();
         let top = match self.side {
             Side::Top => r.y,
             Side::Bottom => r.y + r.h - ROW,
         };
-        let row = Rect::new(r.x, top + h.at.value(self.now)[0], r.w, ROW);
+        let row = Rect::new(r.x, top, r.w, ROW);
         let y = row.y + (ROW - 32.0) / 2.0;
-        let wide = |i: usize| h.faces[i].size()[0] + 2.0 * (h.pads[i].value(self.now)[0] + EDGE);
+        let pad = |i: usize| laid(h.pads[i].value(self.now)[0]);
+        let wide = |i: usize| laid(h.faces[i].size()[0]) + 2.0 * (pad(i) + EDGE);
         let clear = Rect::new(row.x + row.w - 6.0 - wide(1), y, wide(1), 32.0);
         let less = (!self.expanded).then(|| Rect::new(clear.x - 8.0 - wide(0), y, wide(0), 32.0));
         Row { row, less, clear }
@@ -1006,7 +1100,8 @@ impl Toaster {
             };
             return (Some(spot), true);
         }
-        if let Some(h) = self.header.as_ref().filter(|h| h.shown) {
+        // (A list that folds has taken its header away from the pointer before its next frame.)
+        if let Some(h) = self.header.as_ref().filter(|h| h.shown && self.headed()) {
             let row = self.row(h);
             if inside(row.clear, 16.0, at) {
                 return (Some(Spot::Clear), true);
@@ -1185,7 +1280,8 @@ impl Toaster {
     fn press_down(&mut self, at: [f64; 2], engine: &mut Engine) -> bool {
         let (spot, region) = self.hit(at);
         self.press = Some(Press { at, spot, region });
-        self.look_at(spot, false);
+        // (A press on what has the focus changes nothing: the ring stays.)
+        self.look_at(spot, self.by_key && spot == self.focus);
         let (Some(spot), Some(view)) = (spot, self.view_at(spot)) else {
             return region;
         };
@@ -1400,7 +1496,8 @@ impl Toaster {
             self.run = engine.gather.gather_page(page, at, options).or(self.run);
         }
         self.panes.retain(|p| {
-            let gone = matches!(p.ending, Some(Some(t)) if t <= now);
+            // (It is still there on the frame that shows the end.)
+            let gone = matches!(p.ending, Some(Some(t)) if t <= self.was);
             if gone {
                 engine.views.remove(&p.view);
                 self.laid = true;
@@ -1433,12 +1530,18 @@ impl Toaster {
         } else if self.header.is_some() && self.header_goes.is_none() {
             self.header_goes = Some(now + KEPT);
         }
-        let headed = self.open() && count > 1 && staying > 1;
+        let headed = self.headed();
+        // (What the list measured last is looked at only when the toaster is drawn anew: when toasts come or go, and when the
+        // pile opens or folds, but not when one of them only grows.)
+        let drawn = (count, staying, self.open());
+        if self.drawn.replace(drawn) != Some(drawn) {
+            self.stands = self.held;
+        }
         // The header of a list at the bottom stands above the list, a gap over its newest toast.
         let lift = match self.side {
             Side::Top => 0.0,
             Side::Bottom if headed => -(self.stack + (self.count - 1.0) * GAP + HEAD - ROW),
-            Side::Bottom => -(self.held.0 + (self.held.1 - 1.0) * GAP + HEAD - ROW),
+            Side::Bottom => -(self.stands.0 + (self.stands.1 - 1.0) * GAP + HEAD - ROW),
         };
         let to = lift + if headed { 0.0 } else { 8.0 };
         if count > 1 && self.header.is_none() {
@@ -1454,7 +1557,8 @@ impl Toaster {
                 shown: false,
                 clearing: false,
                 at: Moves::at([to]),
-                clear: Moves::at([0.0]),
+                // (It fades when the pile opens. Of what has always been a list it is there at once.)
+                clear: Moves::at([f64::from(u8::from(headed))]),
                 faces: [face(&self.less, true), face(&self.clear, false)],
                 pads: [Moves::at([14.0]), Moves::at([10.0])],
             });
@@ -1478,7 +1582,12 @@ impl Toaster {
         for (i, word) in [!h.clearing, h.clearing].into_iter().enumerate() {
             h.faces[i].show(word);
             moving |= h.faces[i].step(tick);
-            h.pads[i].go([if word { 14.0 } else { 10.0 }], now, Some(&pad));
+            h.pads[i].go_seen(
+                [if word { 14.0 } else { 10.0 }],
+                self.was,
+                now,
+                (!still).then_some(&pad),
+            );
             self.sizing |= h.pads[i].moving(now);
             moving |= h.pads[i].moving(now);
         }
@@ -1494,7 +1603,7 @@ impl Toaster {
         let on = |spot: Option<Spot>| spot.and_then(Spot::toast);
         let near = [on(self.over), on(self.focus.filter(|_| self.by_key))];
         let held = self.press.and_then(|p| p.spot);
-        let mut moving = false;
+        let (mut moving, mut most) = (false, 0.0f64);
         for i in 0..self.panes.len() {
             let y = self.down(&self.panes[i]);
             let cornered = self.cornered(&self.panes[i]);
@@ -1569,11 +1678,14 @@ impl Toaster {
 
             let way = Way::new(0.15, TAILWIND);
             let shows = f64::from(u8::from(near.contains(&Some(p.id)) && !ending));
-            p.corner.go([shows], now, Some(&way));
+            p.corner.go_seen([shows], seen, now, Some(&way));
             let pressed = cornered && !still && held == Some(Spot::Close(p.id));
             let size = if pressed { 0.92 } else { 1.0 };
-            p.corner_size.go([size], now, Some(&way));
-            let pills = p.action.step(now, still).max(p.cancel.step(now, still));
+            p.corner_size.go_seen([size], seen, now, Some(&way));
+            let pills = p
+                .action
+                .step(seen, now, still)
+                .max(p.cancel.step(seen, now, still));
 
             let drawn = *p.drawn.get_or_insert(now);
             let icon = match p.toast.mark {
@@ -1597,11 +1709,18 @@ impl Toaster {
                 // It has gone when all that moves in it has come to rest. What never rests (a spinner) is given the
                 // longest time its style names, and 50 ms.
                 let named = if still { leave.time } else { 0.3 };
-                let end = if turns { left.max(named) + 0.05 } else { left };
+                // (Nor is a swiped one kept until it is all the way off: it goes once it cannot be seen.)
+                let end = match p.swiped {
+                    Some(_) => p.clear.left(now).max(p.blur.left(now)),
+                    None => left,
+                };
+                let end = if turns { left.max(named) + 0.05 } else { end };
                 p.ending = Some(Some(now + end));
             }
             moving |= left > 0.0 || ending || starting || turns || p.lean.is_some();
+            most = most.max(left);
         }
+        self.left = most;
         moving
     }
 
@@ -1619,9 +1738,10 @@ impl Toaster {
     /// The glass of every toast, and of the header's buttons, where it is now.
     fn place_glass(&self, engine: &mut Engine) {
         let make = self.tinted();
-        for p in &self.panes {
+        for p in self.here() {
             let (r, size) = self.box_of(p);
-            let middle = Self::matrix(r, size).map(r.middle());
+            let [x, y] = Self::matrix(r, size).map(r.middle());
+            let middle = [x - p.slid[0], y - p.slid[1]];
             let views = &mut engine.views;
             let v = views
                 .entry(p.view)
@@ -1630,6 +1750,7 @@ impl Toaster {
                 v.make = make.clone();
             }
             scaled(v, r, middle, size, CORNERS, self.page);
+            (v.slid, v.coarse) = (p.slid, true);
         }
         let Some(h) = &self.header else { return };
         let row = self.row(h);
@@ -1662,13 +1783,14 @@ impl Toaster {
 
     fn paint_pane(&self, p: &Pane, engine: &Engine, scene: &mut Scene) {
         let now = self.now;
-        let (r, size) = self.box_of(p);
+        let (r, matrix) = self.lies(p);
         let parts = self.parts(p, r);
         let dark = self.dark(p.view, engine);
         let color = ink(dark);
         let focus = |spot: Spot| self.by_key && self.focus == Some(spot);
         let whole = Group {
-            matrix: Self::matrix(r, size),
+            matrix,
+            stands: Some([r.x, r.y]),
             opacity: p.clear.value(now)[0],
             ..Group::default()
         };
@@ -1722,6 +1844,7 @@ impl Toaster {
         let size = p.corner_size.value(self.now)[0];
         let how = Group {
             matrix: Matrix::about(at.middle(), [size; 2], [0.0; 2]),
+            stands: Some([at.x, at.y]),
             opacity: p.corner.value(self.now)[0],
             ..Group::default()
         };
@@ -1761,11 +1884,17 @@ impl Toaster {
     fn paint_mark(&self, p: &Pane, parts: &Parts, color: Rgb, scene: &mut Scene) {
         let Some(at) = parts.mark else { return };
         if let Mark::Own(_, items) = &p.toast.mark {
+            let whole = Group {
+                svg: Some(at),
+                ..Group::default()
+            };
             let how = Group {
                 matrix: Matrix::shift(at.x, at.y),
                 ..Group::default()
             };
-            scene.group(how, |s| s.items.extend(items.iter().cloned()));
+            scene.group(whole, |s| {
+                s.group(how, |s| s.items.extend(items.iter().cloned()));
+            });
             return;
         }
         let t = self.now - p.drawn.unwrap_or(self.now);
@@ -1811,85 +1940,97 @@ impl Toaster {
 
     fn paint_header(&self, h: &Header, engine: &Engine, scene: &mut Scene) {
         let now = self.now;
-        let (Row { row, less, clear }, there) = (self.row(h), h.clear.value(now)[0]);
+        let (Row { row, less, clear }, there) = (self.row_laid(h), h.clear.value(now)[0]);
         if there <= 0.0 {
             return;
         }
-        // The frost is cut where the screen ends, and its masks keep the places they have uncut.
-        let haze = self.haze;
-        let reach = haze.x.max(0.0);
-        let cut = [row.x, self.window[0] - row.x - row.w].map(|v| (reach - v).ceil().max(0.0));
-        let at = Rect::new(
-            row.x + cut[0] - reach,
-            row.y - haze.top,
-            row.w + 2.0 * reach - cut[0] - cut[1],
-            row.h + haze.top + haze.bottom,
-        );
-        for (blur, mask) in haze_layers(&haze, self.blur, cut, at, there) {
-            scene.items.push(Item::Backdrop {
-                at,
-                corners: [0.0; 4],
-                blur,
-                saturate: 1.0,
-                mask,
-            });
-        }
-        // The name in the tone of the toasts' glass.
-        let dark = self.panes.iter().any(|p| self.dark(p.view, engine))
-            || (self.panes.is_empty() && crate::surface::luminance(self.page) <= 0.5);
-        let fade = Group {
-            opacity: there,
+        let down = h.at.value(now)[0];
+        let moved = Group {
+            matrix: Matrix::shift(0.0, down),
+            stands: Some([row.x, row.y]),
             ..Group::default()
         };
-        scene.group(fade, |s| {
-            if let Some(w) = &self.title {
-                let end = less.map_or(clear.x, |r| r.x);
-                let at = [row.x + 16.0, row.y + (ROW - w.size[1]) / 2.0];
-                let line = Rect::new(at[0], at[1], (end - 8.0 - at[0]).max(0.0), w.size[1]);
-                let cut = Group {
-                    clip: (w.size[0] > line.w).then_some((line, [0.0; 4])),
-                    ..Group::default()
-                };
-                s.group(cut, |s| w.paint(at, with_alpha(ink(dark), 1.0), s));
-            }
-            // Towards the pile: the list folds up at the top of the screen, down at the bottom.
-            let fold = Icon::fold(self.side == Side::Top, 2.5);
-            let both = [
-                (less, fold, Spot::Less),
-                (Some(clear), Icon::cross(2.5), Spot::Clear),
-            ];
-            for (i, (r, icon, spot)) in both.into_iter().enumerate() {
-                let id = self.first + i as Id;
-                let (Some(r), Some(v)) = (r, engine.views.get(&id)) else {
-                    continue;
-                };
-                let color = with_alpha(ink(self.dark(id, engine)), 1.0);
-                let (face, pad) = (&h.faces[i], h.pads[i].value(now)[0]);
-                let [w, tall] = face.size();
-                let at = [r.x + EDGE + pad, r.y + (r.h - tall) / 2.0];
-                let how = Group {
-                    matrix: v.carry(),
-                    ..Group::default()
-                };
-                let shut = Group {
-                    opacity: 1.0 - face.open(),
-                    clip: Some((Rect::new(at[0], at[1], w, tall), [0.0; 4])),
-                    ..Group::default()
-                };
-                s.within(Owner::Host(id), |s| {
-                    s.glass(id);
-                    s.group(how, |s| {
-                        face.paint(at, color, s);
-                        if shut.opacity > 0.0 {
-                            let at = [at[0], at[1] + (tall - ICON) / 2.0];
-                            s.group(shut, |s| icon.paint(at, ICON, color, s));
-                        }
-                        if self.by_key && self.focus == Some(spot) {
-                            ring(r, 16.0, s);
-                        }
-                    });
+        scene.group(moved, |scene| {
+            // The frost is cut where the screen ends, and its masks keep the places they have uncut.
+            let haze = self.haze;
+            let reach = haze.x.max(0.0);
+            let cut = [row.x, self.window[0] - row.x - row.w].map(|v| (reach - v).ceil().max(0.0));
+            let at = Rect::new(
+                row.x + cut[0] - reach,
+                row.y - haze.top,
+                row.w + 2.0 * reach - cut[0] - cut[1],
+                row.h + haze.top + haze.bottom,
+            );
+            for (blur, mask) in haze_layers(&haze, self.blur, cut, at, there) {
+                scene.items.push(Item::Backdrop {
+                    at,
+                    corners: [0.0; 4],
+                    blur,
+                    saturate: 1.0,
+                    mask,
                 });
             }
+            // The name in the tone of the toasts' glass.
+            let dark = self.panes.iter().any(|p| self.dark(p.view, engine))
+                || (self.panes.is_empty() && crate::surface::luminance(self.page) <= 0.5);
+            let fade = Group {
+                opacity: there,
+                ..Group::default()
+            };
+            scene.group(fade, |s| {
+                if let Some(w) = &self.title {
+                    let end = less.map_or(clear.x, |r| r.x);
+                    let at = [row.x + 16.0, row.y + (ROW - w.size[1]) / 2.0];
+                    let line = Rect::new(at[0], at[1], (end - 8.0 - at[0]).max(0.0), w.size[1]);
+                    let cut = Group {
+                        clip: (w.size[0] > line.w).then_some((line, [0.0; 4])),
+                        ..Group::default()
+                    };
+                    s.group(cut, |s| w.paint(at, with_alpha(ink(dark), 1.0), s));
+                }
+                // Towards the pile: the list folds up at the top of the screen, down at the bottom.
+                let fold = Icon::fold(self.side == Side::Top, 2.5);
+                let both = [
+                    (less, fold, Spot::Less),
+                    (Some(clear), Icon::cross(2.5), Spot::Clear),
+                ];
+                for (i, (r, icon, spot)) in both.into_iter().enumerate() {
+                    let id = self.first + i as Id;
+                    let (Some(r), Some(v)) = (r, engine.views.get(&id)) else {
+                        continue;
+                    };
+                    let color = with_alpha(ink(self.dark(id, engine)), 1.0);
+                    let (face, pad) = (&h.faces[i], laid(h.pads[i].value(now)[0]));
+                    let [w, tall] = face.size().map(laid);
+                    let at = [r.x + EDGE + pad, r.y + (r.h - tall) / 2.0];
+                    let how = Group {
+                        // (It tells where on the page things go, and the row they are in has its own way there.)
+                        matrix: Matrix::shift(0.0, -down)
+                            .then(&v.carry())
+                            .then(&Matrix::shift(0.0, down)),
+                        stands: Some([r.x, r.y]),
+                        ..Group::default()
+                    };
+                    let shut = Group {
+                        opacity: 1.0 - face.open(),
+                        clip: Some((Rect::new(at[0], at[1], w, tall), [0.0; 4])),
+                        ..Group::default()
+                    };
+                    s.within(Owner::Host(id), |s| {
+                        s.group(how, |s| {
+                            s.glass(id);
+                            face.paint(at, color, s);
+                            if shut.opacity > 0.0 {
+                                let at = [at[0], at[1] + (tall - ICON) / 2.0];
+                                s.group(shut, |s| icon.paint(at, ICON, color, s));
+                            }
+                            if self.by_key && self.focus == Some(spot) {
+                                ring(r, 16.0, s);
+                            }
+                        });
+                    });
+                }
+            });
         });
     }
 }
@@ -1985,7 +2126,12 @@ impl Component for Toaster {
     }
 
     fn step(&mut self, tick: Tick, engine: &mut Engine) -> bool {
-        let last = self.now;
+        // (Once a frame has laid the page out anew, a browser looks again what is under a pointer that rests: that shows on
+        // the frame after. What only moves, by a transform, does not count.)
+        if std::mem::take(&mut self.look) {
+            self.hover(engine);
+        }
+        self.was = self.now;
         (self.now, self.still) = (tick.now, tick.still);
         // One place on the screen has news at a time.
         let place = self.side as u8 * 3 + self.align as u8;
@@ -2002,21 +2148,25 @@ impl Component for Toaster {
             self.dismiss(None);
         }
         self.due(engine);
-        // (A browser looks again what is under a pointer that rests when the page has been laid out anew. What only
-        // moves, by a transform, does not count.)
-        self.was = self.now;
-        if std::mem::take(&mut self.laid) {
-            self.was = last;
-            self.hover(engine);
-        } else if self.sizing {
-            self.hover(engine);
+        let laid = std::mem::take(&mut self.laid);
+        for p in &mut self.panes {
+            p.slid = p.swipe;
         }
         self.pull(tick.now);
-        let (count, stack) = (self.count, self.stack);
         for p in &mut self.panes {
-            if p.start == Start::Made {
-                p.start = Start::Framed;
-            }
+            p.slid = [0, 1].map(|i| p.swipe[i] - p.slid[i]);
+        }
+        let (count, stack) = (self.count, self.stack);
+        let arrives = self.spring().time + 0.05;
+        for p in &mut self.panes {
+            p.start = match p.start {
+                Start::Called(false) => {
+                    p.arriving = Some(tick.now + arrives);
+                    Start::Called(true)
+                }
+                Start::Called(true) | Start::Made => Start::Framed,
+                start => start,
+            };
             if p.ending.is_none() {
                 let here = p.place;
                 p.stood = Place {
@@ -2028,9 +2178,39 @@ impl Component for Toaster {
         }
         self.sizing = false;
         let head = self.head_up();
-        let moving = self.styles();
+        let mut moving = self.styles();
+        // (Without motion the toasts stand at once where they go, and the browser sees in the same moment what lies under
+        // a pointer that rests now.)
+        if self.still {
+            let over = self.over;
+            self.hover(engine);
+            if self.over != over {
+                moving |= self.styles();
+            }
+        }
+        self.look = laid || self.sizing;
         self.place_glass(engine);
-        head | moving
+        let hosts = self.here().zip(self.places());
+        let mut hosts: Vec<(Id, Rect)> = hosts.map(|(p, (_, r))| (p.view, r)).collect();
+        let mut left = self.left;
+        if let Some(h) = &self.header {
+            let row = self.row(h);
+            hosts.extend(row.less.map(|r| (self.first, r)));
+            hosts.push((self.first + 1, row.clear));
+            let ones = [&h.at, &h.clear, &h.pads[0], &h.pads[1]];
+            left = ones.iter().map(|m| m.left(tick.now)).fold(left, f64::max);
+        }
+        let hundredths = |v: f64| (v * 100.0).round() as i64;
+        let placed = hosts
+            .into_iter()
+            .map(|(id, r)| (id, [r.x, r.y, r.w, r.h].map(hundredths)))
+            .collect();
+        self.waits = head | moving | self.clocks.iter().any(|c| c.since.is_some());
+        self.follow.step(placed, left, tick.dt)
+    }
+
+    fn waits(&self) -> bool {
+        self.waits
     }
 
     fn paint(&self, engine: &Engine, scene: &mut Scene) {
@@ -2043,7 +2223,7 @@ impl Component for Toaster {
                 self.paint_header(h, engine, s);
             }
             // `z-index: 100 - index`; of two with one index the older lies on top, as it comes later in the list.
-            let mut order: Vec<&Pane> = self.panes.iter().collect();
+            let mut order: Vec<&Pane> = self.here().collect();
             order.sort_by(|a, b| {
                 let (i, j) = (a.held().index, b.held().index);
                 j.total_cmp(&i).then(b.id.cmp(&a.id))
@@ -2052,5 +2232,177 @@ impl Component for Toaster {
                 s.within(Owner::Host(p.view), |s| self.paint_pane(p, engine, s));
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(w: f64) -> Words {
+        Words::whole(1, [w, 20.0], "")
+    }
+
+    /// A toaster, its engine and its clock: a hundred frames a second.
+    struct Page(Toaster, Engine, u32);
+
+    impl Page {
+        fn new() -> Self {
+            let t = Toaster::new(1, [800.0, 600.0], [1.0; 3], words(60.0), words(30.0));
+            Self(t, Engine::default(), 0)
+        }
+
+        fn run(&mut self, seconds: f64) {
+            for _ in 0..(seconds * 100.0).round() as u32 {
+                self.2 += 1;
+                self.1
+                    .frame_with(f64::from(self.2) / 100.0, &mut [&mut self.0]);
+            }
+        }
+
+        fn says(&mut self, event: Event) {
+            self.0.event(&event, &mut self.1);
+        }
+
+        fn press(&mut self, on: [f64; 2]) {
+            for event in [Event::Move(on), Event::Down(on), Event::Up(on)] {
+                self.says(event);
+            }
+        }
+
+        fn show(&mut self, n: u32) -> Vec<ToastId> {
+            let toast = || Toast::new(Kind::Plain, words(100.0));
+            (0..n).map(|_| self.0.show(toast())).collect()
+        }
+
+        fn at(&self, id: ToastId) -> Rect {
+            let places = self.0.places();
+            places.iter().find(|p| p.0 == id).unwrap().1
+        }
+    }
+
+    #[test]
+    fn they_pile_up_and_a_press_opens_the_pile() {
+        let mut p = Page::new();
+        let ids = p.show(3);
+        p.run(1.0);
+        // Those behind are smaller, and look out from under the newest.
+        let [back, middle, front] = [0, 1, 2].map(|i| p.at(ids[i]));
+        assert_eq!((front.x, front.y, front.w), (424.0, 16.0, 360.0));
+        assert!(middle.w < front.w && back.w < middle.w);
+        assert!(middle.y + middle.h > front.y + front.h && back.y + back.h > middle.y + middle.h);
+        p.press(front.middle());
+        assert!(p.0.open());
+        p.run(1.0);
+        let [back, middle, front] = [0, 1, 2].map(|i| p.at(ids[i]));
+        assert!(front.w == 360.0 && middle.w == 360.0 && back.w == 360.0);
+        assert!((middle.y - front.y - front.h - GAP).abs() < 1e-6);
+        assert!((back.y - middle.y - middle.h - GAP).abs() < 1e-6);
+    }
+
+    #[test]
+    fn what_is_always_a_list_has_its_header_at_once() {
+        let clear = |p: &Page| p.0.header.as_ref().unwrap().clear.value(p.0.now)[0];
+        let mut p = Page::new();
+        let front = p.show(2)[1];
+        p.run(1.0);
+        p.press(p.at(front).middle());
+        p.run(0.02);
+        assert!(clear(&p) < 0.9);
+        let mut p = Page::new();
+        p.0.expanded = true;
+        p.show(2);
+        p.run(0.02);
+        assert_eq!(clear(&p), 1.0);
+    }
+
+    #[test]
+    fn one_that_waited_for_room_comes_a_frame_after_another_sets_out() {
+        let mut p = Page::new();
+        let ids = p.show(4);
+        p.run(2.0);
+        let here = |p: &Page| p.0.places().iter().map(|p| p.0).collect::<Vec<_>>();
+        assert_eq!(here(&p), [ids[3], ids[2], ids[1]]);
+        p.0.dismiss(Some(ids[3]));
+        p.run(0.01);
+        assert_eq!(here(&p), [ids[3], ids[2], ids[1]]);
+        p.run(0.01);
+        assert_eq!(here(&p), [ids[3], ids[2], ids[1], ids[0]]);
+        p.run(1.0);
+        assert_eq!(here(&p), [ids[2], ids[1], ids[0]]);
+    }
+
+    #[test]
+    fn its_time_stands_still_under_the_pointer() {
+        let mut p = Page::new();
+        let id = p.show(1)[0];
+        p.run(4.0);
+        p.says(Event::Move(p.at(id).middle()));
+        p.run(4.0);
+        assert_eq!(p.0.toasts().collect::<Vec<_>>(), [id]);
+        p.says(Event::Move([10.0, 500.0]));
+        p.run(0.9);
+        assert!(p.0.said().is_empty());
+        p.run(0.3);
+        assert_eq!(p.0.said(), [Said::Gone(id, Why::Timeout)]);
+        p.run(1.0);
+        assert!(p.0.places().is_empty());
+    }
+
+    #[test]
+    fn a_swipe_sends_it_away_and_its_glass_follows_a_frame_later() {
+        let mut p = Page::new();
+        let id = p.show(1)[0];
+        p.run(1.0);
+        let on = p.at(id).middle();
+        p.says(Event::Move(on));
+        p.says(Event::Down(on));
+        for by in [10.0, 30.0] {
+            p.says(Event::Move([on[0] + by, on[1]]));
+            p.run(0.01);
+        }
+        assert_eq!(p.at(id).x, 424.0 + 30.0);
+        let v = &p.1.views[&p.0.view_of(id)];
+        let host = v.host.unwrap();
+        // (Where the glass takes its picture of the page, and how much further it is painted.)
+        assert!((host.x + v.slid[0] - 454.0).abs() < 1e-9 && v.slid[0] > 0.0);
+        p.run(0.01);
+        assert_eq!(p.1.views[&p.0.view_of(id)].slid, [0.0; 2]);
+        p.says(Event::Move([on[0] + 80.0, on[1]]));
+        p.says(Event::Up([on[0] + 80.0, on[1]]));
+        assert_eq!(p.0.said(), [Said::Gone(id, Why::Swipe)]);
+        p.run(1.0);
+        assert!(p.0.places().is_empty());
+    }
+
+    #[test]
+    fn a_loading_toast_waits_until_it_is_told_how_it_went() {
+        let mut p = Page::new();
+        let id = p.0.show(Toast::new(Kind::Loading, words(100.0)));
+        p.run(20.0);
+        assert!(p.0.said().is_empty());
+        assert!(p.0.update(id, Toast::new(Kind::Success, words(100.0))));
+        p.run(5.5);
+        assert_eq!(p.0.said(), [Said::Gone(id, Why::Timeout)]);
+        assert!(!p.0.update(id, Toast::new(Kind::Error, words(100.0))));
+    }
+
+    #[test]
+    fn a_handler_that_takes_its_time_keeps_it() {
+        let mut p = Page::new();
+        let id = p.0.show(Toast {
+            action: Some(words(40.0)),
+            waits: true,
+            ..Toast::new(Kind::Plain, words(100.0))
+        });
+        p.run(1.0);
+        let r = p.at(id);
+        p.press([r.x + r.w - 30.0, r.middle()[1]]);
+        assert_eq!(p.0.said(), [Said::Action(id)]);
+        p.says(Event::Gone);
+        p.run(10.0);
+        assert!(p.0.said().is_empty());
+        p.0.settle(id, true);
+        assert_eq!(p.0.said(), [Said::Gone(id, Why::Action)]);
     }
 }

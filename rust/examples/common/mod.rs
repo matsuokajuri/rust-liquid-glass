@@ -72,6 +72,8 @@ pub struct Check {
     worst: BTreeMap<String, (f64, f64, f64, f64)>,
     pub draws: usize,
     pub bad: usize,
+    /// Draws whose neighbours stand equally near and came in the other order.
+    pub ties: usize,
     /// Print the first draws that differ.
     pub show: bool,
 }
@@ -94,10 +96,11 @@ impl Check {
     /// One draw at `ms`: what the website gave its shader, and what this crate gives its own.
     pub fn draw(&mut self, ms: f64, view: u32, theirs: &Value, ours: &Uniforms) {
         self.draws += 1;
-        let ours = named(ours);
+        let mut ours = named(ours);
         let count = n(&theirs["uNearCount"][0]) as usize;
         let drops = theirs.get("uDropCount").map_or(4.0, |d| n(&d[0])) as usize;
         let mut off = String::new();
+        self.ties += usize::from(tied(theirs, &mut ours, count));
         for (k, v) in theirs.as_object().into_iter().flatten() {
             let base = k.split('[').next().unwrap_or(k);
             if PLACED.contains(&base) {
@@ -147,6 +150,12 @@ impl Check {
             "{} draws, {} with a parameter off by more than {SAME}",
             self.draws, self.bad
         );
+        if self.ties > 0 {
+            println!(
+                "{} with two equally near neighbours the other way round",
+                self.ties
+            );
+        }
         let mut all: Vec<_> = self
             .worst
             .iter()
@@ -160,6 +169,67 @@ impl Check {
             );
         }
     }
+}
+
+/// Two neighbours that stand equally near: which comes first is the last digit of the distance, a 64-bit number in both
+/// and not the same sum of roundings. Puts ours in the order of theirs, and says whether anything had to be turned round.
+fn tied(theirs: &Value, ours: &mut BTreeMap<String, Vec<f32>>, count: usize) -> bool {
+    let box_of = |v: &[f64]| [v[0], v[1], v[2], v[3]];
+    let of = |i: usize| {
+        let v: Vec<f64> = theirs
+            .get(format!("uNear[{i}]"))?
+            .as_array()?
+            .iter()
+            .map(n)
+            .collect();
+        (v.len() == 4).then(|| box_of(&v))
+    };
+    let Some(half) = ours
+        .get("uHalf")
+        .map(|h| [f64::from(h[0]), f64::from(h[1])])
+    else {
+        return false;
+    };
+    // How far it stands from this glass, as `Engine::near` measures it: between the two boxes.
+    let gap = |b: [f64; 4]| {
+        let [x, y] = [0, 1].map(|i| (b[i].abs() - b[i + 2] - half[i]).max(0.0));
+        x.hypot(y)
+    };
+    let mut turned = false;
+    for i in 0..count.min(4) {
+        let Some(want) = of(i) else { continue };
+        let near = |v: &[f32]| {
+            v.iter()
+                .zip(want)
+                .all(|(a, b)| (f64::from(*a) - b).abs() <= SAME * b.abs().max(1.0))
+        };
+        let at = |j: usize| format!("uNear[{j}]");
+        if ours.get(&at(i)).is_none_or(|v| near(v)) {
+            continue;
+        }
+        let Some(j) = (i + 1..count.min(4)).find(|j| ours.get(&at(*j)).is_some_and(|v| near(v)))
+        else {
+            continue;
+        };
+        let mine: Vec<f64> = ours[&at(i)].iter().map(|v| f64::from(*v)).collect();
+        if (gap(box_of(&mine)) - gap(want)).abs() > 1e-3 {
+            continue;
+        }
+        let names: Vec<String> = ours
+            .keys()
+            .filter(|k| k.starts_with("uNear") && k.ends_with(&format!("[{i}]")))
+            .cloned()
+            .collect();
+        for a in names {
+            let b = a.replace(&format!("[{i}]"), &format!("[{j}]"));
+            if let (Some(x), Some(y)) = (ours.get(&a).cloned(), ours.get(&b).cloned()) {
+                ours.insert(a, y);
+                ours.insert(b, x);
+            }
+        }
+        turned = true;
+    }
+    turned
 }
 
 /// The parameters by the names they have in the shader.

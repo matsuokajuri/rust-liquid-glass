@@ -31,6 +31,10 @@ pub struct GlassBadge {
     /// Its text, in 12 px and weight 600. The middle of its picture's height is where a canvas has the middle of the
     /// text (`textBaseline = 'middle'`): halfway up the em square, not halfway between ascent and descent.
     pub text: Words,
+    /// The same text drawn a little further to the right: with three of them, by a quarter, a half and three quarters
+    /// of a device px. That is how finely a browser sets a letter between two px. So the text stays sharp as it flows;
+    /// without them its one picture is moved by fractions of a px, which softens it.
+    pub steps: Vec<Words>,
     /// Its own colour (the CSS background), the text's, and the squares'; the text's where that is not said.
     pub fill: Rgba,
     pub ink: Rgba,
@@ -61,6 +65,7 @@ impl GlassBadge {
             at: [0.0; 2],
             size: [64.0, 22.0],
             text,
+            steps: Vec::new(),
             fill: hex(0x32_91_ff, 1.0),
             ink: [1.0; 4],
             dot: None,
@@ -79,6 +84,11 @@ impl GlassBadge {
 
     pub fn rect(&self) -> Rect {
         Rect::new(self.at[0], self.at[1], self.size[0], self.size[1])
+    }
+
+    /// Where its text starts, in loops: two badges side by side need not go in step.
+    pub fn flow_from(&mut self, loops: f64) {
+        self.offset = loops;
     }
 
     /// How many loops the text has gone since the start, and how fast it goes, in its speed at rest.
@@ -152,8 +162,26 @@ impl GlassBadge {
         })
     }
 
+    /// The text, its first letter at `x`.
+    fn word(&self, x: f64, m: &Lens, dpr: f64, back: &mut Scene) {
+        // Up and down it goes by whole px, as a browser's line of text does.
+        let top = PAD[1] + m.hy + 0.5 - self.text.size[1] / 2.0;
+        let top = (top * dpr - 0.5).ceil() / dpr;
+        if self.steps.is_empty() {
+            return self.text.paint([x, top], self.ink, back);
+        }
+        let n = self.steps.len() + 1;
+        let at = (x * dpr * n as f64 + 0.5).floor();
+        let step = at.rem_euclid(n as f64);
+        let words = (step as usize).checked_sub(1).map(|i| &self.steps[i]);
+        let whole = (at - step) / n as f64 / dpr;
+        words
+            .unwrap_or(&self.text)
+            .paint([whole, top], self.ink, back);
+    }
+
     /// What is beneath the glass, in the canvas's own px.
-    fn beneath(&self, m: &Lens) -> Vec<Item> {
+    fn beneath(&self, m: &Lens, dpr: f64) -> Vec<Item> {
         let mut back = Scene::default();
         let all = Rect::new(0.0, 0.0, m.width, m.height);
         back.fill(all, 0.0, with_alpha(m.surface, 1.0));
@@ -165,18 +193,15 @@ impl GlassBadge {
         let [r, g, b, _] = resolved(self.fill);
         back.fill(all, 0.0, [r, g, b, unit(self.tint)]);
         let (w, h) = (2.0 * m.hx, 2.0 * m.hy);
-        let [wide, tall] = self.text.size;
-        let top = PAD[1] + h / 2.0 + 0.5 - tall / 2.0;
+        let wide = self.text.size[0];
         if self.still {
-            let x = PAD[0] + (w - wide) / 2.0;
-            self.text.paint([x, top], self.ink, &mut back);
+            self.word(PAD[0] + (w - wide) / 2.0, m, dpr, &mut back);
             return back.items;
         }
         let each = wide + GAP;
         let mut x = -((self.offset % 1.0) * each) - each;
         while x < w + each {
-            self.text
-                .paint([PAD[0] + x + 6.0, top], self.ink, &mut back);
+            self.word(PAD[0] + x + 6.0, m, dpr, &mut back);
             let dot = Rect::new(PAD[0] + x - 2.0, PAD[1] + h / 2.0 - 1.5, DOT, DOT);
             back.fill(dot, 0.0, self.dot.unwrap_or(self.ink));
             x += each;
@@ -253,7 +278,7 @@ impl Component for GlassBadge {
             return;
         };
         scene.within(Owner::Host(self.id), |s| s.glass(self.id));
-        scene.backs.insert(self.id, self.beneath(m));
+        scene.backs.insert(self.id, self.beneath(m, engine.dpr));
     }
 }
 
@@ -294,6 +319,27 @@ mod tests {
         assert!(e.views[&1].light.press);
         b.event(&Event::Up([120.0, 60.0]), &mut e);
         assert!(!e.views[&1].light.press);
+    }
+
+    /// Between two px the picture is another one, and each goes on whole px.
+    #[test]
+    fn flowing_text_is_set_by_quarters() {
+        let (mut b, mut e) = badge();
+        b.steps = (1..4)
+            .map(|i| Words::whole(i, [24.0, 15.0], "New"))
+            .collect();
+        e.dpr = 2.0;
+        e.frame_with(0.0, &mut [&mut b]);
+        let m = e.views[&1].lens.clone().expect("its glass");
+        for (x, picture, at) in [(10.0, 0, 10.0), (10.13, 1, 10.0), (10.45, 0, 10.5)] {
+            let mut s = Scene::default();
+            b.word(x, &m, e.dpr, &mut s);
+            let Some(Item::Ink(id, r, _)) = s.items.first() else {
+                panic!("no word");
+            };
+            assert_eq!((*id, r.x), (picture, at));
+            assert_eq!((r.y * e.dpr).fract(), 0.0);
+        }
     }
 
     #[test]

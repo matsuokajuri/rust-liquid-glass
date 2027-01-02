@@ -63,6 +63,18 @@ impl Letters {
 
     /// A line of text, a picture a letter. Its box is as tall as CSS makes it with `line-height: normal`.
     pub fn words(&mut self, painter: &mut Painter, text: &str, px: f32, bold: bool) -> Words {
+        self.words_from(painter, text, px, bold, 0.0)
+    }
+
+    /// The same, `from` device px further to the right, for text that flows: see `GlassBadge::steps`.
+    pub fn words_from(
+        &mut self,
+        painter: &mut Painter,
+        text: &str,
+        px: f32,
+        bold: bool,
+        from: f32,
+    ) -> Words {
         let (file, offset, key) = &self.fonts[usize::from(bold)];
         let font = FontRef {
             data: file,
@@ -74,7 +86,7 @@ impl Letters {
         let advances = font.glyph_metrics(&[]).scale(size);
         let charmap = font.charmap();
         let mut scaler = self.context.builder(font).size(size).hint(false).build();
-        let (mut x, mut letters) = (0.0_f32, Vec::new());
+        let (mut x, mut letters) = (from, Vec::new());
         for c in text.chars() {
             let glyph = charmap.map(c);
             // Each letter's picture starts on a whole pixel; what is left of its place goes into the picture.
@@ -108,7 +120,7 @@ impl Letters {
         }
         Words {
             size: [
-                f64::from(x / self.dpr),
+                f64::from((x - from) / self.dpr),
                 f64::from((metrics.ascent + metrics.descent).round() / self.dpr),
             ],
             letters,
@@ -218,4 +230,53 @@ pub mod icons {
             [19.5, 20.0],
         ],
     ];
+    pub const MAIL: Lines = &[
+        &[
+            [3.5, 6.0],
+            [20.5, 6.0],
+            [20.5, 18.0],
+            [3.5, 18.0],
+            [3.5, 6.0],
+        ],
+        &[[3.5, 7.0], [12.0, 13.0], [20.5, 7.0]],
+    ];
+    pub const BIN: Lines = &[
+        &[[4.5, 6.5], [19.5, 6.5]],
+        &[[9.0, 6.0], [9.5, 3.5], [14.5, 3.5], [15.0, 6.0]],
+        &[[6.5, 7.0], [7.5, 20.5], [16.5, 20.5], [17.5, 7.0]],
+        &[[10.0, 10.5], [10.3, 17.0]],
+        &[[14.0, 10.5], [13.7, 17.0]],
+    ];
+    pub const PLUS_ROUND: Lines = &[
+        &[
+            [21.0, 12.0],
+            [20.7, 14.3],
+            [19.8, 16.5],
+            [18.4, 18.4],
+            [16.5, 19.8],
+            [14.3, 20.7],
+            [12.0, 21.0],
+            [9.7, 20.7],
+            [7.5, 19.8],
+            [5.6, 18.4],
+            [4.2, 16.5],
+            [3.3, 14.3],
+            [3.0, 12.0],
+            [3.3, 9.7],
+            [4.2, 7.5],
+            [5.6, 5.6],
+            [7.5, 4.2],
+            [9.7, 3.3],
+            [12.0, 3.0],
+            [14.3, 3.3],
+            [16.5, 4.2],
+            [18.4, 5.6],
+            [19.8, 7.5],
+            [20.7, 9.7],
+            [21.0, 12.0],
+        ],
+        &[[12.0, 8.0], [12.0, 16.0]],
+        &[[8.0, 12.0], [16.0, 12.0]],
+    ];
+    pub const MINUS: Lines = &[&[[5.0, 12.0], [19.0, 12.0]]];
 }

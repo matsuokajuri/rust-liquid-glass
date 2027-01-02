@@ -39,7 +39,10 @@ fn main() {
             .zip(given.as_array().expect("props"))
             .map(|(el, p)| {
                 let at = &el["at"];
-                let mut c = Checkbox::new([n(&at[0]), n(&at[1])], p["checked"] != false);
+                let mut c = Checkbox::new(
+                    [controls::px(&at[0]), controls::px(&at[1])],
+                    p["checked"] != false,
+                );
                 c.size = match p["size"].as_str() {
                     Some("sm") => Size::Sm,
                     Some("lg") => Size::Lg,

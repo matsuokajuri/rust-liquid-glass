@@ -72,10 +72,16 @@ struct Lens {
 @group(0) @binding(4) var uAround: texture_2d<f32>;
 @group(0) @binding(5) var uFrostPic: texture_2d<f32>;
 
+struct Spot {
+    @builtin(position) place: vec4<f32>,
+    // Where the part that shows begins: a column and a row more may be drawn before it.
+    @location(0) @interpolate(flat) start: vec2<f32>,
+}
+
 @vertex
-fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+fn vs(@builtin(vertex_index) i: u32, @builtin(instance_index) start: u32) -> Spot {
     let a = array(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
-    return vec4(a[i], 0.0, 1.0);
+    return Spot(vec4(a[i], 0.0, 1.0), vec2(f32(start & 0xffffu), f32(start >> 16u)));
 }
 
 // GLSL's smoothstep, which keeps to its formula when its two ends are swapped (WGSL's may not).
@@ -509,12 +515,25 @@ fn faceGlass(frost: vec3<f32>, local: vec2<f32>, n: vec2<f32>, d: f32) -> vec3<f
 }
 
 @fragment
-fn fs(@builtin(position) place: vec4<f32>) -> @location(0) vec4<f32> {
+fn fs(spot: Spot) -> @location(0) vec4<f32> {
+    let place = spot.place;
     let at = vec2(place.x, select(place.y, g.uGrow.w - place.y, g.uGrow.w > 0.0));
-    return drawn((at - g.uAt) / g.uGrow.xy) * g.uGrow.z;
+    let seen = drawn((at - g.uAt) / g.uGrow.xy, (vec2<u32>(place.xy) & vec2(1u)) == vec2(1u)) * g.uGrow.z;
+    return select(vec4(0.0), seen, all(place.xy > spot.start));
 }
 
-fn drawn(spot: vec2<f32>) -> vec4<f32> {
+// `fwidth` as the original gets it. A browser on Direct3D takes both its slopes once for all four pixels of a square of two by
+// two, from the row that is first in memory, and a WebGL canvas lies there upside down: that is the lower row. Taken from
+// the upper one, the pixel right in a sharp corner has no slope at all, and no border. `lower`: this pixel is on the right
+// of its square, and below.
+fn sloped(v: f32, lower: vec2<bool>) -> f32 {
+    let x = dpdxFine(v);
+    let y = dpdyFine(v);
+    let turn = dpdxFine(y);
+    return abs(select(x + turn, x, lower.y)) + abs(select(y, y - turn, lower.x));
+}
+
+fn drawn(spot: vec2<f32>, lower: vec2<bool>) -> vec4<f32> {
     // The frost's own pass draws one texel for every uFrostPass.y pixels each way, and a little
     // past the rim, so that a pixel on the rim finds its neighbours in the picture.
     let pre = PASS && g.uFrostPass.x > 0.5 && g.uFrostPass.x < 1.5;
@@ -525,9 +544,7 @@ fn drawn(spot: vec2<f32>) -> vec4<f32> {
     let px = fc;
     let local = px / g.uUnit - g.uCenter;
     let dist = shape(local);
-    // (At the canvas's own edge the pixel beside this one is not drawn, and some software renderers make up what it
-    // would be: no edge is 8 px soft.)
-    let wide_ = min(fwidth(dist), 8.0 * g.uDevicePx);
+    let wide_ = sloped(dist, lower);
     let faced = FACE && g.uFaceBend.x > 0.0;
     // Laid over the lens's own glass: that one is drawn too, and has the frost's own pass to itself.
     let blends = faced && g.uFaceMore.x < 1.0;
