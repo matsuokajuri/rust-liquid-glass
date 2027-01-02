@@ -1020,7 +1020,7 @@ fn replay(path: &str) -> Replay {
                 &it.engine,
                 &it.sweep,
                 ms / 1000.0,
-                (ms - called).round(),
+                (ms - called).round() + 0.0,
                 &draws,
                 turning,
             );

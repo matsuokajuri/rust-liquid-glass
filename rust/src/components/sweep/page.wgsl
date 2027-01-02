@@ -29,34 +29,30 @@ fn corner(i: u32) -> vec2f {
   return select(two.zw, two.xy, (i & 1u) == 0u);
 }
 
-// What is right of x in a pixel, summed from 0 to x.
-fn right(x: f32) -> f32 {
-  let t = clamp(x, 0.0, 1.0);
-  return min(x, 0.0) + t - t * t / 2.0;
-}
-
-// How much of the pixel is inside the polygon (even-odd): the area right of every edge, down counted one way and up the other.
-// What is gone over twice, there and back, as the way from an outline to its hole, undoes itself.
+// How much of a px is inside the polygon (even-odd), as a browser that has the GPU draw its paths sees it: it looks at four places
+// of the px, the ones Direct3D and Vulkan name (here in 1/16 px from its middle). What is gone over twice, there and back, as the
+// way from an outline to its hole, undoes itself.
 fn inside(p: vec2f) -> f32 {
   let n = u32(u.uCount);
-  let px = p - 0.5;
-  var area = 0.0;
-  var a = corner(n - 1u) - px;
+  var places = array<vec2f, 4>(vec2f(-2.0, -6.0), vec2f(6.0, -2.0), vec2f(-6.0, 2.0), vec2f(2.0, 6.0));
+  var odd = vec4<bool>();
+  var a = corner(n - 1u) - p;
   for (var i = 0u; i < n; i++) {
-    let b = corner(i) - px;
-    let top = clamp(a.y, 0.0, 1.0);
-    let low = clamp(b.y, 0.0, 1.0);
-    if (top != low) {
-      let slope = (b.x - a.x) / (b.y - a.y);
-      let x = a.x + (top - a.y) * slope;
-      let along = (low - top) * slope;
-      var share = clamp(1.0 - x - along / 2.0, 0.0, 1.0);
-      if (abs(along) > 1e-3) { share = (right(x + along) - right(x)) / along; }
-      area += (low - top) * share;
+    let b = corner(i) - p;
+    if (min(a.y, b.y) < 0.5 && max(a.y, b.y) > -0.5) {
+      // (From its upper end, whichever way it goes: there and back are the same line to the last digit.)
+      let from_a = a.y <= b.y;
+      let top = select(b, a, from_a);
+      let low = select(a, b, from_a);
+      let slope = (low.x - top.x) / (low.y - top.y);
+      for (var k = 0u; k < 4u; k++) {
+        let at = places[k] / 16.0;
+        if (top.y <= at.y && low.y > at.y && top.x + (at.y - top.y) * slope > at.x) { odd[k] = !odd[k]; }
+      }
     }
     a = b;
   }
-  return 1.0 - abs(1.0 - abs(area) % 2.0);
+  return dot(select(vec4f(), vec4f(0.25), odd), vec4f(1.0));
 }
 
 @fragment
