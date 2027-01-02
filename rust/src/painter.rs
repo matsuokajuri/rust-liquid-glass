@@ -2225,6 +2225,7 @@ impl Painter {
             clipped.smooth = w.page && smooth(inside);
             clipped.mixed = mixed(inside);
         }
+        let mut within = 0.0;
         if let Some((r, corners)) = &g.clip {
             let r = if g.loose { *r } else { w.snapped(r) };
             let before = clipped.clip;
@@ -2234,7 +2235,14 @@ impl Painter {
             }
             if !w.page && *corners != [0.0; 4] && clipped.clip != before {
                 let chords = canvas_chords(fitted(&r, *corners), &matrix);
-                self.book.numbers[clipped.clip as usize + 1][2] = -2.0 - chords;
+                let at = clipped.clip as usize + 1;
+                self.book.numbers[at][2] = -2.0 - chords;
+                // (What is masked is painted by itself and clipped there, and the mask laid over that.)
+                if !g.mask.is_empty() {
+                    self.book.numbers[at][3] = 0.0;
+                    within = clipped.clip;
+                    clipped.clip = before;
+                }
             }
         }
         if let Some(path) = &g.path {
@@ -2315,7 +2323,7 @@ impl Painter {
         let mut inner = Layer::new(tex.clone(), origin);
         let at = Place {
             matrix,
-            clip: 0.0,
+            clip: within,
             opacity: if w.page {
                 1.0
             } else {

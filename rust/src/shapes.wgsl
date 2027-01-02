@@ -334,6 +334,8 @@ fn loosely(m: vec4<f32>, p: vec2<f32>, box_: vec4<f32>, round: vec4<f32>) -> f32
 // paint in place of the corners, and a fifth: the kind of paint, where its stops stand, how many.
 fn clipped(first: f32, px: vec2<f32>, four: bool) -> f32 {
     var left = 1.0;
+    // (A canvas clipped twice paints the samples that both let through.)
+    var kept = vec4(1.0);
     var next = first;
     for (var i = 0; i < 16 && next > 0.0; i++) {
         let at = u32(next);
@@ -345,12 +347,12 @@ fn clipped(first: f32, px: vec2<f32>, four: bool) -> f32 {
             left *= covered(m, p, d[at + 2u], vec4(0.0)) * painted(more.x, p, d[at + 2u], d[at + 3u], u32(more.y), u32(more.z)).a;
         } else if t.z > 0.5 { left *= outlined(m, t.xy, px, u32(d[at + 2u].x), u32(d[at + 2u].y)); }
         else if four && t.z < 0.5 { left *= 1.0; }
-        else if t.z < -1.5 { left *= dot(cut(m, px, p, d[at + 2u], d[at + 3u], -2.0 - t.z), vec4(0.25)); }
+        else if t.z < -1.5 { kept *= cut(m, px, p, d[at + 2u], d[at + 3u], -2.0 - t.z); }
         else if t.z < -0.5 { left *= loosely(m, p, d[at + 2u], d[at + 3u]); }
         else { left *= covered(m, p, d[at + 2u], d[at + 3u]); }
         next = t.w;
     }
-    return left;
+    return left * dot(kept, vec4(0.25));
 }
 
 // Which samples the boxes that a canvas is clipped to let through.
